@@ -1,0 +1,131 @@
+﻿Starting a Gradle Daemon (subsequent builds will be faster)
+
+> Configure project :app
+WARNING: The option setting 'android.disableResourceValidation=true' is experimental.
+The current default is 'false'.
+
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preAdminDebugBuild UP-TO-DATE
+> Task :app:mergeAdminDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:generateAdminDebugBuildConfig
+> Task :app:generateAdminDebugResValues
+> Task :app:checkAdminDebugAarMetadata
+> Task :app:mapAdminDebugSourceSetPaths
+> Task :app:generateAdminDebugResources
+> Task :app:packageAdminDebugResources
+> Task :app:createAdminDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksAdminDebug
+> Task :app:parseAdminDebugLocalResources
+> Task :app:processAdminDebugMainManifest
+> Task :app:processAdminDebugManifest
+> Task :app:javaPreCompileAdminDebug
+> Task :app:mergeAdminDebugShaders
+> Task :app:compileAdminDebugShaders NO-SOURCE
+> Task :app:generateAdminDebugAssets UP-TO-DATE
+> Task :app:mergeAdminDebugResources
+> Task :app:mergeAdminDebugAssets
+> Task :app:compressAdminDebugAssets
+> Task :app:desugarAdminDebugFileDependencies
+> Task :app:mergeAdminDebugJniLibFolders
+> Task :app:processAdminDebugManifestForPackage
+> Task :app:mergeAdminDebugNativeLibs
+> Task :app:checkAdminDebugDuplicateClasses
+> Task :app:mergeLibDexAdminDebug
+> Task :app:validateSigningAdminDebug
+
+> Task :app:stripAdminDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so.
+
+> Task :app:writeAdminDebugAppMetadata
+> Task :app:writeAdminDebugSigningConfigVersions
+> Task :app:preClientDebugBuild UP-TO-DATE
+> Task :app:mergeClientDebugNativeDebugMetadata NO-SOURCE
+> Task :app:generateClientDebugBuildConfig
+> Task :app:generateClientDebugResValues
+> Task :app:checkClientDebugAarMetadata
+> Task :app:mapClientDebugSourceSetPaths
+> Task :app:generateClientDebugResources
+> Task :app:packageClientDebugResources
+> Task :app:parseClientDebugLocalResources
+> Task :app:createClientDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksClientDebug
+> Task :app:processClientDebugMainManifest
+> Task :app:processClientDebugManifest
+> Task :app:processClientDebugManifestForPackage
+> Task :app:javaPreCompileClientDebug
+> Task :app:mergeClientDebugShaders
+> Task :app:compileClientDebugShaders NO-SOURCE
+> Task :app:generateClientDebugAssets UP-TO-DATE
+> Task :app:mergeClientDebugAssets
+> Task :app:compressClientDebugAssets
+> Task :app:desugarClientDebugFileDependencies
+> Task :app:checkClientDebugDuplicateClasses
+> Task :app:mergeClientDebugResources
+> Task :app:processAdminDebugResources
+> Task :app:mergeExtDexAdminDebug
+> Task :app:processClientDebugResources
+> Task :app:mergeExtDexClientDebug
+> Task :app:mergeLibDexClientDebug
+> Task :app:mergeClientDebugJniLibFolders
+> Task :app:validateSigningClientDebug
+> Task :app:writeClientDebugAppMetadata
+> Task :app:mergeClientDebugNativeLibs
+> Task :app:writeClientDebugSigningConfigVersions
+
+> Task :app:stripClientDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so.
+
+> Task :app:kspAdminDebugKotlin
+> Task :app:kspClientDebugKotlin
+.\gradlew.bat : e: file:///D:/Res%20Pos/Energy_App_Combined_Solution/energy_android_app/app/src/main/java/com/energyapp/ui/screens/attendant/SalesScreen.kt:2542:2 
+Expecting '}'
+At line:1 char:1
++ .\gradlew.bat assembleDebug 2>&1 | Out-File -FilePath "..\rebuild_log ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (e: file:///D:/R...2 Expecting '}':String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+e: file:///D:/Res%20Pos/Energy_App_Combined_Solution/energy_android_app/app/src/main/java/com/energyapp/ui/screens/attendant/SalesViewModel.kt:1780:1 Expecting a top 
+level declaration
+
+> Task :app:kspAdminDebugKotlin
+e: file:///D:/Res%20Pos/Energy_App_Combined_Solution/energy_android_app/app/src/main/java/com/energyapp/ui/screens/attendant/SalesScreen.kt:2542:2 Expecting '}'
+e: file:///D:/Res%20Pos/Energy_App_Combined_Solution/energy_android_app/app/src/main/java/com/energyapp/ui/screens/attendant/SalesViewModel.kt:1780:1 Expecting a top 
+level declaration
+
+> Task :app:kspClientDebugKotlin FAILED
+> Task :app:kspAdminDebugKotlin FAILED
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kspClientDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kspAdminDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 2m 49s
+57 actionable tasks: 57 executed

@@ -63,7 +63,13 @@ class MainActivity : ComponentActivity() {
             
             // Check license on startup
             LaunchedEffect(Unit) {
-                isLicenseValid = licenseManager.isLicenseValid()
+                if (!BuildConfig.IS_CLIENT_APP) {
+                    // Admin app completely bypasses the licensing requirement
+                    isLicenseValid = true
+                } else {
+                    // Client app must be validated
+                    isLicenseValid = licenseManager.isLicenseValid()
+                }
             }
             
             EnergyAppTheme(themeMode = themeMode) {
@@ -87,7 +93,7 @@ class MainActivity : ComponentActivity() {
                             // Loading state - show nothing
                         }
                         
-                        // License NOT valid - show activation screen with superuser option
+                        // License NOT valid - show activation screen
                         isLicenseValid == false -> {
                             LicenseActivationScreen(
                                 licenseManager = licenseManager,
@@ -96,14 +102,15 @@ class MainActivity : ComponentActivity() {
                                         isLicenseValid = licenseManager.isLicenseValid()
                                     }
                                 },
-                                onSuperUserLogin = { username, password ->
+                                // Only show SuperUser login on Admin app flavor
+                                onSuperUserLogin = if (!BuildConfig.IS_CLIENT_APP) { { username, password ->
                                     if (SuperUserCredentials.validate(username, password)) {
                                         isSuperUserLoggedIn = true
                                         true
                                     } else {
                                         false
                                     }
-                                }
+                                } } else null
                             )
                         }
                         

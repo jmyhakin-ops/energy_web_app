@@ -19,7 +19,16 @@ data class PumpSalesData(
     val pumpNo: String,
     val totalSales: Double,
     val transactionCount: Int,
-    val mpesaSales: Double
+    val mpesaSales: Double,
+    val cashSales: Double,
+    val creditSales: Double,
+    val stationId: Int?
+)
+
+data class StationPumpGroup(
+    val stationId: Int,
+    val stationName: String,
+    val pumps: List<PumpSalesData>
 )
 
 data class DashboardUiState(
@@ -31,6 +40,8 @@ data class DashboardUiState(
     val todayTotalSales: Double = 0.0,
     val todayTransactionCount: Int = 0,
     val todayMpesaSales: Double = 0.0,
+    val todayCashSales: Double = 0.0,
+    val todayCreditSales: Double = 0.0,
     
     // System Stats
     val activePumps: Int = 0,
@@ -40,6 +51,7 @@ data class DashboardUiState(
     
     // Pump-wise data
     val pumpSalesData: List<PumpSalesData> = emptyList(),
+    val stationPumpGroups: List<StationPumpGroup> = emptyList(),
     
     // Recent transactions
     val recentTransactions: List<RecentTransaction> = emptyList()
@@ -107,31 +119,75 @@ class AdminDashboardViewModel @Inject constructor(
                         false
                     }
                 }
-                val successfulTodaySales = todaySales.filter { 
-                    it.transactionStatus.uppercase() in listOf("SUCCESS", "COMPLETED") 
+                val validTodaySales = todaySales.filter { 
+                    it.transactionStatus.uppercase() !in listOf("FAILED", "PENDING", "CANCELLED") 
                 }
 
-                // Count ALL sales (not just SUCCESS since most are PENDING in DB)
-                val todayTotalSales = todaySales.sumOf { it.amount }
-                val todayTransactionCount = todaySales.size
-                val todayMpesaSales = todaySales
-                    .filter { !it.mpesaReceiptNumber.isNullOrEmpty() }
-                    .sumOf { it.amount }
+                // Count valid sales
+                val todayTotalSales = validTodaySales.sumOf { it.amount }
+                val todayTransactionCount = validTodaySales.size
+                
+                val todayMpesaSales = validTodaySales.filter { 
+                    it.transactionStatus.equals("M-PESA", ignoreCase = true) || 
+                    (!it.mpesaReceiptNumber.isNullOrEmpty() && !it.transactionStatus.equals("CREDIT", ignoreCase = true))
+                }.sumOf { it.amount }
+                
+                val todayCreditSales = validTodaySales.filter {
+                    it.transactionStatus.equals("CREDIT", ignoreCase = true)
+                }.sumOf { it.amount }
+                
+                val todayCashSales = validTodaySales.filter { 
+                    !it.transactionStatus.equals("M-PESA", ignoreCase = true) && 
+                    !it.transactionStatus.equals("CREDIT", ignoreCase = true) &&
+                    it.mpesaReceiptNumber.isNullOrEmpty()
+                }.sumOf { it.amount }
 
-                // Calculate pump-wise sales - count all
+                // Fetch Stations
+                val stationsResult = apiService.getStations()
+                val stations = stationsResult.getOrNull() ?: emptyList()
+                val stationMap = stations.associateBy { it.stationId }
+
+                // Calculate pump-wise sales
                 val pumpSalesData = pumps.map { pump ->
-                    val pumpSales = todaySales.filter { it.pumpId == pump.pumpId }
+                    val pumpSales = validTodaySales.filter { it.pumpId == pump.pumpId }
+                    
+                    val pMpesaSales = pumpSales.filter { 
+                        (it.transactionStatus.equals("M-PESA", ignoreCase = true) || !it.mpesaReceiptNumber.isNullOrEmpty()) &&
+                        !it.transactionStatus.equals("CREDIT", ignoreCase = true)
+                    }.sumOf { it.amount }
+                    
+                    val pCreditSales = pumpSales.filter {
+                        it.transactionStatus.equals("CREDIT", ignoreCase = true)
+                    }.sumOf { it.amount }
+                    
+                    val pCashSales = pumpSales.filter { 
+                        !it.transactionStatus.equals("M-PESA", ignoreCase = true) && 
+                        !it.transactionStatus.equals("CREDIT", ignoreCase = true) &&
+                        it.mpesaReceiptNumber.isNullOrEmpty()
+                    }.sumOf { it.amount }
+
                     PumpSalesData(
                         pumpId = pump.pumpId,
                         pumpName = pump.pumpName,
                         pumpNo = pump.pumpId.toString(),
                         totalSales = pumpSales.sumOf { it.amount },
                         transactionCount = pumpSales.size,
-                        mpesaSales = pumpSales
-                            .filter { !it.mpesaReceiptNumber.isNullOrEmpty() }
-                            .sumOf { it.amount }
+                        mpesaSales = pMpesaSales,
+                        cashSales = pCashSales,
+                        creditSales = pCreditSales,
+                        stationId = pump.stationId
                     )
                 }
+
+                // Group by Station
+                val stationPumpGroups = pumpSalesData.groupBy { it.stationId }.map { (stationId, pumps) ->
+                    val stationName = stationMap[stationId]?.stationName ?: "Unassigned Station"
+                    StationPumpGroup(
+                        stationId = stationId ?: 0,
+                        stationName = stationName,
+                        pumps = pumps.sortedBy { it.pumpName }
+                    )
+                }.sortedBy { it.stationName }
 
                 // Recent transactions (last 5)
                 val recentTransactions = allSales.take(5).map { sale ->
@@ -152,10 +208,13 @@ class AdminDashboardViewModel @Inject constructor(
                         todayTotalSales = todayTotalSales,
                         todayTransactionCount = todayTransactionCount,
                         todayMpesaSales = todayMpesaSales,
+                        todayCashSales = todayCashSales,
+                        todayCreditSales = todayCreditSales,
                         activePumps = activePumps,
                         activeUsers = activeUsers,
                         activeShifts = activeShifts,
                         pumpSalesData = pumpSalesData,
+                        stationPumpGroups = stationPumpGroups,
                         recentTransactions = recentTransactions
                     )
                 }

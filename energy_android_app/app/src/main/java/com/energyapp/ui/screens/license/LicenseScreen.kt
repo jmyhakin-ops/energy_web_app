@@ -390,8 +390,11 @@ fun LicenseActivationScreen(
                 }
             }
 
-            // Device Info Card
+            // Device Info Card with Copy
             item {
+                val clipboardManager = LocalClipboardManager.current
+                var copiedDeviceId by remember { mutableStateOf(false) }
+                
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -428,7 +431,8 @@ fun LicenseActivationScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Device ID:", fontSize = 13.sp, color = TextSecondary)
                             Text(
@@ -438,6 +442,53 @@ fun LicenseActivationScreen(
                                 color = GradientPurple,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                        
+                        // Copy Device ID Button
+                        Button(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(deviceId))
+                                copiedDeviceId = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent
+                            ),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        brush = Brush.horizontalGradient(
+                                            if (copiedDeviceId) listOf(Color(0xFF22C55E), Color(0xFF16A34A))
+                                            else listOf(GradientCyan, GradientPurple)
+                                        ),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        if (copiedDeviceId) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        if (copiedDeviceId) "Device ID Copied!" else "📋 Copy Device ID",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color.White
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1049,6 +1100,7 @@ fun GenerateLicenseDialog(
     var selectedType by remember { mutableStateOf(LicenseType.FULL_3_DEVICES) }
     var phoneNumber by remember { mutableStateOf("") }
     var clientName by remember { mutableStateOf("") }
+    var deviceId by remember { mutableStateOf("") }
     var showDropdown by remember { mutableStateOf(false) }
     var phoneError by remember { mutableStateOf<String?>(null) }  // Phone validation error
     var isCheckingPhone by remember { mutableStateOf(false) }    // Phone check in progress
@@ -1156,6 +1208,27 @@ fun GenerateLicenseDialog(
                     } else null
                 )
 
+                // Device ID Field (optional — for pre-binding)
+                OutlinedTextField(
+                    value = deviceId,
+                    onValueChange = { deviceId = it },
+                    label = { Text("Device ID (from client phone)") },
+                    placeholder = { Text("Paste device ID here") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Smartphone, null, tint = Color(0xFF0EA5E9))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFF0EA5E9),
+                        unfocusedBorderColor = CardBorder
+                    ),
+                    singleLine = true,
+                    supportingText = {
+                        Text("Optional — get this from client's license screen", fontSize = 10.sp, color = TextSecondary)
+                    }
+                )
+
                 // License Type Dropdown
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1240,6 +1313,9 @@ fun GenerateLicenseDialog(
                         if (phoneNumber.isNotBlank()) {
                             Text("Phone: $phoneNumber", fontSize = 12.sp, color = TextSecondary)
                         }
+                        if (deviceId.isNotBlank()) {
+                            Text("📱 Device: ${deviceId.take(20)}...", fontSize = 12.sp, color = Color(0xFF0EA5E9))
+                        }
                         Text("Duration: ${selectedType.durationDays} days", fontSize = 12.sp, color = TextSecondary)
                         Text("Devices: ${selectedType.maxDevices}", fontSize = 12.sp, color = TextSecondary)
                     }
@@ -1280,15 +1356,17 @@ fun GenerateLicenseDialog(
                                 val key = licenseManager.generateLicenseKey(
                                     licenseType = selectedType,
                                     clientName = clientName.takeIf { it.isNotBlank() },
-                                    clientPhone = phoneNumber.takeIf { it.isNotBlank() }
+                                    clientPhone = phoneNumber.takeIf { it.isNotBlank() },
+                                    deviceId = deviceId.takeIf { it.isNotBlank() }
                                 )
                                 // Copy license with client info
                                 val fullInfo = buildString {
                                     append(key)
-                                    if (clientName.isNotBlank() || phoneNumber.isNotBlank()) {
+                                    if (clientName.isNotBlank() || phoneNumber.isNotBlank() || deviceId.isNotBlank()) {
                                         append("\n---")
                                         if (clientName.isNotBlank()) append("\nClient: $clientName")
                                         if (phoneNumber.isNotBlank()) append("\nPhone: $phoneNumber")
+                                        if (deviceId.isNotBlank()) append("\nDevice ID: $deviceId")
                                         append("\nType: ${selectedType.displayName}")
                                         append("\nDuration: ${selectedType.durationDays} days")
                                     }

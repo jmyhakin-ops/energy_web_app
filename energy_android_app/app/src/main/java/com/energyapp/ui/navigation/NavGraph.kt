@@ -9,6 +9,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import com.energyapp.ui.screens.admin.*
 import com.energyapp.ui.screens.attendant.AttendantDashboardScreen
+import com.energyapp.ui.screens.attendant.AttendantShiftDetailsScreen
 import com.energyapp.ui.screens.attendant.SalesScreen
 import com.energyapp.ui.screens.attendant.SalesViewModel
 import com.energyapp.ui.screens.login.LoginScreen
@@ -64,8 +65,8 @@ fun NavGraph(
             val roleName by preferencesManager.roleName.collectAsState(initial = null)
             val viewModel: AdminDashboardViewModel = hiltViewModel()
             
-            // Check if user is Super Admin
-            val isSuperAdmin = roleName?.lowercase() == "super admin"
+            // Check if user is Super Admin or if it's the Admin app flavor
+            val isSuperAdmin = roleName?.lowercase() == "super admin" || !com.energyapp.BuildConfig.IS_CLIENT_APP
             
             AdminDashboardScreen(
                 viewModel = viewModel,
@@ -112,6 +113,18 @@ fun NavGraph(
                 onNavigateToMultiStationDashboard = {
                     navController.navigate(Screen.MultiStationDashboard.route)
                 },
+                onNavigateToStationManagement = {
+                    navController.navigate(Screen.StationManagement.route)
+                },
+                onNavigateToExpenses = {
+                    navController.navigate(Screen.Expenses.route)
+                },
+                onNavigateToPayroll = {
+                    navController.navigate(Screen.Payroll.route)
+                },
+                onNavigateToFuelTypes = {
+                    navController.navigate(Screen.FuelTypes.route)
+                },
                 isSuperAdmin = isSuperAdmin,
                 onLogout = {
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
@@ -126,10 +139,23 @@ fun NavGraph(
 
         composable(Screen.AttendantDashboard.route) {
             val fullName by preferencesManager.fullName.collectAsState(initial = "Attendant")
+            val userId by preferencesManager.userId.collectAsState(initial = null)
+            
+            val viewModel: com.energyapp.ui.screens.attendant.AttendantDashboardViewModel = hiltViewModel()
+            
+            // Set user ID to fetch the specific attendant's sales
+            if (userId != null) {
+                viewModel.setUserId(userId!!)
+            }
+
             AttendantDashboardScreen(
                 fullName = fullName ?: "Attendant",
+                viewModel = viewModel,
                 onNavigateToSales = {
                     navController.navigate(Screen.Sales.route)
+                },
+                onNavigateToShiftDetails = {
+                    navController.navigate(Screen.AttendantShiftDetails.route)
                 },
                 onLogout = {
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
@@ -139,6 +165,20 @@ fun NavGraph(
                         }
                     }
                 }
+            )
+        }
+
+        composable(Screen.AttendantShiftDetails.route) {
+            val userId by preferencesManager.userId.collectAsState(initial = null)
+            val viewModel: com.energyapp.ui.screens.attendant.AttendantShiftDetailsViewModel = hiltViewModel()
+
+            if (userId != null) {
+                viewModel.setUserId(userId!!)
+            }
+
+            AttendantShiftDetailsScreen(
+                viewModel = viewModel,
+                onNavigateBack = { navController.popBackStack() }
             )
         }
 
@@ -290,6 +330,42 @@ fun NavGraph(
                         }
                     }
                 }
+            )
+        }
+
+        // Station Management
+        composable(Screen.StationManagement.route) {
+            val viewModel: StationManagementViewModel = hiltViewModel()
+            StationManagementScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        // Expenses
+        composable(Screen.Expenses.route) {
+            val viewModel: ExpensesViewModel = hiltViewModel()
+            ExpensesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        // Payroll
+        composable(Screen.Payroll.route) {
+            val viewModel: PayrollViewModel = hiltViewModel()
+            PayrollScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        // Fuel Types
+        composable(Screen.FuelTypes.route) {
+            val viewModel: FuelTypesViewModel = hiltViewModel()
+            FuelTypesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
             )
         }
     }

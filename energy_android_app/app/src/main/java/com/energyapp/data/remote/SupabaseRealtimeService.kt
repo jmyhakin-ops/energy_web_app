@@ -62,8 +62,8 @@ class SupabaseRealtimeService @Inject constructor() {
     private val TAG = "SupabaseRealtime"
     
     companion object {
-        private const val SUPABASE_URL = "pxcdaivlvltmdifxietb.supabase.co"
-        private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
+        private const val SUPABASE_URL = "modpjabqnuhdlykmqmwk.supabase.co"
+        private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
         
         // Realtime WebSocket URL
         private const val REALTIME_URL = "wss://$SUPABASE_URL/realtime/v1/websocket?apikey=$SUPABASE_ANON_KEY&vsn=1.0.0"

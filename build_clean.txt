@@ -1,0 +1,81 @@
+﻿
+> Configure project :app
+WARNING: The option setting 'android.disableResourceValidation=true' is experimental.
+The current default is 'false'.
+
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+
+> Task :app:processDebugMainManifest FAILED
+.\gradlew.bat : D:\Res Pos\E
+nergy_App_Combined_Solution\
+energy_android_app\app\src\m
+ain\AndroidManifest.xml:21:9
+-35 Error:
+At line:1 char:67
++ ... droid_app" ; 
+.\gradlew.bat assembleDebug 
+--console=plain 2>&1 | 
+Out-F ...
++                  ~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~
+    + CategoryInfo          
+    : NotSpecified: (D:\Re  
+  s Pos\Ener...:21:9-35 E   
+ rror::String) [], Remot    
+eException
+    + FullyQualifiedErrorId 
+    : NativeCommandError
+ 
+	Attribute 
+application@label at 
+AndroidManifest.xml:21:9-35 
+requires a placeholder 
+substitution but no value 
+for <appName> is provided.
+D:\Res Pos\Energy_App_Combin
+ed_Solution\energy_android_a
+pp\app\src\main\AndroidManif
+est.xml Error:
+	Validation failed, exiting
+
+See https://developer.android.com/r/studio-ui/build/manifest-merger for more information about the manifest merger.
+
+
+FAILURE: Build failed with 
+an exception.
+
+* What went wrong:
+Execution failed for task ':
+app:processDebugMainManifest
+'.
+> Manifest merger failed 
+with multiple errors, see 
+logs
+
+* Try:
+> Run with --stacktrace 
+option to get the stack 
+trace.
+> Run with --info or 
+--debug option to get more 
+log output.
+> Run with --scan to get 
+full insights.
+> Get more help at 
+https://help.gradle.org.
+
+BUILD FAILED in 3s
+10 actionable tasks: 2 executed, 8 up-to-date

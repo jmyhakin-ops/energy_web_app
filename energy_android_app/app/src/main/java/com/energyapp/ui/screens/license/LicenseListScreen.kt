@@ -552,6 +552,74 @@ fun LicenseDetailCard(
                     )
                 }
                 
+                // Device ID & Info Section
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (license.isActivated) Color(0xFF0EA5E9).copy(alpha = 0.06f) else Color(0xFFF59E0B).copy(alpha = 0.06f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Smartphone,
+                                    contentDescription = null,
+                                    tint = if (license.isActivated) Color(0xFF0EA5E9) else Color(0xFFF59E0B),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    if (license.isActivated) "Device Bound" else "No Device Yet",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (license.isActivated) Color(0xFF0EA5E9) else Color(0xFFF59E0B)
+                                )
+                            }
+                            if (license.activationDeviceId != null) {
+                                IconButton(
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(license.activationDeviceId ?: ""))
+                                    },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy Device ID",
+                                        tint = Color(0xFF0EA5E9),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (license.activationDeviceId != null) {
+                            Text(
+                                "ID: ${license.activationDeviceId}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (license.deviceManufacturer != null || license.deviceModel != null) {
+                            Text(
+                                "📱 ${license.deviceManufacturer ?: ""} ${license.deviceModel ?: ""}".trim(),
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+                
                 // Action Buttons
                 if (!license.isRevoked) {
                     Row(

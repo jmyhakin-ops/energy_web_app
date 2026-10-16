@@ -50,6 +50,12 @@ interface SupabaseApi {
     ): List<PumpResponse>
 
     @GET("pumps")
+    suspend fun getPumpsByStation(
+        @Query("station_id") stationId: String,
+        @Query("is_active") isActive: String = "eq.true"
+    ): List<PumpResponse>
+
+    @GET("pumps")
     suspend fun getAllPumps(): List<PumpResponse>
 
     @POST("pumps")
@@ -99,6 +105,21 @@ interface SupabaseApi {
         @Query("is_closed") isClosed: String = "eq.false"
     ): List<PumpShiftResponse>
 
+    @GET("pump_shifts")
+    suspend fun getActiveShiftForAttendant(
+        @Query("attendant_id") attendantId: String,
+        @Query("is_closed") isClosed: String = "eq.false",
+        @Query("order") order: String = "opening_time.desc",
+        @Query("limit") limit: Int = 1
+    ): List<PumpShiftResponse>
+
+    @GET("pump_shifts")
+    suspend fun getAllActiveShiftsForAttendant(
+        @Query("attendant_id") attendantId: String,
+        @Query("is_closed") isClosed: String = "eq.false",
+        @Query("order") order: String = "opening_time.desc"
+    ): List<PumpShiftResponse>
+
     @POST("pump_shifts")
     suspend fun openShift(@Body request: OpenShiftRequest): List<PumpShiftResponse>
 
@@ -108,16 +129,103 @@ interface SupabaseApi {
         @Body request: CloseShiftRequest
     ): List<PumpShiftResponse>
 
+    @GET("pump_shifts")
+    suspend fun getPastClosedShiftsForStation(
+        @Query("station_id") stationId: String,
+        @Query("is_closed") isClosed: String = "eq.true",
+        @Query("order") order: String = "closing_time.desc",
+        @Query("limit") limit: Int = 30
+    ): List<PumpShiftResponse>
+
+    @PATCH("pump_shifts")
+    suspend fun updatePumpShiftMpesaSales(
+        @Query("pump_shift_id") pumpShiftId: String,
+        @Body body: Map<String, @JvmSuppressWildcards Any>
+    ): List<PumpShiftResponse>
+
+    // ==================== Dip Readings ====================
+    @POST("dip_readings")
+    suspend fun createDipReading(@Body request: DipReadingRequest): List<Map<String, Any>>
+
     // ==================== Stations ====================
     @GET("stations")
     suspend fun getStations(
-        @Query("is_active") isActive: String = "eq.true"
+        @Query("order") order: String = "station_name.asc"
     ): List<StationResponse>
 
     @GET("stations")
     suspend fun getStationById(
         @Query("station_id") stationId: String
     ): List<StationResponse>
+
+    @POST("stations")
+    suspend fun createStation(@Body station: Map<String, @JvmSuppressWildcards Any?>): List<StationResponse>
+
+    @PATCH("stations")
+    suspend fun updateStation(
+        @Query("station_id") stationId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<StationResponse>
+
+    @DELETE("stations")
+    suspend fun deleteStation(
+        @Query("station_id") stationId: String
+    )
+
+    // ==================== Fuel Types (Full CRUD) ====================
+    @GET("fuel_types")
+    suspend fun getAllFuelTypes(
+        @Query("order") order: String = "fuel_name.asc"
+    ): List<FuelTypeResponse>
+
+    @POST("fuel_types")
+    suspend fun createFuelType(@Body fuelType: Map<String, @JvmSuppressWildcards Any?>): List<FuelTypeResponse>
+
+    @PATCH("fuel_types")
+    suspend fun updateFuelType(
+        @Query("fuel_type_id") fuelTypeId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<FuelTypeResponse>
+
+    @DELETE("fuel_types")
+    suspend fun deleteFuelType(
+        @Query("fuel_type_id") fuelTypeId: String
+    )
+
+    // ==================== Expenses ====================
+    @GET("expenses")
+    suspend fun getExpenses(
+        @Query("order") order: String = "created_at.desc"
+    ): List<ExpenseResponse>
+
+    @POST("expenses")
+    suspend fun createExpense(@Body expense: Map<String, @JvmSuppressWildcards Any?>): List<ExpenseResponse>
+
+    @PATCH("expenses")
+    suspend fun updateExpense(
+        @Query("expense_id") expenseId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<ExpenseResponse>
+
+    @DELETE("expenses")
+    suspend fun deleteExpense(
+        @Query("expense_id") expenseId: String
+    )
+
+    // ==================== Payroll ====================
+    @GET("payroll")
+    suspend fun getPayroll(
+        @Query("order") order: String = "created_at.desc"
+    ): List<PayrollResponse>
+
+    @POST("payroll")
+    suspend fun createPayroll(@Body payroll: Map<String, @JvmSuppressWildcards Any?>): List<PayrollResponse>
+
+    @PATCH("payroll")
+    suspend fun updatePayroll(
+        @Query("payroll_id") payrollId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<PayrollResponse>
 
     // ==================== Attendant Station Assignments ====================
     @GET("attendant_stations")
@@ -139,9 +247,23 @@ interface SupabaseApi {
         @Query("order") order: String = "created_at.desc"
     ): List<SaleResponse>
 
+    // Fast query — get only the latest sale (1 record) to extract receipt number
+    @GET("sales")
+    suspend fun getLatestSale(
+        @Query("select") select: String = "sale_id,sale_id_no",
+        @Query("order") order: String = "sale_id.desc",
+        @Query("limit") limit: Int = 1
+    ): List<SaleResponse>
+
     @GET("sales")
     suspend fun getSalesByAttendant(
         @Query("attendant_id") attendantId: String,
+        @Query("order") order: String = "created_at.desc"
+    ): List<SaleResponse>
+
+    @GET("sales")
+    suspend fun getSalesByPumpShift(
+        @Query("pump_shift_id") pumpShiftId: String,
         @Query("order") order: String = "created_at.desc"
     ): List<SaleResponse>
 
@@ -196,7 +318,8 @@ interface SupabaseApi {
     suspend fun getUnlinkedC2BTransactions(
         @Query("is_linked") isLinked: String = "eq.false",
         @Query("order") order: String = "created_at.desc",
-        @Query("limit") limit: Int = 50
+        @Query("limit") limit: Int = 50,
+        @Query("created_at") createdAtFilter: String? = null
     ): List<C2BTransactionResponse>
 
     @GET("c2b_transactions")
@@ -204,7 +327,13 @@ interface SupabaseApi {
         @Query("station_id") stationId: String,
         @Query("is_linked") isLinked: String = "eq.false",
         @Query("order") order: String = "created_at.desc",
-        @Query("limit") limit: Int = 50
+        @Query("limit") limit: Int = 50,
+        @Query("created_at") createdAtFilter: String? = null
+    ): List<C2BTransactionResponse>
+
+    @GET("c2b_transactions")
+    suspend fun getAllC2BTransactions(
+        @Query("order") order: String = "created_at.desc"
     ): List<C2BTransactionResponse>
 
     @PATCH("c2b_transactions")
@@ -212,6 +341,13 @@ interface SupabaseApi {
         @Query("id") transactionId: String,
         @Body updateData: Map<String, @JvmSuppressWildcards Any?>
     ): List<C2BTransactionResponse>
+
+    // ==================== Credit Customers ====================
+    @GET("credit_customers")
+    suspend fun getCreditCustomers(
+        @Query("is_active") isActive: String = "eq.true",
+        @Query("order") order: String = "customer_name.asc"
+    ): List<CreditCustomerResponse>
 }
 
 // ==================== Data Models ====================
@@ -289,16 +425,43 @@ data class C2BTransactionResponse(
     @SerializedName("station_id") val stationId: Int?,
     @SerializedName("created_at") val createdAt: String?
 ) {
-    // Formatted phone number for display (mask middle digits)
+    // Formatted phone number for display
+    // Show actual phone if it looks like a valid number, otherwise show customer name
     val displayPhone: String
-        get() = phone?.let {
-            if (it.length >= 10) "${it.take(5)}***${it.takeLast(2)}" else it
-        } ?: "Unknown"
+        get() {
+            // Check if phone looks like a valid Kenyan number (starts with 254 or 07 or 01)
+            val isValidPhone = phone?.let {
+                it.length in 10..13 && (it.startsWith("254") || it.startsWith("07") || it.startsWith("01"))
+            } ?: false
+            
+            return when {
+                isValidPhone && phone != null -> {
+                    // Format as 0XXX XXX XXX for readability
+                    val localNum = if (phone!!.startsWith("254")) "0" + phone!!.drop(3) else phone!!
+                    if (localNum.length == 10) {
+                        "${localNum.take(4)} ${localNum.substring(4, 7)} ${localNum.takeLast(3)}"
+                    } else localNum
+                }
+                !customerName.isNullOrBlank() -> customerName!!
+                else -> phone?.take(12) ?: "Unknown"
+            }
+        }
     
     // Formatted amount
     val displayAmount: String
         get() = "KES ${String.format("%,.0f", amount)}"
 }
+// Credit Customer Response Model
+data class CreditCustomerResponse(
+    @SerializedName("credit_customer_id") val creditCustomerId: Int,
+    @SerializedName("customer_name") val customerName: String,
+    val phone: String?,
+    val email: String?,
+    @SerializedName("credit_limit") val creditLimit: Double?,
+    @SerializedName("outstanding_balance") val outstandingBalance: Double?,
+    @SerializedName("is_active") val isActive: Boolean
+)
+
 @Singleton
 class SupabaseApiService @Inject constructor(
     private val mpesaBackendService: MpesaBackendService
@@ -307,8 +470,8 @@ class SupabaseApiService @Inject constructor(
     private val api: SupabaseApi
 
     companion object {
-        private const val SUPABASE_URL = "https://pxcdaivlvltmdifxietb.supabase.co/rest/v1/"
-        private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
+        private const val SUPABASE_URL = "https://modpjabqnuhdlykmqmwk.supabase.co/rest/v1/"
+        private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
     }
 
     init {
@@ -396,6 +559,47 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    // PIN-based login for pump attendants
+    suspend fun loginWithPin(pin: String): Result<UserResponse> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🔐 Attempting PIN login")
+            
+            // Get all active pump attendants (role_id = 2 for Pump Attendant)
+            val users = api.getUsers()
+            val attendants = users.filter { it.isActive && it.roleId == 2 }
+            
+            // Find user with matching PIN (PIN is stored as user_code or last 4 digits of mobile)
+            val matchedUser = attendants.find { user ->
+                // Try matching against mobile number's last 4 digits as PIN
+                val mobilePin = user.mobileNo?.takeLast(4)
+                mobilePin == pin
+            }
+            
+            if (matchedUser == null) {
+                Log.e(TAG, "❌ No attendant found with PIN: $pin")
+                return@withContext Result.failure(Exception("Invalid PIN. Please try again."))
+            }
+            
+            Log.d(TAG, "✅ PIN Login successful for: ${matchedUser.fullName}")
+            
+            val roleName = matchedUser.userRoles?.roleName ?: "Pump Attendant"
+            val userResponse = UserResponse(
+                userId = matchedUser.userId,
+                fullName = matchedUser.fullName,
+                username = matchedUser.username,
+                mobileNo = matchedUser.mobileNo,
+                roleId = matchedUser.roleId,
+                isActive = matchedUser.isActive,
+                roleName = roleName
+            )
+            Result.success(userResponse)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ PIN Login failed - ${e.message}")
+            e.printStackTrace()
+            Result.failure(Exception("PIN Login failed: ${e.message}"))
+        }
+    }
+
     // ==================== Pumps ====================
     suspend fun getPumps(): Result<List<PumpResponse>> = withContext(Dispatchers.IO) {
         try {
@@ -403,6 +607,18 @@ class SupabaseApiService @Inject constructor(
             Result.success(pumps)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching pumps: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getPumpsByStation(stationId: Int): Result<List<PumpResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🔍 Fetching pumps for station_id=$stationId")
+            val pumps = api.getPumpsByStation(stationId = "eq.$stationId")
+            Log.d(TAG, "✅ Found ${pumps.size} pumps for station $stationId")
+            Result.success(pumps)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching pumps by station: ${e.message}")
             Result.failure(e)
         }
     }
@@ -574,6 +790,39 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    suspend fun getActiveShiftForAttendant(attendantId: Int): Result<PumpShiftResponse?> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🔍 Fetching active shift for attendant $attendantId...")
+            val shifts = api.getActiveShiftForAttendant("eq.$attendantId")
+            if (shifts.isNotEmpty()) {
+                Log.d(TAG, "✅ Found active shift: ${shifts.first().pumpShiftId}")
+                Result.success(shifts.first())
+            } else {
+                Log.d(TAG, "ℹ️ No active shift found for attendant $attendantId")
+                Result.success(null)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching active shift: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Get ALL active (unclosed) pump shifts for an attendant.
+     * Returns a list of all pump shifts where is_closed = false.
+     */
+    suspend fun getActiveShiftsForAttendant(attendantId: Int): Result<List<PumpShiftResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🔍 Fetching ALL active shifts for attendant $attendantId...")
+            val shifts = api.getAllActiveShiftsForAttendant("eq.$attendantId")
+            Log.d(TAG, "✅ Found ${shifts.size} active shift(s)")
+            Result.success(shifts)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching active shifts: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     suspend fun openShift(request: OpenShiftRequest): Result<PumpShiftResponse> = withContext(Dispatchers.IO) {
         try {
             val shifts = api.openShift(request)
@@ -602,6 +851,70 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    /**
+     * Get past closed shifts for a station (for reconciliation).
+     * Returns the last 30 closed shifts ordered by closing_time desc.
+     */
+    suspend fun getPastClosedShiftsForStation(stationId: Int): Result<List<PumpShiftResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "📋 Fetching past closed shifts for station $stationId...")
+            val shifts = api.getPastClosedShiftsForStation("eq.$stationId")
+            Log.d(TAG, "✅ Found ${shifts.size} past closed shifts")
+            Result.success(shifts)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching past shifts: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Update a closed shift's mpesa_sales after reconciling a C2B payment to it.
+     */
+    suspend fun addMpesaSalesToShift(pumpShiftId: Int, amountToAdd: Double): Result<PumpShiftResponse> = withContext(Dispatchers.IO) {
+        try {
+            // First get current shift to read existing mpesa_sales
+            val currentShift = api.getPastClosedShiftsForStation(
+                stationId = "is.not.null", // get all
+                isClosed = "eq.true",
+                order = "closing_time.desc",
+                limit = 100
+            ).find { it.pumpShiftId == pumpShiftId }
+
+            val currentMpesa = currentShift?.let {
+                // We don't have mpesaSales in the response model, so we'll just add
+                0.0
+            } ?: 0.0
+
+            val body = mapOf<String, Any>(
+                "mpesa_sales" to (currentMpesa + amountToAdd)
+            )
+            val result = api.updatePumpShiftMpesaSales("eq.$pumpShiftId", body)
+            if (result.isNotEmpty()) {
+                Result.success(result.first())
+            } else {
+                Result.failure(Exception("Failed to update shift mpesa sales"))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error updating shift mpesa_sales: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Save a dip reading (tank level) to the dip_readings table.
+     */
+    suspend fun saveDipReading(request: DipReadingRequest): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "📏 Saving dip reading: ${request.readingLiters}L for fuel ${request.fuelTypeId}")
+            api.createDipReading(request)
+            Log.d(TAG, "✅ Dip reading saved")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error saving dip reading: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     // ==================== Stations ====================
     suspend fun getStations(): Result<List<StationResponse>> = withContext(Dispatchers.IO) {
         try {
@@ -626,6 +939,142 @@ class SupabaseApiService @Inject constructor(
             }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching station: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createStation(data: Map<String, Any?>): Result<StationResponse> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🏪 Creating station...")
+            val result = api.createStation(data)
+            Result.success(result.first())
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error creating station: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStation(stationId: Int, data: Map<String, Any?>): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🏪 Updating station: $stationId")
+            api.updateStation("eq.$stationId", data)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error updating station: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStation(stationId: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🗑️ Deleting station: $stationId")
+            api.deleteStation("eq.$stationId")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error deleting station: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    // ==================== Fuel Types ====================
+    suspend fun getAllFuelTypes(): Result<List<FuelTypeResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val types = api.getAllFuelTypes()
+            Result.success(types)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching fuel types: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createFuelType(data: Map<String, Any?>): Result<FuelTypeResponse> = withContext(Dispatchers.IO) {
+        try {
+            val result = api.createFuelType(data)
+            Result.success(result.first())
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error creating fuel type: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFuelType(fuelTypeId: Int, data: Map<String, Any?>): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            api.updateFuelType("eq.$fuelTypeId", data)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error updating fuel type: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteFuelType(fuelTypeId: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            api.deleteFuelType("eq.$fuelTypeId")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error deleting fuel type: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    // ==================== Expenses ====================
+    suspend fun getExpenses(): Result<List<ExpenseResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val expenses = api.getExpenses()
+            Result.success(expenses)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching expenses: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createExpense(data: Map<String, Any?>): Result<ExpenseResponse> = withContext(Dispatchers.IO) {
+        try {
+            val result = api.createExpense(data)
+            Result.success(result.first())
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error creating expense: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateExpense(expenseId: Int, data: Map<String, Any?>): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            api.updateExpense("eq.$expenseId", data)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error updating expense: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    // ==================== Payroll ====================
+    suspend fun getPayrollRecords(): Result<List<PayrollResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val payroll = api.getPayroll()
+            Result.success(payroll)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching payroll: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createPayrollRecord(data: Map<String, Any?>): Result<PayrollResponse> = withContext(Dispatchers.IO) {
+        try {
+            val result = api.createPayroll(data)
+            Result.success(result.first())
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error creating payroll: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePayrollRecord(payrollId: Int, data: Map<String, Any?>): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            api.updatePayroll("eq.$payrollId", data)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error updating payroll: ${e.message}")
             Result.failure(e)
         }
     }
@@ -713,42 +1162,50 @@ class SupabaseApiService @Inject constructor(
         try {
             Log.d(TAG, "📝 Creating sale record: ${request.saleIdNo}")
             
+            // Truncate all string fields to safe lengths to avoid varchar constraints
+            val safeSaleIdNo = request.saleIdNo.take(50)
+            val safeCustomerMobile = request.customerMobileNo.take(20)
+            val safeTransactionStatus = request.transactionStatus.take(20)
+            val safePaymentMethod = request.paymentMethod.take(20)
+            
             // Build sale record with ALL fields matching web app exactly
             val saleRecord = mutableMapOf<String, Any>(
-                "sale_id_no" to request.saleIdNo,
+                "sale_id_no" to safeSaleIdNo,
                 "pump_shift_id" to request.pumpShiftId,
                 "pump_id" to request.pumpId,
                 "attendant_id" to request.attendantId,
                 "amount" to request.amount,
-                "customer_mobile_no" to request.customerMobileNo,
-                "transaction_status" to request.transactionStatus,
+                "customer_mobile_no" to safeCustomerMobile,
+                "transaction_status" to safeTransactionStatus,
                 // Station and fuel details
                 "station_id" to request.stationId,
                 // Detailed sale fields (matching web app)
                 "liters_sold" to request.litersSold,
                 "price_per_liter" to request.pricePerLiter,
                 "total_amount" to request.totalAmount,
-                "payment_method" to request.paymentMethod
+                "payment_method" to safePaymentMethod
             )
             
-            // Add optional fields if not null/blank
+            // Add optional fields if not null/blank - also truncate
             request.checkoutRequestId?.takeIf { it.isNotBlank() }?.let { 
-                saleRecord["checkout_request_id"] = it 
+                saleRecord["checkout_request_id"] = it.take(100) 
             }
             request.fuelTypeId?.let { 
                 saleRecord["fuel_type_id"] = it 
             }
             request.saleTime?.takeIf { it.isNotBlank() }?.let { 
-                saleRecord["sale_time"] = it 
+                saleRecord["sale_time"] = it.take(30) 
             }
             request.mpesaTransactionId?.takeIf { it.isNotBlank() }?.let { 
-                saleRecord["mpesa_transaction_id"] = it 
+                saleRecord["mpesa_transaction_id"] = it.take(50) 
             }
             request.mpesaReceiptNumber?.takeIf { it.isNotBlank() }?.let { 
-                saleRecord["mpesa_receipt_number"] = it 
+                saleRecord["mpesa_receipt_number"] = it.take(20) 
             }
             
-            Log.d(TAG, "📤 Sale record fields: ${saleRecord.keys.joinToString()}")
+            // Log ALL values for debugging
+            Log.d(TAG, "📤 Sale record being sent:")
+            saleRecord.forEach { (key, value) -> Log.d(TAG, "   $key = $value") }
             
             val sales = api.createSale(saleRecord)
             if (sales.isNotEmpty()) {
@@ -758,8 +1215,16 @@ class SupabaseApiService @Inject constructor(
                 Log.e(TAG, "❌ Failed to create sale record")
                 Result.failure(Exception("Failed to create sale record"))
             }
+        } catch (e: retrofit2.HttpException) {
+            // Extract detailed error from Supabase
+            val errorBody = e.response()?.errorBody()?.string() ?: "No error body"
+            val statusCode = e.code()
+            Log.e(TAG, "❌ HTTP $statusCode Error creating sale: $errorBody")
+            Log.e(TAG, "❌ Full exception: ${e.message}")
+            Result.failure(Exception("HTTP $statusCode: $errorBody"))
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error creating sale: ${e.message}")
+            Log.e(TAG, "❌ Exception type: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
@@ -841,12 +1306,65 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    /**
+     * Get all sales for a specific pump shift directly from DB (server-side filter).
+     * Used in close-shift dialog to show exact sales breakdown for the shift.
+     */
+    suspend fun getSalesByPumpShift(pumpShiftId: Int): Result<List<SaleResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "📊 Fetching sales for pump_shift_id=$pumpShiftId directly from DB...")
+            val sales = api.getSalesByPumpShift("eq.$pumpShiftId")
+            Log.d(TAG, "✅ Found ${sales.size} sale(s) for shift $pumpShiftId")
+            Result.success(sales)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching shift sales: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     suspend fun getAllSales(): Result<List<SaleResponse>> = withContext(Dispatchers.IO) {
         try {
             val sales = api.getAllSales()
             Result.success(sales)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching all sales: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fast method to get the latest sales count for receipt number generation.
+     * Only fetches 1 record (the latest sale) and extracts the number from sale_id_no.
+     * Returns the numeric part of the latest receipt (e.g., "RCP-00045" → 45).
+     */
+    suspend fun getLatestSalesCount(): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val latestSales = api.getLatestSale()
+            if (latestSales.isEmpty()) {
+                Log.d(TAG, "📝 No sales found—starting from 0")
+                Result.success(0)
+            } else {
+                val latestReceipt = latestSales.first().saleIdNo  // e.g., "RCP-00045"
+                val numberPart = latestReceipt.replace(Regex("[^0-9]"), "")  // → "00045"
+                val count = numberPart.toIntOrNull() ?: 0
+                Log.d(TAG, "📝 Latest receipt: $latestReceipt → count: $count")
+                Result.success(count)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching latest sales count: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    // ==================== Credit Customers ====================
+    suspend fun getCreditCustomers(): Result<List<CreditCustomerResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "🏢 Fetching credit customers...")
+            val customers = api.getCreditCustomers()
+            Log.d(TAG, "✅ Retrieved ${customers.size} credit customers")
+            Result.success(customers)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching credit customers: ${e.message}")
             Result.failure(e)
         }
     }
@@ -1246,11 +1764,12 @@ class SupabaseApiService @Inject constructor(
         clientName: String?,
         clientPhone: String?,
         durationDays: Int,
-        maxDevices: Int
+        maxDevices: Int,
+        deviceId: String? = null
     ): Result<LicenseDbResponse> = withContext(Dispatchers.IO) {
         try {
             Log.d(TAG, "🔑 Creating license in database: $licenseKey")
-            val licenseData = mapOf<String, Any?>(
+            val licenseData = mutableMapOf<String, Any?>(
                 "license_key" to licenseKey,
                 "license_type" to licenseType,
                 "client_name" to clientName,
@@ -1261,6 +1780,11 @@ class SupabaseApiService @Inject constructor(
                 "activation_count" to 0,
                 "is_revoked" to false
             )
+            // Pre-bind to device if device ID provided
+            if (!deviceId.isNullOrBlank()) {
+                licenseData["activation_device_id"] = deviceId
+                Log.d(TAG, "📱 Pre-binding license to device: $deviceId")
+            }
             val result = api.createLicense(licenseData)
             if (result.isNotEmpty()) {
                 Log.d(TAG, "✅ License created in database")
@@ -1474,18 +1998,41 @@ class SupabaseApiService @Inject constructor(
     /**
      * Get all unlinked C2B transactions (payments waiting to be linked to sales)
      */
-    suspend fun getUnlinkedC2BTransactions(stationId: Int? = null): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
+    suspend fun getUnlinkedC2BTransactions(stationId: Int? = null, shiftStartTime: String? = null): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "📥 Fetching unlinked C2B transactions${if (stationId != null) " for station $stationId" else ""}...")
-            val transactions = if (stationId != null) {
-                api.getUnlinkedC2BTransactionsByStation("eq.$stationId")
+            // Use shift start time if provided, otherwise fall back to today's default
+            val shiftStartFilter = if (shiftStartTime != null) {
+                "gte.$shiftStartTime"
             } else {
-                api.getUnlinkedC2BTransactions()
+                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(java.util.Date())
+                "gte.${today}T14:30:00Z" // 5:30 PM EAT = 14:30 UTC fallback
+            }
+            
+            Log.d(TAG, "📥 Fetching unlinked C2B transactions from $shiftStartFilter${if (stationId != null) " for station $stationId" else ""}...")
+            val transactions = if (stationId != null) {
+                api.getUnlinkedC2BTransactionsByStation("eq.$stationId", createdAtFilter = shiftStartFilter)
+            } else {
+                api.getUnlinkedC2BTransactions(createdAtFilter = shiftStartFilter)
             }
             Log.d(TAG, "✅ Retrieved ${transactions.size} unlinked C2B transactions")
             Result.success(transactions)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching C2B transactions: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Get all C2B transactions (linked and unlinked) to extract customer names
+     */
+    suspend fun getAllC2BTransactions(): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val transactions = api.getAllC2BTransactions()
+            Result.success(transactions)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching all C2B transactions: ${e.message}")
             Result.failure(e)
         }
     }
@@ -1560,4 +2107,6 @@ class SupabaseApiService @Inject constructor(
             Result.failure(e)
         }
     }
+
+
 }

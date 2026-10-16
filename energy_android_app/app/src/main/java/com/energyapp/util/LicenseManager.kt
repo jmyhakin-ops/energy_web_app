@@ -138,7 +138,8 @@ class LicenseManager @Inject constructor(
     suspend fun generateLicenseKey(
         licenseType: LicenseType,
         clientName: String? = null,
-        clientPhone: String? = null
+        clientPhone: String? = null,
+        deviceId: String? = null
     ): String {
         val random = UUID.randomUUID().toString().replace("-", "").uppercase()
         
@@ -158,7 +159,8 @@ class LicenseManager @Inject constructor(
                 clientName = clientName,
                 clientPhone = clientPhone,
                 durationDays = licenseType.durationDays,
-                maxDevices = licenseType.maxDevices
+                maxDevices = licenseType.maxDevices,
+                deviceId = deviceId
             )
             if (result.isSuccess) {
                 Log.d(TAG, "✅ License saved to database: $licenseKey")
@@ -369,6 +371,8 @@ class LicenseManager @Inject constructor(
 
     /**
      * Check if current license is valid (local + database)
+     * IMPORTANT: Never clears local license due to network errors!
+     * Only clears if explicitly revoked in database.
      */
     suspend fun isLicenseValid(): Boolean {
         val deviceId = getDeviceId()
@@ -393,25 +397,29 @@ class LicenseManager @Inject constructor(
             return false
         }
         
-        // Verify with database (stringent check)
+        // Verify with database (optional — network may be unavailable)
         try {
             val dbResult = supabaseApiService.checkDeviceLicense(deviceId)
             if (dbResult.isSuccess) {
                 val dbLicense = dbResult.getOrNull()
                 if (dbLicense == null) {
-                    Log.d(TAG, "⚠️ No valid license in database for this device")
-                    // Clear local license if not in database
-                    preferencesManager.clearLicense()
-                    return false
+                    // DB returned null — could be network issue or data not synced
+                    // DO NOT clear local license! Trust the local cache instead.
+                    Log.w(TAG, "⚠️ DB returned null for device license — keeping local cache (might be network issue)")
+                    return true  // Trust local
                 }
                 
                 if (dbLicense.isRevoked) {
-                    Log.d(TAG, "❌ License has been revoked")
+                    Log.d(TAG, "❌ License has been revoked in database")
                     preferencesManager.clearLicense()
                     return false
                 }
                 
                 Log.d(TAG, "✅ License verified with database")
+                return true
+            } else {
+                // Network/API error — trust local license
+                Log.w(TAG, "⚠️ DB check failed — trusting local license")
                 return true
             }
         } catch (e: Exception) {
@@ -419,6 +427,7 @@ class LicenseManager @Inject constructor(
         }
         
         // Fallback to local check if database unavailable
+        Log.d(TAG, "✅ Using local license (offline mode)")
         return true
     }
 

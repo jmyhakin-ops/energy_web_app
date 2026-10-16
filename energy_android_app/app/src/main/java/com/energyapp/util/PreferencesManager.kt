@@ -66,13 +66,29 @@ class PreferencesManager @Inject constructor(
         }
     }
 
-    // Clear user session
+    // Clear user session — PRESERVES license and theme data!
     suspend fun clearUserSession() {
         dataStore.edit { preferences ->
-            // Keep theme preference when logging out
+            // Preserve license + theme when logging out
             val themeMode = preferences[THEME_MODE_KEY]
+            val licKey = preferences[LICENSE_KEY]
+            val licTypeCode = preferences[LICENSE_TYPE_CODE_KEY]
+            val licDeviceId = preferences[LICENSE_DEVICE_ID_KEY]
+            val licActivation = preferences[LICENSE_ACTIVATION_DATE_KEY]
+            val licExpiration = preferences[LICENSE_EXPIRATION_DATE_KEY]
+            val licMaxDevices = preferences[LICENSE_MAX_DEVICES_KEY]
+
             preferences.clear()
+
+            // Restore theme
             themeMode?.let { preferences[THEME_MODE_KEY] = it }
+            // Restore license data
+            licKey?.let { preferences[LICENSE_KEY] = it }
+            licTypeCode?.let { preferences[LICENSE_TYPE_CODE_KEY] = it }
+            licDeviceId?.let { preferences[LICENSE_DEVICE_ID_KEY] = it }
+            licActivation?.let { preferences[LICENSE_ACTIVATION_DATE_KEY] = it }
+            licExpiration?.let { preferences[LICENSE_EXPIRATION_DATE_KEY] = it }
+            licMaxDevices?.let { preferences[LICENSE_MAX_DEVICES_KEY] = it }
         }
     }
 

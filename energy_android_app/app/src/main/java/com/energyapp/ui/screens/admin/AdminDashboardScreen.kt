@@ -53,6 +53,10 @@ fun AdminDashboardScreen(
     onNavigateToLicenseManagement: () -> Unit = {},  // Super Admin only - Generate
     onNavigateToLicenseList: () -> Unit = {},  // Super Admin only - View All
     onNavigateToMultiStationDashboard: () -> Unit = {},  // Super Admin only - Multi-Station
+    onNavigateToStationManagement: () -> Unit = {},
+    onNavigateToExpenses: () -> Unit = {},
+    onNavigateToPayroll: () -> Unit = {},
+    onNavigateToFuelTypes: () -> Unit = {},
     isSuperAdmin: Boolean = false,  // Controls visibility of License Management
     onLogout: () -> Unit
 ) {
@@ -76,9 +80,9 @@ fun AdminDashboardScreen(
                         .background(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(
-                                    GradientPurple,
-                                    GradientCyan,
-                                    GradientPink
+                                    Color(0xFF0EA5E9), // Sky Blue
+                                    Color(0xFF22D3EE), // Cyan
+                                    Color(0xFF38BDF8)  // Lighter Sky Blue
                                 )
                             )
                         )
@@ -92,16 +96,16 @@ fun AdminDashboardScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Welcome back,",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = Color.White.copy(alpha = 0.85f)
+                                text = "⛽ Alpha Energy",
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
                             Text(
                                 text = fullName,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.85f)
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -160,8 +164,8 @@ fun AdminDashboardScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(paddingValues),
-                    contentPadding = PaddingValues(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Today's Sales Cards
                     item {
@@ -169,6 +173,8 @@ fun AdminDashboardScreen(
                             totalSales = uiState.todayTotalSales,
                             transactionCount = uiState.todayTransactionCount,
                             mpesaSales = uiState.todayMpesaSales,
+                            cashSales = uiState.todayCashSales,
+                            creditSales = uiState.todayCreditSales,
                             onViewReports = onNavigateToReports,
                             onRecordSale = onNavigateToSales
                         )
@@ -183,13 +189,14 @@ fun AdminDashboardScreen(
                         )
                     }
 
-                    // Pump Sales Section
-                    if (uiState.pumpSalesData.isNotEmpty()) {
+                    // Station-Grouped Pump Sales
+                    if (uiState.stationPumpGroups.isNotEmpty()) {
                         item {
-                            ModernSectionHeader(title = "Pump Sales Today")
-                        }
-                        item {
-                            ModernPumpSalesCards(pumps = uiState.pumpSalesData)
+                            Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                                uiState.stationPumpGroups.forEach { group ->
+                                    ModernPumpSalesGroup(group)
+                                }
+                            }
                         }
                     }
 
@@ -212,6 +219,10 @@ fun AdminDashboardScreen(
                             onLicenseManagement = onNavigateToLicenseManagement,
                             onLicenseList = onNavigateToLicenseList,
                             onMultiStationDashboard = onNavigateToMultiStationDashboard,
+                            onStationManagement = onNavigateToStationManagement,
+                            onExpenses = onNavigateToExpenses,
+                            onPayroll = onNavigateToPayroll,
+                            onFuelTypes = onNavigateToFuelTypes,
                             isSuperAdmin = isSuperAdmin
                         )
                     }
@@ -241,37 +252,89 @@ fun ModernSalesCards(
     totalSales: Double,
     transactionCount: Int,
     mpesaSales: Double,
+    cashSales: Double,
+    creditSales: Double,
     onViewReports: () -> Unit,
     onRecordSale: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Main Hero Card for Total Sales
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(24.dp),
+                    spotColor = GradientPurple.copy(alpha = 0.4f)
+                ),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        brush = Brush.linearGradient(
+                            listOf(Color(0xFF0EA5E9), Color(0xFF22D3EE))
+                        )
+                    )
+            ) {
+                Row(
+                   modifier = Modifier
+                       .fillMaxWidth()
+                       .padding(24.dp),
+                   horizontalArrangement = Arrangement.SpaceBetween,
+                   verticalAlignment = Alignment.CenterVertically
+                ) {
+                   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                       Text("Total Collections", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+                       Text("KES ${String.format("%,.0f", totalSales)}", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                       Surface(color = Color.White.copy(alpha = 0.2f), shape = RoundedCornerShape(8.dp)) {
+                           Text("${transactionCount} Transactions Today", color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                       }
+                   }
+                   Box(
+                       modifier = Modifier
+                           .size(56.dp)
+                           .background(Color.White.copy(alpha = 0.2f), CircleShape),
+                       contentAlignment = Alignment.Center
+                   ) {
+                       Icon(Icons.Rounded.Savings, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                   }
+                }
+            }
+        }
+
+        // Collection Cards Row: M-Pesa, Cash, Credit
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Total Sales Card with Cyan Accent
-            ModernStatCard(
-                icon = Icons.Rounded.AttachMoney,
-                label = "Today's Sales",
-                value = "KES ${String.format("%,.0f", totalSales)}",
-                accentColor = AccentCyan,
-                gradientColors = listOf(IconGradientCyan1, IconGradientCyan2),
+            // M-Pesa Collections (Green)
+            ModernCollectionCard(
+                title = "M-Pesa",
+                amount = mpesaSales,
+                icon = Icons.Rounded.PhoneAndroid,
+                gradient = listOf(IconGradientGreen1, IconGradientGreen2),
                 modifier = Modifier.weight(1f)
             )
-            
-            // Transaction Count Card with Purple Accent
-            ModernStatCard(
-                icon = Icons.Rounded.SwapHoriz,
-                label = "Transactions",
-                value = transactionCount.toString(),
-                accentColor = AccentPurple,
-                gradientColors = listOf(IconGradientPurple1, IconGradientPurple2),
+            // Cash Collections (Orange)
+            ModernCollectionCard(
+                title = "Cash",
+                amount = cashSales,
+                icon = Icons.Rounded.Money,
+                gradient = listOf(IconGradientOrange1, IconGradientOrange2),
+                modifier = Modifier.weight(1f)
+            )
+            // Credit Collections (Purple)
+            ModernCollectionCard(
+                title = "Credit",
+                amount = creditSales,
+                icon = Icons.Rounded.CreditScore,
+                gradient = listOf(IconGradientPurple1, IconGradientPurple2),
                 modifier = Modifier.weight(1f)
             )
         }
-
-        // M-Pesa Card with Live Badge
-        ModernMpesaCard(mpesaSales = mpesaSales)
 
         // Gradient Action Buttons
         Row(
@@ -288,7 +351,7 @@ fun ModernSalesCards(
             ModernGradientButton(
                 label = "Record Sale",
                 icon = Icons.Rounded.Add,
-                gradientColors = listOf(ButtonGradient2Start, ButtonGradient2End),
+                gradientColors = listOf(Color(0xFF0EA5E9), Color(0xFF22D3EE)),
                 modifier = Modifier.weight(1f),
                 onClick = onRecordSale
             )
@@ -297,12 +360,11 @@ fun ModernSalesCards(
 }
 
 @Composable
-fun ModernStatCard(
+fun ModernCollectionCard(
+    title: String,
+    amount: Double,
     icon: ImageVector,
-    label: String,
-    value: String,
-    accentColor: Color,
-    gradientColors: List<Color>,
+    gradient: List<Color>,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -310,175 +372,40 @@ fun ModernStatCard(
             .shadow(
                 elevation = 12.dp,
                 shape = RoundedCornerShape(20.dp),
-                spotColor = accentColor.copy(alpha = 0.25f)
+                spotColor = gradient[0].copy(alpha = 0.25f)
             ),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = CardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(0.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            // Glowing Accent Line
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(100.dp)
-                    .background(
-                        brush = Brush.verticalGradient(gradientColors),
-                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
-                    )
-            )
-            Column(
-                modifier = Modifier
-                    .padding(16.dp)
-                    .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Gradient Icon Circle
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .background(
-                            brush = Brush.linearGradient(gradientColors),
-                            shape = CircleShape
-                        ),
+                        .size(40.dp)
+                        .background(brush = Brush.linearGradient(gradient), shape = CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
+            }
+            Column {
+                Text(text = title, fontSize = 13.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
                 Text(
-                    text = label,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = TextSecondary
-                )
-                Text(
-                    text = value,
-                    fontSize = 20.sp,
+                    text = "KES ${String.format("%,.0f", amount)}",
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = OnSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun ModernMpesaCard(mpesaSales: Double) {
-    // Animated pulse for LIVE badge
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = EaseInOutCubic),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
-    )
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 16.dp,
-                shape = RoundedCornerShape(20.dp),
-                spotColor = AccentGreen.copy(alpha = 0.2f)
-            ),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            // Green Accent Line
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(80.dp)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            listOf(IconGradientGreen1, IconGradientGreen2)
-                        ),
-                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
-                    )
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    // Gradient Icon
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                brush = Brush.linearGradient(
-                                    listOf(IconGradientGreen1, IconGradientGreen2)
-                                ),
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Rounded.PhoneAndroid,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "M-Pesa Collections",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = TextSecondary
-                        )
-                        Text(
-                            text = "KES ${String.format("%,.0f", mpesaSales)}",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Success
-                        )
-                    }
-                }
-                // Animated LIVE Badge
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Success.copy(alpha = pulseAlpha * 0.15f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(
-                                    color = Success.copy(alpha = pulseAlpha),
-                                    shape = CircleShape
-                                )
-                        )
-                        Text(
-                            text = "LIVE",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Success
-                        )
-                    }
-                }
             }
         }
     }
@@ -595,15 +522,15 @@ fun BentoStatCard(
     ) {
         Column(
             modifier = Modifier
-                .padding(14.dp)
+                .padding(10.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Gradient Icon with Glow Ring
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(40.dp)
                     .background(
                         brush = Brush.linearGradient(gradientColors),
                         shape = CircleShape
@@ -614,18 +541,18 @@ fun BentoStatCard(
                     imageVector = icon,
                     contentDescription = label,
                     tint = Color.White,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
             Text(
                 text = value,
-                fontSize = 24.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = OnSurface
             )
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = TextSecondary
             )
@@ -633,35 +560,63 @@ fun BentoStatCard(
     }
 }
 
-// ==================== MODERN PUMP SALES ====================
+// ==================== MODERN PUMP SALES BY STATION ====================
 
 @Composable
-fun ModernPumpSalesCards(pumps: List<PumpSalesData>) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+fun ModernPumpSalesGroup(group: StationPumpGroup) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        items(pumps) { pump ->
-            ModernPumpCard(pump)
+        // Station Header
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(Color(0xFF0EA5E9).copy(alpha = 0.15f), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.LocationOn,
+                    contentDescription = null,
+                    tint = Color(0xFF0EA5E9),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = "${group.stationName} Sales",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = OnSurface
+            )
+        }
+
+        // Pump Cards List
+        group.pumps.forEach { pump ->
+            ModernPumpCard(pump, modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-fun ModernPumpCard(pump: PumpSalesData) {
+fun ModernPumpCard(pump: PumpSalesData, modifier: Modifier = Modifier) {
     Card(
-        modifier = Modifier
-            .width(170.dp)
+        modifier = modifier
             .shadow(
-                elevation = 10.dp,
-                shape = RoundedCornerShape(20.dp),
-                spotColor = GradientCyan.copy(alpha = 0.15f)
+                elevation = 4.dp, // Flat appearance
+                shape = RoundedCornerShape(16.dp),
+                spotColor = GradientCyan.copy(alpha = 0.1f)
             ),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = CardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(0.dp)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -669,31 +624,32 @@ fun ModernPumpCard(pump: PumpSalesData) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .background(
-                            brush = Brush.linearGradient(
-                                listOf(IconGradientTeal1, IconGradientTeal2)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .background(
+                                brush = Brush.linearGradient(listOf(IconGradientTeal1, IconGradientTeal2)),
+                                shape = CircleShape
                             ),
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.LocalGasStation,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.LocalGasStation, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                    Text(
+                        text = pump.pumpName,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OnSurface
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     color = GradientCyan.copy(alpha = 0.1f)
                 ) {
                     Text(
                         text = pump.pumpNo,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = GradientCyan
@@ -701,23 +657,16 @@ fun ModernPumpCard(pump: PumpSalesData) {
                 }
             }
             
-            Text(
-                text = pump.pumpName,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = OnSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            HorizontalDivider(color = CardBorder.copy(alpha = 0.5f), thickness = 1.dp)
             
-            HorizontalDivider(color = CardBorder, thickness = 1.dp)
-            
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Total", fontSize = 11.sp, color = TextSecondary)
+            // Compressed horizontal stats row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Total", fontSize = 10.sp, color = TextSecondary)
                     Text(
                         "KES ${String.format("%,.0f", pump.totalSales)}",
                         fontSize = 12.sp,
@@ -725,11 +674,8 @@ fun ModernPumpCard(pump: PumpSalesData) {
                         color = OnSurface
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("M-Pesa", fontSize = 11.sp, color = TextSecondary)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("M-Pesa", fontSize = 10.sp, color = TextSecondary)
                     Text(
                         "KES ${String.format("%,.0f", pump.mpesaSales)}",
                         fontSize = 12.sp,
@@ -737,16 +683,31 @@ fun ModernPumpCard(pump: PumpSalesData) {
                         color = Success
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Txns", fontSize = 11.sp, color = TextSecondary)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Cash", fontSize = 10.sp, color = TextSecondary)
+                    Text(
+                        "KES ${String.format("%,.0f", pump.cashSales)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Warning
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Credit", fontSize = 10.sp, color = TextSecondary)
+                    Text(
+                        "KES ${String.format("%,.0f", pump.creditSales)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF7C3AED)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
+                    Text("Txns", fontSize = 10.sp, color = TextSecondary)
                     Text(
                         pump.transactionCount.toString(),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = NeonPurple
+                        color = Color(0xFF0EA5E9)
                     )
                 }
             }
@@ -800,13 +761,17 @@ fun ModernQuickActionsGrid(
     onLicenseManagement: () -> Unit = {},  // Super Admin only - Generate
     onLicenseList: () -> Unit = {},  // Super Admin only - View All
     onMultiStationDashboard: () -> Unit = {},  // Super Admin only - Multi-Station
+    onStationManagement: () -> Unit = {},
+    onExpenses: () -> Unit = {},
+    onPayroll: () -> Unit = {},
+    onFuelTypes: () -> Unit = {},
     isSuperAdmin: Boolean = false  // Controls visibility of License Management
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Row 1
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ModernQuickActionCard(
                 label = "Users",
@@ -841,7 +806,7 @@ fun ModernQuickActionsGrid(
         // Row 2
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ModernQuickActionCard(
                 label = "Pumps",
@@ -876,7 +841,7 @@ fun ModernQuickActionsGrid(
         // Row 3
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ModernQuickActionCard(
                 label = "Admin",
@@ -918,7 +883,7 @@ fun ModernQuickActionsGrid(
         if (isSuperAdmin) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Multi-Station Dashboard - Prominent Button
                 Card(
@@ -993,6 +958,41 @@ fun ModernQuickActionsGrid(
                 }
             }
         }
+
+        // Row 5 - New Feature Screens
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ModernQuickActionCard(
+                label = "Stations",
+                icon = Icons.Rounded.Business,
+                gradientColors = listOf(Color(0xFF3B82F6), Color(0xFF2563EB)),
+                modifier = Modifier.weight(1f),
+                onClick = onStationManagement
+            )
+            ModernQuickActionCard(
+                label = "Expenses",
+                icon = Icons.Rounded.Receipt,
+                gradientColors = listOf(Color(0xFFDC2626), Color(0xFFE11D48)),
+                modifier = Modifier.weight(1f),
+                onClick = onExpenses
+            )
+            ModernQuickActionCard(
+                label = "Payroll",
+                icon = Icons.Rounded.AccountBalance,
+                gradientColors = listOf(Color(0xFF059669), Color(0xFF047857)),
+                modifier = Modifier.weight(1f),
+                onClick = onPayroll
+            )
+            ModernQuickActionCard(
+                label = "Fuel Types",
+                icon = Icons.Rounded.WaterDrop,
+                gradientColors = listOf(IconGradientPurple1, IconGradientPurple2),
+                modifier = Modifier.weight(1f),
+                onClick = onFuelTypes
+            )
+        }
     }
 }
 
@@ -1007,26 +1007,26 @@ fun ModernQuickActionCard(
     Card(
         modifier = modifier
             .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(18.dp),
-                spotColor = gradientColors[0].copy(alpha = 0.2f)
+                elevation = 6.dp,
+                shape = RoundedCornerShape(14.dp),
+                spotColor = gradientColors[0].copy(alpha = 0.15f)
             )
             .clickable { onClick() },
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = CardBackground),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
-                .padding(14.dp)
+                .padding(10.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Gradient Icon Circle with Glow Effect
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(32.dp)
                     .background(
                         brush = Brush.linearGradient(gradientColors),
                         shape = CircleShape
@@ -1037,12 +1037,12 @@ fun ModernQuickActionCard(
                     imageVector = icon,
                     contentDescription = label,
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = OnSurface,
                 textAlign = TextAlign.Center,
@@ -1147,7 +1147,7 @@ fun TodaySalesCards(
     mpesaSales: Double,
     onViewReports: () -> Unit,
     onRecordSale: () -> Unit
-) = ModernSalesCards(totalSales, transactionCount, mpesaSales, onViewReports, onRecordSale)
+) = ModernSalesCards(totalSales, transactionCount, mpesaSales, 0.0, 0.0, onViewReports, onRecordSale)
 
 @Composable
 fun SystemOverviewCards(
@@ -1179,7 +1179,9 @@ fun QuickActionsGrid(
 )
 
 @Composable
-fun PumpSalesCards(pumps: List<PumpSalesData>) = ModernPumpSalesCards(pumps)
+fun PumpSalesCards(pumps: List<PumpSalesData>) {
+    // Legacy support disabled; use ModernPumpSalesGroup directly via AdminDashboardViewModel groups
+}
 
 @Composable
 fun SystemStatusCard(

@@ -15,6 +15,8 @@ import javax.inject.Inject
 data class LoginUiState(
     val username: String = "",
     val password: String = "",
+    val pin: String = "",  // PIN for attendant mode
+    val isAttendantMode: Boolean = false,  // Toggle: Admin vs Attendant login
     val isLoading: Boolean = false,
     val error: String? = null,
     val isSuccess: Boolean = false,
@@ -149,6 +151,96 @@ class LoginViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(
             isPasswordVisible = !_uiState.value.isPasswordVisible
         )
+    }
+
+    fun onPinChange(pin: String) {
+        if (pin.length <= 4 && pin.all { it.isDigit() }) {
+            _uiState.value = _uiState.value.copy(
+                pin = pin,
+                error = null
+            )
+        }
+    }
+
+    fun toggleLoginMode() {
+        _uiState.value = _uiState.value.copy(
+            isAttendantMode = !_uiState.value.isAttendantMode,
+            error = null,
+            username = "",
+            password = "",
+            pin = ""
+        )
+    }
+
+    fun loginWithPin() {
+        val pin = _uiState.value.pin
+
+        if (pin.length != 4) {
+            _uiState.value = _uiState.value.copy(
+                error = "Please enter a 4-digit PIN"
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                isLoading = true,
+                error = null
+            )
+
+            try {
+                println("🔐 DEBUG: Starting PIN login with PIN: $pin")
+                
+                val result = apiService.loginWithPin(pin)
+                
+                if (result.isSuccess) {
+                    val user = result.getOrThrow()
+                    
+                    val permissions = RolePermissions.getPermissionsForRole(
+                        roleName = user.roleName,
+                        roleId = user.roleId
+                    )
+                    
+                    println("✅ DEBUG: PIN Login successful - User: ${user.fullName}")
+                    
+                    preferencesManager.saveUserSession(
+                        userId = user.userId,
+                        username = user.username,
+                        fullName = user.fullName,
+                        roleName = user.roleName ?: "Pump Attendant",
+                        roleId = user.roleId,
+                        permissions = permissions
+                    )
+                    
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        isSuccess = true,
+                        user = user,
+                        userPermissions = permissions,
+                        pin = ""
+                    )
+                } else {
+                    val errorMsg = result.exceptionOrNull()?.message 
+                        ?: "Invalid PIN. Please try again."
+                    
+                    println("❌ DEBUG: PIN Login failed - $errorMsg")
+                    
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        error = errorMsg
+                    )
+                }
+            } catch (e: Exception) {
+                val errorMsg = e.message ?: "Authentication failed."
+                
+                println("❌ DEBUG: Exception - $errorMsg")
+                
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    error = errorMsg
+                )
+            }
+        }
     }
 
     fun login() {

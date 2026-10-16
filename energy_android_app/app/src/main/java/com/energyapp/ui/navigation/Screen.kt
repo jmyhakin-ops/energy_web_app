@@ -20,4 +20,9 @@ sealed class Screen(val route: String) {
     object ShiftDefinition : Screen("shift_definition")
     object AttendantManagement : Screen("attendant_management")
     object UserLoginManagement : Screen("user_login_management")
+    object AttendantShiftDetails : Screen("attendant_shift_details")
+    object StationManagement : Screen("station_management")
+    object FuelTypes : Screen("fuel_types")
+    object Expenses : Screen("expenses")
+    object Payroll : Screen("payroll")
 }

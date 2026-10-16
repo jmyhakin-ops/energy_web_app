@@ -35,6 +35,22 @@ android {
         }
     }
 
+    flavorDimensions += "appType"
+    productFlavors {
+        create("client") {
+            dimension = "appType"
+            buildConfigField("boolean", "IS_CLIENT_APP", "true")
+            applicationIdSuffix = ".client"
+            manifestPlaceholders["appName"] = "Alpha Energy"
+        }
+        create("admin") {
+            dimension = "appType"
+            buildConfigField("boolean", "IS_CLIENT_APP", "false")
+            applicationIdSuffix = ".admin"
+            manifestPlaceholders["appName"] = "Alpha Admin"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -46,6 +62,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

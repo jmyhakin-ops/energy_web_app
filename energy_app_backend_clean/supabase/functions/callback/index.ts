@@ -78,8 +78,9 @@ serve(async (req) => {
       .from("mpesa_transactions")
       .update({
         status,
-        mpesa_receipt: mpesaReceipt,
+        mpesa_receipt_number: mpesaReceipt,  // Fixed: use mpesa_receipt_number
         result_desc: resultDesc,
+        result_code: resultCode,  // Also save result_code
         completed_at: resultCode === 0 ? new Date().toISOString() : null,
         updated_at: new Date().toISOString(),
       })

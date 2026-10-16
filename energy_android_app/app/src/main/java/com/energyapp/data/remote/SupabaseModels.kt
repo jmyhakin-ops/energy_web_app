@@ -101,22 +101,6 @@ data class PumpResponse(
     val stationId: Int? = null
 )
 
-// ==================== Fuel Type Models ====================
-
-data class FuelTypeResponse(
-    @SerializedName("fuel_type_id")
-    val fuelTypeId: Int,
-    @SerializedName("fuel_name")
-    val fuelName: String,
-    @SerializedName("fuel_code")
-    val fuelCode: String? = null,
-    @SerializedName("price_per_liter")
-    val pricePerLiter: Double = 0.0,
-    @SerializedName("color_code")
-    val colorCode: String? = "#3B82F6",
-    @SerializedName("is_active")
-    val isActive: Boolean = true
-)
 
 // ==================== Shift Models ====================
 
@@ -138,10 +122,18 @@ data class OpenShiftRequest(
     val shiftId: Int,
     @SerializedName("attendant_id")
     val attendantId: Int,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
     @SerializedName("opening_reading")
     val openingReading: Double,
     @SerializedName("opening_time")
-    val openingTime: String
+    val openingTime: String,
+    @SerializedName("opening_cash_float")
+    val openingCashFloat: Double = 0.0,
+    @SerializedName("opening_dipstick_reading")
+    val openingDipstickReading: Double? = null,
+    @SerializedName("fuel_price_per_liter")
+    val fuelPricePerLiter: Double = 0.0
 )
 
 data class CloseShiftRequest(
@@ -151,6 +143,26 @@ data class CloseShiftRequest(
     val closingTime: String,
     @SerializedName("amount_received")
     val amountReceived: Double,
+    @SerializedName("total_liters")
+    val totalLiters: Double = 0.0,
+    @SerializedName("total_sales")
+    val totalSales: Double = 0.0,
+    @SerializedName("cash_sales")
+    val cashSales: Double = 0.0,
+    @SerializedName("mpesa_sales")
+    val mpesaSales: Double = 0.0,
+    @SerializedName("credit_sales")
+    val creditSales: Double = 0.0,
+    @SerializedName("shift_expenses")
+    val shiftExpenses: Double = 0.0,
+    @SerializedName("closing_cash_float")
+    val closingCashFloat: Double? = null,
+    @SerializedName("actual_cash_collected")
+    val actualCashCollected: Double? = null,
+    @SerializedName("cash_variance")
+    val cashVariance: Double? = null,
+    @SerializedName("handover_notes")
+    val handoverNotes: String? = null,
     @SerializedName("is_closed")
     val isClosed: Boolean = true
 )
@@ -164,14 +176,28 @@ data class PumpShiftResponse(
     val shiftId: Int,
     @SerializedName("attendant_id")
     val attendantId: Int,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
     @SerializedName("opening_reading")
     val openingReading: Double,
+    @SerializedName("opening_sales_amount")
+    val openingSalesAmount: Double = 0.0,
     @SerializedName("opening_time")
     val openingTime: String,
+    @SerializedName("opening_cash_float")
+    val openingCashFloat: Double? = null,
+    @SerializedName("fuel_price_per_liter")
+    val fuelPricePerLiter: Double? = null,
     @SerializedName("closing_reading")
     val closingReading: Double?,
     @SerializedName("closing_time")
     val closingTime: String?,
+    @SerializedName("total_cash_sales")
+    val totalCashSales: Double? = null,
+    @SerializedName("total_mpesa_sales")
+    val totalMpesaSales: Double? = null,
+    @SerializedName("total_sales")
+    val totalSales: Double? = null,
     @SerializedName("is_closed")
     val isClosed: Boolean
 )
@@ -200,7 +226,9 @@ data class SaleResponse(
     @SerializedName("created_at")  // Changed from sale_time to match database
     val saleTime: String = "",
     @SerializedName("checkout_request_id")
-    val checkoutRequestId: String? = null
+    val checkoutRequestId: String? = null,
+    @SerializedName("payment_method")
+    val paymentMethod: String = "cash"
 )
 
 data class CreateSaleRequest(
@@ -297,12 +325,134 @@ data class StationResponse(
     val stationCode: String,
     @SerializedName("station_name")
     val stationName: String,
+    @SerializedName("station_type")
+    val stationType: String? = "petrol_station",
     @SerializedName("physical_address")
     val physicalAddress: String? = null,
     @SerializedName("city")
     val city: String? = null,
+    @SerializedName("county")
+    val county: String? = null,
+    @SerializedName("region")
+    val region: String? = null,
+    @SerializedName("station_phone")
+    val stationPhone: String? = null,
+    @SerializedName("station_email")
+    val stationEmail: String? = null,
+    @SerializedName("manager_name")
+    val managerName: String? = null,
+    @SerializedName("manager_phone")
+    val managerPhone: String? = null,
     @SerializedName("is_active")
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    @SerializedName("is_online")
+    val isOnline: Boolean = true,
+    @SerializedName("is_24_hours")
+    val is24Hours: Boolean = false,
+    @SerializedName("created_at")
+    val createdAt: String? = null
+)
+
+/**
+ * Expense response model matching the expenses table
+ */
+data class ExpenseResponse(
+    @SerializedName("expense_id")
+    val expenseId: Int,
+    @SerializedName("expense_code")
+    val expenseCode: String,
+    @SerializedName("category")
+    val category: String,
+    @SerializedName("description")
+    val description: String,
+    @SerializedName("amount")
+    val amount: Double,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("vendor_name")
+    val vendorName: String? = null,
+    @SerializedName("invoice_number")
+    val invoiceNumber: String? = null,
+    @SerializedName("expense_date")
+    val expenseDate: String,
+    @SerializedName("due_date")
+    val dueDate: String? = null,
+    @SerializedName("status")
+    val status: String = "pending",
+    @SerializedName("created_at")
+    val createdAt: String? = null,
+    @SerializedName("notes")
+    val notes: String? = null
+)
+
+/**
+ * Payroll response model matching the payroll table
+ */
+data class PayrollResponse(
+    @SerializedName("payroll_id")
+    val payrollId: Int,
+    @SerializedName("payroll_code")
+    val payrollCode: String,
+    @SerializedName("user_id")
+    val userId: Int,
+    @SerializedName("pay_period")
+    val payPeriod: String,
+    @SerializedName("basic_salary")
+    val basicSalary: Double = 0.0,
+    @SerializedName("overtime_hours")
+    val overtimeHours: Double = 0.0,
+    @SerializedName("overtime_pay")
+    val overtimePay: Double = 0.0,
+    @SerializedName("allowances")
+    val allowances: Double = 0.0,
+    @SerializedName("bonuses")
+    val bonuses: Double = 0.0,
+    @SerializedName("gross_salary")
+    val grossSalary: Double = 0.0,
+    @SerializedName("paye")
+    val paye: Double = 0.0,
+    @SerializedName("nhif")
+    val nhif: Double = 0.0,
+    @SerializedName("nssf")
+    val nssf: Double = 0.0,
+    @SerializedName("housing_levy")
+    val housingLevy: Double = 0.0,
+    @SerializedName("salary_advance_deduction")
+    val salaryAdvanceDeduction: Double = 0.0,
+    @SerializedName("other_deductions")
+    val otherDeductions: Double = 0.0,
+    @SerializedName("total_deductions")
+    val totalDeductions: Double = 0.0,
+    @SerializedName("net_salary")
+    val netSalary: Double = 0.0,
+    @SerializedName("payment_method")
+    val paymentMethod: String? = "bank",
+    @SerializedName("payment_status")
+    val paymentStatus: String? = "pending",
+    @SerializedName("created_at")
+    val createdAt: String? = null
+)
+
+/**
+ * Fuel type response model
+ */
+data class FuelTypeResponse(
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int,
+    @SerializedName("fuel_name")
+    val fuelName: String,
+    @SerializedName("fuel_code")
+    val fuelCode: String? = null,
+    @SerializedName("description")
+    val description: String? = null,
+    @SerializedName("price_per_liter")
+    val pricePerLiter: Double = 0.0,
+    @SerializedName("color_code")
+    val colorCode: String? = "#3B82F6",
+    @SerializedName("is_active")
+    val isActive: Boolean = true,
+    @SerializedName("created_at")
+    val createdAt: String? = null
 )
 
 /**
@@ -318,4 +468,20 @@ data class UserStationAssignment(
     val canProcessSales: Boolean,
     val canManageShift: Boolean,
     val isPrimaryStation: Boolean
+)
+
+// ==================== Dip Readings ====================
+data class DipReadingRequest(
+    @SerializedName("station_id")
+    val stationId: Int,
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int,
+    @SerializedName("reading_liters")
+    val readingLiters: Double,
+    @SerializedName("reading_type")
+    val readingType: String = "manual",
+    @SerializedName("recorded_by")
+    val recordedBy: Int,
+    @SerializedName("notes")
+    val notes: String? = null
 )
