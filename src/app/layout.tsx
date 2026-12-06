@@ -1,18 +1,13 @@
 import type { Metadata } from "next"
-import { Inter, Outfit } from "next/font/google"
+import { Inter } from "next/font/google"
 import "./globals.css"
 import { Providers } from "./providers"
 import { SessionTimeout } from "@/components/SessionTimeout"
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter" })
-const outfit = Outfit({
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700", "800", "900"],
-  variable: "--font-outfit",
-})
+const inter = Inter({ subsets: ["latin"] })
 
 export const metadata: Metadata = {
-  title: "Alpha Energy | Super Station Management Suite",
+  title: "Alpha Energy | Multi-Station Fuel Management",
   description: "Super modern multi-station fuel management system with M-Pesa integration, real-time analytics, and advanced reporting.",
   keywords: ["fuel station", "energy", "M-Pesa", "Kenya", "petroleum", "management"],
   authors: [{ name: "Jimhawkins Korir" }],
@@ -29,12 +24,12 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${outfit.variable}`}>
+    <html lang="en" suppressHydrationWarning>
       <head>
         <link rel="icon" href="/favicon.png" type="image/png" />
-        <meta name="theme-color" content="#071b45" />
+        <meta name="theme-color" content="#3B82F6" />
       </head>
-      <body className={`${outfit.className} antialiased text-slate-900`}>
+      <body className={inter.className}>
         <SessionTimeout />
         <Providers>{children}</Providers>
       </body>
