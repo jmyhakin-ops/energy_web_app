@@ -4,7 +4,9 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
+    --bg-aurora: #eef5fe;
+    --card-border: #e2e8f0;
+    --background: 214 88% 97%;
     --foreground: 222.2 84% 4.9%;
     --card: 0 0% 100%;
     --card-foreground: 222.2 84% 4.9%;
@@ -55,8 +57,40 @@
   }
 
   body {
-    @apply bg-background text-foreground;
+    background: var(--bg-aurora);
+    color: #0f172a;
+    font-family: var(--font-outfit), var(--font-inter), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* Ultra Pearl Aurora Surface Utilities */
+.ultra-surface {
+  @apply bg-white/90 backdrop-blur-xl border border-white/95 rounded-[22px] shadow-[0_4px_24px_rgba(20,50,120,0.06),0_1px_3px_rgba(0,0,0,0.03)];
+}
+
+.ultra-surface-hover {
+  @apply transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_34px_rgba(20,50,120,0.12)];
+}
+
+/* Subtle dark navy sidebar scrollbar */
+.aurora-sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.aurora-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.aurora-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+.aurora-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 185, 129, 0.45);
 }
 
 /* Custom scrollbar */

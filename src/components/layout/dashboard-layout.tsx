@@ -1,317 +1,926 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import React, { useState, useEffect, useMemo, useRef } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import {
-    Fuel,
-    Building2,
-    Users,
-    Clock,
-    BarChart3,
-    Wallet,
-    Settings,
-    LogOut,
-    Menu,
-    X,
-    Smartphone,
-    Bell,
-    Search,
-    TrendingUp,
-    UserCog,
-    Shield,
-    Droplet,
-    DollarSign,
-    Package,
-    Truck,
-    Calculator,
-    Banknote,
-    CreditCard,
-    Receipt,
-    FileText,
-    ChevronLeft,
-    ChevronRight,
-    Link2Off,
-    GaugeCircle,
-    HandCoins,
-    Gauge,
-    ShieldAlert,
+  Fuel,
+  Building2,
+  Users,
+  Clock,
+  BarChart3,
+  Wallet,
+  Settings,
+  LogOut,
+  Menu,
+  X,
+  Smartphone,
+  Bell,
+  Search,
+  TrendingUp,
+  UserCog,
+  Shield,
+  Droplet,
+  DollarSign,
+  Package,
+  Truck,
+  Calculator,
+  Banknote,
+  CreditCard,
+  Receipt,
+  FileText,
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  Link2Off,
+  GaugeCircle,
+  HandCoins,
+  Gauge,
+  ShieldAlert,
+  Maximize2,
+  Minimize2,
+  Plus,
+  User,
+  Key,
+  LayoutDashboard,
+  Zap,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 
-// Navigation Items
-const navItems = [
-    { label: "Dashboard", icon: BarChart3, href: "/dashboard" },
-    { label: "Stations", icon: Building2, href: "/dashboard/stations" },
-    { label: "Station & Pumps", icon: GaugeCircle, href: "/dashboard/station-pumps" },
-    { label: "Pumps", icon: Fuel, href: "/dashboard/pumps" },
-    { label: "Fuel Types", icon: Droplet, href: "/dashboard/fuel-types" },
-    { label: "Prices", icon: DollarSign, href: "/dashboard/prices" },
-    { label: "Attendants", icon: Users, href: "/dashboard/attendants" },
-    { label: "Shifts", icon: Clock, href: "/dashboard/shifts" },
-    { label: "Shift History", icon: Clock, href: "/dashboard/shift-history" },
-    { label: "Sales", icon: Wallet, href: "/dashboard/sales" },
-    { label: "Credit Customers", icon: Building2, href: "/dashboard/credit-customers" },
-    { label: "Credit Sales", icon: HandCoins, href: "/dashboard/credit-sales" },
-    { label: "Lubricants", icon: Package, href: "/dashboard/lubricants" },
-    { label: "Refills", icon: Truck, href: "/dashboard/refills" },
-    { label: "Dip Readings", icon: Gauge, href: "/dashboard/dip-readings" },
-    { label: "Stock Tracking", icon: ShieldAlert, href: "/dashboard/stock-tracking" },
-    { label: "M-Pesa", icon: Smartphone, href: "/dashboard/mpesa" },
-    { label: "C2B Payments", icon: Link2Off, href: "/dashboard/c2b-payments" },
-    { label: "M-Pesa Report", icon: TrendingUp, href: "/dashboard/mpesa-report" },
-    { label: "M-Pesa Statement", icon: FileText, href: "/dashboard/mpesa-statement" },
-    { label: "Payroll", icon: Banknote, href: "/dashboard/payroll" },
-    { label: "Advances", icon: CreditCard, href: "/dashboard/advances" },
-    { label: "Expenses", icon: Receipt, href: "/dashboard/expenses" },
-    { label: "Vouchers", icon: FileText, href: "/dashboard/vouchers" },
-    { label: "Accounting", icon: Calculator, href: "/dashboard/accounting" },
-    { label: "Reports", icon: TrendingUp, href: "/dashboard/reports" },
-    { label: "Users", icon: UserCog, href: "/dashboard/users" },
-    { label: "Roles", icon: Shield, href: "/dashboard/roles" },
+interface NavItem {
+  label: string
+  icon: React.ComponentType<{ size?: number; className?: string; strokeWidth?: number }>
+  href: string
+  keywords?: string
+}
+
+interface NavGroup {
+  label: string
+  name: string
+  icon?: React.ComponentType<{ size?: number; className?: string }>
+  collapsible: boolean
+  items: NavItem[]
+}
+
+const MENU_GROUPS: NavGroup[] = [
+  {
+    label: "",
+    name: "main",
+    collapsible: false,
+    items: [
+      { label: "Dashboard", icon: LayoutDashboard, href: "/dashboard", keywords: "overview home kpis analytics" },
+    ],
+  },
+  {
+    label: "Stations & Forecourt",
+    name: "forecourt",
+    icon: Building2,
+    collapsible: true,
+    items: [
+      { label: "Stations", icon: Building2, href: "/dashboard/stations", keywords: "branches sites" },
+      { label: "Station & Pumps", icon: GaugeCircle, href: "/dashboard/station-pumps", keywords: "forecourt assignment" },
+      { label: "Pumps", icon: Fuel, href: "/dashboard/pumps", keywords: "nozzles dispensers" },
+      { label: "Fuel Types", icon: Droplet, href: "/dashboard/fuel-types", keywords: "petrol diesel super kerosene" },
+      { label: "Prices", icon: DollarSign, href: "/dashboard/prices", keywords: "pricing rates per liter" },
+    ],
+  },
+  {
+    label: "Operations & Stock",
+    name: "operations",
+    icon: Clock,
+    collapsible: true,
+    items: [
+      { label: "Shifts", icon: Clock, href: "/dashboard/shifts", keywords: "day night active shift" },
+      { label: "Shift History", icon: Clock, href: "/dashboard/shift-history", keywords: "closed shifts logs" },
+      { label: "Attendants", icon: Users, href: "/dashboard/attendants", keywords: "staff operators" },
+      { label: "Refills", icon: Truck, href: "/dashboard/refills", keywords: "deliveries tanker stock" },
+      { label: "Dip Readings", icon: Gauge, href: "/dashboard/dip-readings", keywords: "tank dipstick measurement" },
+      { label: "Stock Tracking", icon: ShieldAlert, href: "/dashboard/stock-tracking", keywords: "variance reconciliation" },
+    ],
+  },
+  {
+    label: "Sales & M-Pesa",
+    name: "sales",
+    icon: Smartphone,
+    collapsible: true,
+    items: [
+      { label: "Sales", icon: Wallet, href: "/dashboard/sales", keywords: "pos transactions receipts" },
+      { label: "Credit Customers", icon: Building2, href: "/dashboard/credit-customers", keywords: "fleet corporate debt" },
+      { label: "Credit Sales", icon: HandCoins, href: "/dashboard/credit-sales", keywords: "invoices credit" },
+      { label: "Lubricants", icon: Package, href: "/dashboard/lubricants", keywords: "oil accessories inventory" },
+      { label: "M-Pesa", icon: Smartphone, href: "/dashboard/mpesa", keywords: "stk push mobile money" },
+      { label: "C2B Payments", icon: Link2Off, href: "/dashboard/c2b-payments", keywords: "paybill till unlinked" },
+      { label: "M-Pesa Report", icon: TrendingUp, href: "/dashboard/mpesa-report", keywords: "mpesa summary" },
+      { label: "M-Pesa Statement", icon: FileText, href: "/dashboard/mpesa-statement", keywords: "mpesa book ledger" },
+    ],
+  },
+  {
+    label: "Finance & Payroll",
+    name: "finance",
+    icon: Calculator,
+    collapsible: true,
+    items: [
+      { label: "Payroll", icon: Banknote, href: "/dashboard/payroll", keywords: "salaries nhif nssf paye" },
+      { label: "Advances", icon: CreditCard, href: "/dashboard/advances", keywords: "salary advances loans" },
+      { label: "Expenses", icon: Receipt, href: "/dashboard/expenses", keywords: "costs bills" },
+      { label: "Vouchers", icon: FileText, href: "/dashboard/vouchers", keywords: "payment approvals" },
+      { label: "Accounting", icon: Calculator, href: "/dashboard/accounting", keywords: "double entry profit loss" },
+      { label: "Reports", icon: BarChart3, href: "/dashboard/reports", keywords: "exports excel pdf" },
+    ],
+  },
+  {
+    label: "Administration",
+    name: "admin",
+    icon: Shield,
+    collapsible: true,
+    items: [
+      { label: "Users", icon: UserCog, href: "/dashboard/users", keywords: "accounts login passwords" },
+      { label: "Roles", icon: Shield, href: "/dashboard/roles", keywords: "permissions access control" },
+      { label: "Settings", icon: Settings, href: "/dashboard/settings", keywords: "configuration" },
+    ],
+  },
 ]
 
-// Sidebar Component — supports desktop collapse + mobile overlay
-function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: {
-    isOpen: boolean
-    onClose: () => void
-    collapsed: boolean
-    onToggleCollapse: () => void
-}) {
-    const pathname = usePathname()
-    const router = useRouter()
-
-    const handleLogout = () => {
-        toast.success("Logged out", "See you next time!")
-        router.push("/login")
-    }
-
-    return (
-        <>
-            {/* Overlay for mobile */}
-            {isOpen && (
-                <div className="fixed inset-0 bg-black/50 z-40 lg:hidden" onClick={onClose} />
-            )}
-
-            {/* Sidebar */}
-            <aside
-                className={`
-                    fixed left-0 top-0 bottom-0 bg-white border-r border-gray-200 z-50
-                    flex flex-col
-                    transition-all duration-300 ease-in-out
-                    lg:translate-x-0 lg:static lg:z-auto
-                    ${isOpen ? 'translate-x-0' : '-translate-x-full'}
-                    ${collapsed ? 'lg:w-[68px]' : 'lg:w-64'}
-                    w-64
-                `}
-            >
-                {/* Logo */}
-                <div className="h-16 flex items-center justify-between px-3 border-b border-gray-100 flex-shrink-0">
-                    <Link href="/dashboard" className="flex items-center gap-3 overflow-hidden">
-                        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20 flex-shrink-0">
-                            <Fuel className="w-5 h-5 text-white" />
-                        </div>
-                        {!collapsed && (
-                            <>
-                                <span className="font-bold text-gray-900 whitespace-nowrap">Alpha Energy</span>
-                                <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded whitespace-nowrap">v3.5</span>
-                            </>
-                        )}
-                    </Link>
-                    <button onClick={onClose} className="lg:hidden p-2 rounded-lg hover:bg-gray-100">
-                        <X className="w-5 h-5 text-gray-500" />
-                    </button>
-                </div>
-
-                {/* Navigation - Scrollable */}
-                <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
-                    {navItems.map((item) => {
-                        const isActive = pathname === item.href || pathname.startsWith(item.href + "/")
-                        return (
-                            <Link
-                                key={item.href}
-                                href={item.href}
-                                onClick={onClose}
-                                title={collapsed ? item.label : undefined}
-                                className={`
-                                    flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all
-                                    ${collapsed ? 'justify-center lg:px-0 lg:justify-center' : ''}
-                                    ${isActive
-                                        ? 'bg-blue-50 text-blue-700'
-                                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'}
-                                `}
-                            >
-                                <item.icon className={`w-5 h-5 flex-shrink-0 ${isActive ? 'text-blue-600' : 'text-gray-400'}`} />
-                                {!collapsed && <span className="whitespace-nowrap">{item.label}</span>}
-                            </Link>
-                        )
-                    })}
-                </nav>
-
-                {/* Bottom Actions */}
-                <div className="p-2 border-t border-gray-100 flex-shrink-0">
-                    <Link
-                        href="/dashboard/settings"
-                        onClick={onClose}
-                        title={collapsed ? "Settings" : undefined}
-                        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-gray-600 hover:bg-gray-50 ${collapsed ? 'justify-center lg:px-0' : ''}`}
-                    >
-                        <Settings className="w-5 h-5 text-gray-400 flex-shrink-0" />
-                        {!collapsed && "Settings"}
-                    </Link>
-                    <button
-                        onClick={handleLogout}
-                        title={collapsed ? "Logout" : undefined}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-red-600 hover:bg-red-50 transition-colors ${collapsed ? 'justify-center lg:px-0' : ''}`}
-                    >
-                        <LogOut className="w-5 h-5 flex-shrink-0" />
-                        {!collapsed && "Logout"}
-                    </button>
-                </div>
-
-                {/* Collapse Toggle — Desktop only */}
-                <div className="hidden lg:flex p-2 border-t border-gray-100 flex-shrink-0">
-                    <button
-                        onClick={onToggleCollapse}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-gray-500 hover:bg-gray-100 transition-colors ${collapsed ? 'justify-center lg:px-0' : ''}`}
-                        title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-                    >
-                        {collapsed ? (
-                            <ChevronRight className="w-5 h-5 flex-shrink-0" />
-                        ) : (
-                            <>
-                                <ChevronLeft className="w-5 h-5 flex-shrink-0" />
-                                <span className="whitespace-nowrap">Collapse</span>
-                            </>
-                        )}
-                    </button>
-                </div>
-
-                {/* Footer */}
-                {!collapsed && (
-                    <div className="p-3 border-t border-gray-100 text-center flex-shrink-0">
-                        <p className="text-xs text-gray-400">© 2025 Alpha Energy App</p>
-                        <p className="text-xs text-gray-400">By Jimhawkins Korir</p>
-                    </div>
-                )}
-            </aside>
-        </>
-    )
+interface StoredUser {
+  id?: number
+  fullName?: string
+  full_name?: string
+  username?: string
+  roleName?: string
+  roleId?: number
+  mobile?: string
 }
 
-// Header Component — now includes desktop collapse toggle
-function Header({ onMenuClick, collapsed, onToggleCollapse }: {
-    onMenuClick: () => void
-    collapsed: boolean
-    onToggleCollapse: () => void
-}) {
-    const router = useRouter()
-    const [user, setUser] = useState<{ fullName?: string; username?: string; roleName?: string; roleId?: number } | null>(null)
-
-    useEffect(() => {
-        try {
-            const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
-            if (raw) {
-                const parsed = JSON.parse(raw)
-                const roleMap: Record<number, string> = {
-                    1: "Admin",
-                    2: "Pump Attendant",
-                    3: "Manager",
-                    4: "Supervisor",
-                    5: "Super Admin",
-                    6: "Director"
-                }
-                if (!parsed.roleName && parsed.roleId) {
-                    parsed.roleName = roleMap[parsed.roleId] || "User"
-                }
-                setUser(parsed)
-            }
-        } catch (e) {
-            console.error("Failed to load user info:", e)
-        }
-    }, [])
-
-    const handleLogout = () => {
-        localStorage.removeItem("currentUser")
-        localStorage.removeItem("user_session")
-        toast.success("Logged out", "See you next time!")
-        router.push("/login")
-    }
-
-    const displayName = user?.fullName || user?.username || "Admin User"
-    const displayRole = user?.roleName || (user?.roleId === 5 ? "Super Admin" : "Admin")
-    const initial = (user?.username || user?.fullName || "A").charAt(0).toUpperCase()
-
-    return (
-        <header className="h-14 sm:h-16 bg-white border-b border-gray-200 flex items-center justify-between px-3 sm:px-6 sticky top-0 z-30">
-            {/* Left Side */}
-            <div className="flex items-center gap-2 sm:gap-4">
-                <button onClick={onMenuClick} className="p-2 rounded-xl hover:bg-gray-100 lg:hidden">
-                    <Menu className="w-5 h-5 text-gray-600" />
-                </button>
-                {/* Desktop collapse toggle in header */}
-                <button
-                    onClick={onToggleCollapse}
-                    className="hidden lg:flex p-2 rounded-xl hover:bg-gray-100 transition-colors"
-                    title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-                >
-                    {collapsed ? <ChevronRight className="w-5 h-5 text-gray-500" /> : <ChevronLeft className="w-5 h-5 text-gray-500" />}
-                </button>
-                <div className="hidden sm:flex items-center gap-2 px-4 py-2 bg-gray-100 rounded-xl w-56">
-                    <Search className="w-4 h-4 text-gray-400" />
-                    <input type="text" placeholder="Search..." className="bg-transparent border-none outline-none text-sm placeholder-gray-400 w-full" />
-                </div>
-            </div>
-
-            {/* Right Side */}
-            <div className="flex items-center gap-2 sm:gap-4">
-                <button className="sm:hidden p-2 rounded-xl hover:bg-gray-100">
-                    <Search className="w-5 h-5 text-gray-600" />
-                </button>
-                <button className="relative p-2 rounded-xl hover:bg-gray-100">
-                    <Bell className="w-5 h-5 text-gray-600" />
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full" />
-                </button>
-                <div className="flex items-center gap-2 sm:gap-3 pl-2 sm:pl-4 border-l border-gray-200">
-                    <div className="text-right hidden sm:block">
-                        <p className="text-sm font-semibold text-gray-900">{displayName}</p>
-                        <p className="text-xs text-gray-500">{displayRole}</p>
-                    </div>
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-white font-bold text-sm">
-                        {initial}
-                    </div>
-                </div>
-            </div>
-        </header>
-    )
+const ROLE_MAP: Record<number, string> = {
+  1: "Admin",
+  2: "Pump Attendant",
+  3: "Manager",
+  4: "Supervisor",
+  5: "Super Admin",
+  6: "Director",
 }
 
-// Main Layout Component
+/**
+ * Executive Aurora Layout with Deep Royal Navy Sidebar, Pearl-White Aurora Navbar,
+ * Quick-Action launcher, and Ctrl+K Command Palette.
+ */
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
-    const [sidebarOpen, setSidebarOpen] = useState(false)
-    const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const pathname = usePathname()
+  const router = useRouter()
 
-    return (
-        <div className="min-h-screen bg-gray-50 flex">
-            <Sidebar
-                isOpen={sidebarOpen}
-                onClose={() => setSidebarOpen(false)}
-                collapsed={sidebarCollapsed}
-                onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
-            />
+  const [user, setUser] = useState<StoredUser | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    forecourt: true,
+    operations: true,
+    sales: true,
+    finance: false,
+    admin: false,
+  })
+  const [showNewActionMenu, setShowNewActionMenu] = useState(false)
+  const [showUserMenu, setShowUserMenu] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState("")
+  const [pageLoading, setPageLoading] = useState(false)
 
-            {/* Main Content Area */}
-            <div className="flex-1 flex flex-col min-w-0">
-                <Header
-                    onMenuClick={() => setSidebarOpen(true)}
-                    collapsed={sidebarCollapsed}
-                    onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
-                />
-                <main className="flex-1 p-3 sm:p-4 md:p-6 overflow-auto">
-                    {children}
-                </main>
-            </div>
-        </div>
+  const prevPathRef = useRef(pathname)
+  const navDropdownRef = useRef<HTMLDivElement | null>(null)
+
+  // Hydrate user profile and persisted sidebar preference
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("energy_sidebar_collapsed") === "1") {
+        setSidebarCollapsed(true)
+      }
+      const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
+      if (raw) {
+        const parsed: StoredUser = JSON.parse(raw)
+        if (!parsed.roleName && parsed.roleId) {
+          parsed.roleName = ROLE_MAP[parsed.roleId] || "User"
+        }
+        setUser(parsed)
+      }
+    } catch (e) {
+      console.error("Failed to load user/sidebar state:", e)
+    }
+
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
+    const onDocClick = (e: MouseEvent) => {
+      if (navDropdownRef.current && !navDropdownRef.current.contains(e.target as Node)) {
+        setShowNewActionMenu(false)
+        setShowUserMenu(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false)
+        setShowNewActionMenu(false)
+        setShowUserMenu(false)
+      }
+    }
+
+    document.addEventListener("fullscreenchange", onFs)
+    document.addEventListener("mousedown", onDocClick)
+    window.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("fullscreenchange", onFs)
+      document.removeEventListener("mousedown", onDocClick)
+      window.removeEventListener("keydown", onKey)
+    }
+  }, [])
+
+  const isActive = (href: string) => {
+    if (href === "/dashboard") return pathname === "/dashboard"
+    return pathname === href || pathname.startsWith(href + "/")
+  }
+
+  // Ensure the group containing the active route is expanded
+  useEffect(() => {
+    setExpandedGroups((prev) => {
+      const next = { ...prev }
+      let changed = false
+      MENU_GROUPS.forEach((g) => {
+        const hit = g.items.some((it) =>
+          it.href === "/dashboard" ? pathname === "/dashboard" : pathname === it.href || pathname.startsWith(it.href + "/")
+        )
+        if (hit && !next[g.name]) {
+          next[g.name] = true
+          changed = true
+        }
+      })
+      return changed ? next : prev
+    })
+  }, [pathname])
+
+  // Subtle top Aurora bar feedback on route switches
+  useEffect(() => {
+    if (prevPathRef.current !== pathname) {
+      setPageLoading(true)
+      prevPathRef.current = pathname
+      const t = setTimeout(() => setPageLoading(false), 550)
+      return () => clearTimeout(t)
+    }
+  }, [pathname])
+
+  const toggleCollapsed = (next?: boolean) => {
+    const val = typeof next === "boolean" ? next : !sidebarCollapsed
+    setSidebarCollapsed(val)
+    try {
+      localStorage.setItem("energy_sidebar_collapsed", val ? "1" : "0")
+    } catch {}
+  }
+
+  const toggleGroup = (groupName: string) => {
+    if (sidebarCollapsed) {
+      toggleCollapsed(false)
+      setExpandedGroups((prev) => ({ ...prev, [groupName]: true }))
+    } else {
+      setExpandedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))
+    }
+  }
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen()
+      else await document.exitFullscreen()
+    } catch {}
+  }
+
+  const handleLogout = () => {
+    try {
+      localStorage.removeItem("currentUser")
+      localStorage.removeItem("user_session")
+    } catch {}
+    toast.success("Signed out", "See you next time!")
+    router.push("/login")
+  }
+
+  const allItems = useMemo(() => MENU_GROUPS.flatMap((g) => g.items), [])
+  const paletteItems = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase()
+    if (!q) return allItems
+    return allItems.filter(
+      (i) => i.label.toLowerCase().includes(q) || (i.keywords && i.keywords.toLowerCase().includes(q))
     )
-}
+  }, [allItems, paletteQuery])
 
+  const displayName = user?.fullName || user?.full_name || user?.username || "Admin User"
+  const displayUsername = user?.username || "admin"
+  const displayRole = user?.roleName || (user?.roleId === 5 ? "Super Admin" : "Admin")
+  const initial = (user?.username || displayName || "A").charAt(0).toUpperCase()
+
+  return (
+    <div
+      className="min-h-screen flex text-slate-800 max-w-full [overflow-x:clip]"
+      style={{
+        background: "linear-gradient(180deg, #e7f1fd 0%, #eef5fe 45%, #f4f8ff 100%)",
+      }}
+    >
+      {/* Top Route Transition Indicator */}
+      {pageLoading && (
+        <div
+          className="fixed top-0 left-0 right-0 h-[3px] z-[9999] pointer-events-none"
+          style={{
+            background: "linear-gradient(90deg, transparent 0%, #3b82f6 40%, #10b981 60%, transparent 100%)",
+          }}
+        />
+      )}
+
+      {/* Mobile Drawer Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-40 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Deep Royal Navy Aurora Sidebar */}
+      <aside
+        className={`
+          fixed top-0 left-0 h-full z-50 border-r border-white/10 shadow-[4px_0_26px_rgba(4,16,46,0.28)]
+          transition-all duration-300 ease-in-out flex flex-col no-print
+          ${sidebarCollapsed ? "w-[68px]" : "w-[258px]"}
+          ${sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}
+        `}
+        style={{ background: "linear-gradient(180deg, #041d29 0%, #071b45 14%, #06183d 65%, #041130 100%)" }}
+      >
+        {/* Brand Header */}
+        <div
+          className={`relative flex items-center min-h-[64px] py-2 border-b border-white/10 ${
+            sidebarCollapsed ? "justify-center px-2" : "px-3.5"
+          }`}
+        >
+          <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="flex-shrink-0 w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-blue-600 flex items-center justify-center text-white font-black shadow-[0_4px_16px_rgba(34,197,94,0.38)] ring-1 ring-emerald-300/35">
+              <Fuel size={18} strokeWidth={2.4} />
+            </div>
+
+            {!sidebarCollapsed && (
+              <div className="min-w-0 flex-1">
+                <h1 className="font-black tracking-tight leading-tight text-white text-[13.5px] truncate">
+                  Alpha<span className="text-emerald-400">Energy</span>
+                </h1>
+                <p className="text-[8.5px] text-emerald-300/90 font-bold tracking-widest uppercase mt-0.5 truncate">
+                  ⛽ Multi-Station Suite v3.7
+                </p>
+              </div>
+            )}
+          </Link>
+
+          {!sidebarCollapsed && (
+            <button
+              onClick={() => toggleCollapsed(true)}
+              title="Collapse sidebar"
+              className="hidden lg:flex flex-shrink-0 ml-1 items-center justify-center w-6 h-6 rounded-full bg-white/10 hover:bg-emerald-500/35 border border-white/15 hover:border-emerald-400/60 transition-all text-slate-300 hover:text-white shadow-sm"
+            >
+              <ChevronLeft size={13} />
+            </button>
+          )}
+
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden ml-auto text-slate-300 hover:text-white p-1"
+            aria-label="Close sidebar"
+          >
+            <X size={20} />
+          </button>
+        </div>
+
+        {/* Expand Chevron inside Collapsed Rail */}
+        {sidebarCollapsed && (
+          <div className="hidden lg:flex justify-center pt-2">
+            <button
+              onClick={() => toggleCollapsed(false)}
+              title="Expand sidebar"
+              className="flex items-center justify-center w-8 h-6 rounded-lg bg-white/10 hover:bg-emerald-500/80 border border-white/15 text-slate-300 hover:text-white transition-all"
+            >
+              <ChevronRight size={13} />
+            </button>
+          </div>
+        )}
+
+        {/* Accordion Navigation */}
+        <nav className="flex-1 overflow-y-auto overflow-x-hidden py-3 px-2.5 space-y-0.5 aurora-sidebar-scroll">
+          {/* Quick Mode / Desk Switcher Pill (AlphaChurch Signature) */}
+          {!sidebarCollapsed && (
+            <div className="mb-2.5 px-1">
+              <div className="p-1 rounded-xl bg-white/5 border border-white/10 grid grid-cols-3 gap-1">
+                {[
+                  { label: "Forecourt", href: "/dashboard/station-pumps", activeCls: "bg-emerald-500 text-white shadow" },
+                  { label: "M-Pesa", href: "/dashboard/mpesa", activeCls: "bg-blue-500 text-white shadow" },
+                  { label: "Shifts", href: "/dashboard/shifts", activeCls: "bg-indigo-500 text-white shadow" },
+                ].map((opt) => {
+                  const hit = isActive(opt.href)
+                  return (
+                    <Link
+                      key={opt.href}
+                      href={opt.href}
+                      onClick={() => setSidebarOpen(false)}
+                      className={`py-1 rounded-lg text-[10px] font-black text-center transition-all ${
+                        hit ? opt.activeCls : "text-slate-300 hover:text-white hover:bg-white/10"
+                      }`}
+                    >
+                      {opt.label}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {MENU_GROUPS.map((group) => {
+            const isExpanded = expandedGroups[group.name]
+            const GroupIcon = group.icon
+            const isGroupActive = group.items.some((item) => isActive(item.href))
+
+            if (!group.label || !group.collapsible) {
+              return group.items.map((item) => {
+                const ItemIcon = item.icon
+                const active = isActive(item.href)
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setSidebarOpen(false)}
+                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] font-semibold transition-all mb-1.5 ${
+                      active
+                        ? "bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-[0_4px_14px_rgba(16,185,129,0.45)]"
+                        : "text-slate-300 hover:bg-white/10 hover:text-white"
+                    } ${sidebarCollapsed ? "justify-center px-2" : ""}`}
+                    title={sidebarCollapsed ? item.label : undefined}
+                  >
+                    <ItemIcon size={18} className={active ? "text-white" : "text-slate-300"} />
+                    {!sidebarCollapsed && <span>{item.label}</span>}
+                    {active && !sidebarCollapsed && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-white" />}
+                  </Link>
+                )
+              })
+            }
+
+            return (
+              <div key={group.name} className="mb-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.name)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-all ${
+                    isGroupActive
+                      ? "text-emerald-300 bg-white/10 font-semibold"
+                      : "text-slate-300 hover:bg-white/10 hover:text-white"
+                  } ${sidebarCollapsed ? "justify-center px-2" : ""}`}
+                  title={sidebarCollapsed ? group.label : undefined}
+                >
+                  {GroupIcon && (
+                    <GroupIcon size={17} className={isGroupActive ? "text-emerald-400" : "text-slate-300"} />
+                  )}
+                  {!sidebarCollapsed && (
+                    <>
+                      <span className="flex-1 text-left truncate">{group.label}</span>
+                      <ChevronDown
+                        size={14}
+                        className={`text-slate-400 transition-transform duration-200 ${
+                          isExpanded ? "rotate-180 text-emerald-300" : ""
+                        }`}
+                      />
+                    </>
+                  )}
+                </button>
+
+                <div
+                  className={`overflow-hidden transition-all duration-200 ease-in-out ${
+                    isExpanded && !sidebarCollapsed ? "max-h-[900px] opacity-100" : "max-h-0 opacity-0"
+                  }`}
+                >
+                  <div className="ml-[20px] pl-3 mt-1 space-y-0.5 border-l border-white/15">
+                    {group.items.map((item) => {
+                      const ItemIcon = item.icon
+                      const active = isActive(item.href)
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          onClick={() => setSidebarOpen(false)}
+                          className={`flex items-center gap-2 px-2.5 py-[7px] rounded-lg text-[12.5px] transition-all ${
+                            active
+                              ? "text-white bg-gradient-to-r from-emerald-500/90 to-teal-500/80 font-semibold shadow-[0_2px_10px_rgba(16,185,129,0.3)]"
+                              : "text-slate-300/90 hover:text-white hover:bg-white/10"
+                          }`}
+                        >
+                          <ItemIcon size={14} className={active ? "text-white" : "text-slate-400"} />
+                          <span className="truncate">{item.label}</span>
+                        </Link>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </nav>
+
+        {/* Bottom User Profile Panel */}
+        <div className={`border-t border-white/10 ${sidebarCollapsed ? "p-2" : "p-3"}`}>
+          {!sidebarCollapsed ? (
+            <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white/10 border border-white/10 hover:bg-white/15 transition-colors">
+              <div
+                className="w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-black shadow-sm ring-1 ring-white/25 flex-shrink-0"
+                style={{ background: "linear-gradient(135deg, #10b981, #0284c7)" }}
+              >
+                {initial}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-[12.5px] font-semibold text-white truncate">{displayName}</p>
+                <p className="text-[10.5px] text-emerald-300 capitalize font-medium truncate">{displayRole}</p>
+              </div>
+              <button
+                onClick={handleLogout}
+                className="p-1.5 text-slate-300 hover:text-rose-300 hover:bg-rose-500/20 rounded-lg transition-colors"
+                title="Logout"
+              >
+                <LogOut size={15} />
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2">
+              <div
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-black ring-1 ring-white/25"
+                style={{ background: "linear-gradient(135deg, #10b981, #0284c7)" }}
+              >
+                {initial}
+              </div>
+              <button
+                onClick={handleLogout}
+                className="p-1.5 text-slate-300 hover:text-rose-300 hover:bg-rose-500/20 rounded-lg transition-colors"
+                title="Logout"
+              >
+                <LogOut size={15} />
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content Container */}
+      <main
+        className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ${
+          sidebarCollapsed ? "lg:ml-[68px]" : "lg:ml-[258px]"
+        } min-w-0 max-w-full [overflow-x:clip]`}
+      >
+        {/* Floating Pearl-White Aurora Wave Navbar */}
+        <div
+          className="sticky top-0 z-[60] pt-2.5 pb-1.5 px-3 sm:px-4 lg:px-6 no-print backdrop-blur-md"
+          style={{
+            background:
+              "linear-gradient(180deg, rgba(231,241,253,0.98) 0%, rgba(238,245,254,0.92) 78%, rgba(238,245,254,0) 100%)",
+          }}
+        >
+          <div className="relative bg-white/95 backdrop-blur-xl rounded-[20px] border border-white shadow-[0_10px_30px_-8px_rgba(15,40,90,0.14),0_2px_6px_rgba(15,23,42,0.05)] px-3.5 sm:px-5 py-2">
+            {/* Aurora Top/Left Ribbon Wave Backdrop */}
+            <div
+              className="absolute inset-0 overflow-hidden rounded-[20px] pointer-events-none select-none"
+              aria-hidden="true"
+            >
+              <div
+                className="absolute inset-0 opacity-[0.22]"
+                style={{
+                  backgroundImage: "radial-gradient(circle, #94a3b8 1px, transparent 1px)",
+                  backgroundSize: "12px 12px",
+                }}
+              />
+              <svg className="absolute inset-0 w-full h-full" viewBox="0 0 1440 80" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="energyNavAuroraTop" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#16a34a" />
+                    <stop offset="10%" stopColor="#047857" />
+                    <stop offset="28%" stopColor="#071e4e" />
+                    <stop offset="56%" stopColor="#082864" />
+                    <stop offset="76%" stopColor="#10b981" />
+                    <stop offset="92%" stopColor="#4ade80" stopOpacity="0.85" />
+                    <stop offset="100%" stopColor="#4ade80" stopOpacity="0" />
+                  </linearGradient>
+                  <linearGradient id="energyNavAuroraGlow" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#22c55e" stopOpacity="0.95" />
+                    <stop offset="45%" stopColor="#0284c7" stopOpacity="0.6" />
+                    <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M0,0 L1320,0 C1180,14 980,26 830,13 C670,-1 520,24 310,13 C120,3 65,45 48,80 L0,80 Z"
+                  fill="url(#energyNavAuroraTop)"
+                />
+                <path
+                  d="M0,55 C24,25 76,6 185,12 C105,20 75,52 56,80 L0,80 Z"
+                  fill="url(#energyNavAuroraGlow)"
+                />
+              </svg>
+            </div>
+
+            <header className="relative z-10 flex items-center justify-between gap-2.5 sm:gap-3 pt-1">
+              <div className="flex items-center gap-2.5">
+                <button
+                  onClick={() => setSidebarOpen(true)}
+                  className="lg:hidden p-2 rounded-full bg-slate-100 border border-slate-200 text-slate-700 hover:bg-slate-200 transition-colors"
+                  title="Open Menu"
+                >
+                  <Menu size={19} strokeWidth={2.2} />
+                </button>
+                <div
+                  className="hidden sm:flex items-center gap-3 bg-[#f5f8fd] hover:bg-white border border-slate-200/90 rounded-full px-4 py-1.5 w-44 md:w-64 xl:w-80 cursor-pointer shadow-[inset_0_1px_2px_rgba(15,23,42,0.03),0_2px_8px_rgba(30,64,175,0.06)] transition-all duration-200 group"
+                  onClick={() => setPaletteOpen(true)}
+                  title="Command Palette (Ctrl+K)"
+                >
+                  <Search
+                    className="text-slate-500 group-hover:text-emerald-600 transition-colors shrink-0"
+                    size={15}
+                    strokeWidth={2.4}
+                  />
+                  <span className="text-xs text-slate-500 group-hover:text-slate-700 select-none flex-1 font-medium truncate">
+                    Search stations, M-Pesa, reports...
+                  </span>
+                  <span className="text-[10px] text-slate-600 font-mono font-bold bg-white px-2.5 py-0.5 rounded-full border border-slate-200/90 shrink-0">
+                    Ctrl + K
+                  </span>
+                </div>
+                <button
+                  onClick={() => setPaletteOpen(true)}
+                  className="sm:hidden w-9 h-9 rounded-full bg-[#f5f8fd] border border-slate-200 text-slate-600 flex items-center justify-center"
+                  title="Search"
+                >
+                  <Search size={16} />
+                </button>
+              </div>
+
+              {/* Right Controls */}
+              <div ref={navDropdownRef} className="flex items-center gap-2">
+                {/* Live Forecourt Pill */}
+                <Link
+                  href="/dashboard/station-pumps"
+                  className="hidden md:flex items-center gap-1.5 bg-[#f1f6fd] hover:bg-emerald-50 border border-slate-200/90 rounded-full px-3 py-1.5 text-[10.5px] font-black text-slate-700 transition-all shadow-inner"
+                  title="Station & Pump Forecourt Monitor"
+                >
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                  </span>
+                  <span>Forecourt Live</span>
+                </Link>
+
+                {/* Maximise Fullscreen Button */}
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="w-9 h-9 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/90 text-emerald-700 flex items-center justify-center shadow-[0_2px_8px_rgba(16,185,129,0.16)] hover:scale-105 transition-all"
+                  title={isFullscreen ? "Exit Fullscreen" : "Maximise Screen"}
+                >
+                  {isFullscreen ? <Minimize2 size={15} strokeWidth={2.3} /> : <Maximize2 size={15} strokeWidth={2.3} />}
+                </button>
+
+                {/* M-Pesa & C2B Alerts Bell */}
+                <Link
+                  href="/dashboard/c2b-payments"
+                  className="relative w-9 h-9 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-600 hover:text-blue-600 flex items-center justify-center shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:scale-105 transition-all"
+                  title="C2B Payments & Forecourt Alerts"
+                >
+                  <Bell size={16} strokeWidth={2.2} />
+                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-gradient-to-tr from-rose-500 to-red-500 text-white rounded-full text-[9px] font-black flex items-center justify-center shadow-[0_2px_6px_rgba(239,68,68,0.45)]">
+                    <Zap size={9} strokeWidth={2.8} />
+                  </span>
+                </Link>
+
+                {/* Settings Button */}
+                <Link
+                  href="/dashboard/settings"
+                  className="w-9 h-9 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-600 hover:text-blue-600 flex items-center justify-center shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:scale-105 transition-all"
+                  title="Settings"
+                >
+                  <Settings size={16} strokeWidth={2.2} />
+                </Link>
+
+                <div className="hidden sm:block h-6 w-[1px] bg-slate-200/90 mx-0.5" />
+
+                {/* + New Action Gradient Pill Dropdown */}
+                <div className="relative z-[100]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewActionMenu((v) => !v)
+                      setShowUserMenu(false)
+                    }}
+                    className="flex items-center gap-1.5 text-white font-bold text-xs px-3.5 sm:px-4 py-2 rounded-full border border-emerald-300/40 shadow-[0_6px_18px_rgba(5,150,105,0.3)] hover:shadow-[0_8px_24px_rgba(5,150,105,0.42)] hover:scale-[1.02] active:scale-95 transition-all duration-200 whitespace-nowrap"
+                    style={{ background: "linear-gradient(95deg, #1d4ed8 0%, #059669 58%, #16a34a 100%)" }}
+                  >
+                    <Plus size={15} strokeWidth={2.8} />
+                    <span className="font-bold tracking-wide hidden xs:inline sm:inline">New Action</span>
+                    <ChevronDown
+                      size={13}
+                      strokeWidth={2.4}
+                      className={`transition-transform duration-200 ${showNewActionMenu ? "rotate-180" : ""}`}
+                    />
+                  </button>
+
+                  {showNewActionMenu && (
+                    <div className="absolute right-0 top-full mt-2 w-56 bg-white rounded-2xl shadow-2xl border border-slate-200 p-2 z-[120]">
+                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider px-3 py-1.5">
+                        Quick Shortcuts
+                      </p>
+                      <Link
+                        href="/dashboard/sales"
+                        onClick={() => setShowNewActionMenu(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                      >
+                        <Wallet size={15} className="text-emerald-600" /> Record Fuel Sale
+                      </Link>
+                      <Link
+                        href="/dashboard/shifts"
+                        onClick={() => setShowNewActionMenu(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                      >
+                        <Clock size={15} className="text-blue-600" /> Start / Close Shift
+                      </Link>
+                      <Link
+                        href="/dashboard/refills"
+                        onClick={() => setShowNewActionMenu(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-700"
+                      >
+                        <Truck size={15} className="text-amber-600" /> Log Fuel Refill
+                      </Link>
+                      <Link
+                        href="/dashboard/dip-readings"
+                        onClick={() => setShowNewActionMenu(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-cyan-50 hover:text-cyan-700"
+                      >
+                        <Gauge size={15} className="text-cyan-600" /> Record Dip Reading
+                      </Link>
+                      <Link
+                        href="/dashboard/mpesa"
+                        onClick={() => setShowNewActionMenu(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                      >
+                        <Smartphone size={15} className="text-emerald-600" /> M-Pesa STK &amp; Status
+                      </Link>
+                      <Link
+                        href="/dashboard/expenses"
+                        onClick={() => setShowNewActionMenu(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        <Receipt size={15} className="text-rose-500" /> Add Station Expense
+                      </Link>
+                    </div>
+                  )}
+                </div>
+
+                {/* User Profile Pill Far Right */}
+                <div className="relative z-[100]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUserMenu((v) => !v)
+                      setShowNewActionMenu(false)
+                    }}
+                    className="flex items-center gap-2 bg-white hover:bg-slate-50 border border-slate-200/90 rounded-full pl-1 pr-3 py-1 shadow-[0_2px_10px_rgba(30,58,138,0.08)] hover:border-blue-300 transition-all cursor-pointer"
+                  >
+                    <div
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-white font-black text-xs shadow-[0_2px_8px_rgba(37,99,235,0.4)] flex-shrink-0"
+                      style={{ background: "linear-gradient(135deg,#2563eb 0%,#1d4ed8 100%)" }}
+                    >
+                      {initial}
+                    </div>
+                    <div className="hidden md:block text-left leading-tight">
+                      <p className="text-[11px] font-black text-slate-900 tracking-tight leading-none uppercase">
+                        {displayName}
+                      </p>
+                      <p className="text-[9.5px] text-slate-500 font-semibold capitalize leading-none mt-0.5">
+                        {displayRole}
+                      </p>
+                    </div>
+                    <ChevronDown
+                      size={13}
+                      strokeWidth={2.4}
+                      className={`text-slate-500 hidden md:block transition-transform duration-200 ${
+                        showUserMenu ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {showUserMenu && (
+                    <div className="absolute right-0 top-full mt-2 w-64 bg-white rounded-2xl shadow-2xl border border-slate-200 z-[120] overflow-hidden">
+                      <div className="px-4 py-3 bg-gradient-to-r from-emerald-600 via-teal-600 to-blue-700 text-white">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center text-white font-black text-base">
+                            {initial}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-sm truncate">{displayName}</p>
+                            <p className="text-emerald-100 text-xs truncate">@{displayUsername}</p>
+                            <span className="inline-block mt-0.5 text-[9px] font-black uppercase tracking-wider px-2 py-0.5 bg-white/20 rounded-full">
+                              {displayRole}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="p-2 space-y-0.5">
+                        <Link
+                          href="/dashboard/settings"
+                          onClick={() => setShowUserMenu(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold"
+                        >
+                          <User size={14} /> Station Settings
+                        </Link>
+                        <Link
+                          href="/dashboard/users"
+                          onClick={() => setShowUserMenu(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold"
+                        >
+                          <Key size={14} /> Users &amp; Passwords
+                        </Link>
+                        <Link
+                          href="/dashboard/roles"
+                          onClick={() => setShowUserMenu(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold"
+                        >
+                          <Shield size={14} /> Roles &amp; Permissions
+                        </Link>
+                        <hr className="my-1 border-slate-100" />
+                        <button
+                          onClick={handleLogout}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-red-600 hover:bg-red-50 text-xs font-bold"
+                        >
+                          <LogOut size={14} /> Sign Out
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+          </div>
+        </div>
+
+        {/* Page Content */}
+        <div className="px-3 sm:px-4 lg:px-6 pt-3 pb-6 flex-1 min-w-0 max-w-full [overflow-x:clip]">
+          {children}
+        </div>
+      </main>
+
+      {/* Command Palette (Ctrl+K) */}
+      {paletteOpen && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-900/55 backdrop-blur-sm flex items-start justify-center pt-20 p-4"
+          onClick={() => setPaletteOpen(false)}
+        >
+          <div
+            className="bg-white rounded-[24px] border border-white shadow-[0_24px_60px_rgba(4,17,48,0.35)] w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5 px-4 py-3.5 border-b border-slate-100 bg-[#f8faff]">
+              <Search className="w-4 h-4 text-blue-600" />
+              <input
+                autoFocus
+                value={paletteQuery}
+                onChange={(e) => setPaletteQuery(e.target.value)}
+                placeholder="Jump to module (e.g. Stations, M-Pesa, Refills, Payroll)..."
+                className="flex-1 text-sm font-medium bg-transparent focus:outline-none text-slate-800 placeholder-slate-400"
+              />
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(false)}
+                className="text-[10px] font-black text-slate-500 bg-white px-2 py-0.5 rounded-full border border-slate-200"
+              >
+                ESC
+              </button>
+            </div>
+            <div className="max-h-80 overflow-y-auto p-2 space-y-0.5">
+              {paletteItems.map((item) => {
+                const Icon = item.icon
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => {
+                      setPaletteOpen(false)
+                      setPaletteQuery("")
+                    }}
+                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center flex-shrink-0">
+                      <Icon size={16} />
+                    </div>
+                    <span className="flex-1">{item.label}</span>
+                    <span className="text-[10px] text-slate-400 font-mono">{item.href.replace("/dashboard", "") || "/"}</span>
+                  </Link>
+                )
+              })}
+              {paletteItems.length === 0 && (
+                <p className="text-center text-xs text-slate-400 py-8 font-medium">No matching modules found</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

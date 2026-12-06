@@ -8,9 +8,16 @@ module.exports = {
     theme: {
         extend: {
             fontFamily: {
-                sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+                sans: ['var(--font-outfit)', 'var(--font-inter)', 'system-ui', '-apple-system', 'sans-serif'],
             },
             colors: {
+                aurora: {
+                    50: '#f8faff',
+                    100: '#eef5fe',
+                    500: '#3b82f6',
+                    600: '#2563eb',
+                    900: '#071b45',
+                },
                 border: 'hsl(var(--border))',
                 input: 'hsl(var(--input))',
                 ring: 'hsl(var(--ring))',
