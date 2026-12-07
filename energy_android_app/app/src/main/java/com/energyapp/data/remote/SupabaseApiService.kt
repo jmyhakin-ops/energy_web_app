@@ -16,6 +16,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.*
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -620,7 +621,7 @@ class SupabaseApiService @Inject constructor(
         try {
             Log.d(TAG, "🔐 Attempting login with username: $username")
             val trimmedUsername = username.trim()
-            val users = api.getUserByUsername("eq.$trimmedUsername")
+            val users = api.getUserByUsername("ilike.$trimmedUsername")
             Log.d(TAG, "🔍 Query returned ${users.size} user(s)")
             val user = users.firstOrNull()
             if (user == null) {
@@ -658,12 +659,20 @@ class SupabaseApiService @Inject constructor(
     }
 
     private fun validatePassword(plainPassword: String, hashedPassword: String?): Boolean {
-        if (hashedPassword == null || hashedPassword.isEmpty()) {
+        if (hashedPassword.isNullOrEmpty()) {
             Log.e(TAG, "❌ No password hash found in database")
             return false
         }
         return try {
-            BCrypt.checkpw(plainPassword, hashedPassword)
+            when {
+                hashedPassword.startsWith("$2") -> BCrypt.checkpw(plainPassword, hashedPassword)
+                hashedPassword.length == 64 -> {
+                    val digest = MessageDigest.getInstance("SHA-256").digest(plainPassword.toByteArray(Charsets.UTF_8))
+                    val hex = digest.joinToString("") { "%02x".format(it) }
+                    hex.equals(hashedPassword, ignoreCase = true)
+                }
+                else -> plainPassword == hashedPassword
+            }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Password validation error: ${e.message}")
             false
@@ -674,17 +683,20 @@ class SupabaseApiService @Inject constructor(
     suspend fun loginWithPin(pin: String): Result<UserResponse> = withContext(Dispatchers.IO) {
         try {
             Log.d(TAG, "🔐 Attempting PIN login")
-            
+
             // Get all pump attendants (check active and locked so we give explicit lockout feedback)
             val users = api.getUsers()
             val attendants = users.filter {
                 it.roleId == 2 || (it.userRoles?.roleName?.contains("attendant", ignoreCase = true) == true)
             }
 
-            // Find user with matching PIN (PIN is stored as last 4 digits of mobile)
+            // Primary: match last 4 digits of a valid 9+ digit mobile number
+            // Fallback: match if user was created in Web App with a 4-digit PIN password
             val matchedUser = attendants.find { user ->
-                val mobilePin = user.mobileNo?.takeLast(4)
-                mobilePin == pin
+                val digits = user.mobileNo?.filter { it.isDigit() }
+                digits != null && digits.length >= 9 && digits.takeLast(4) == pin
+            } ?: attendants.find { user ->
+                validatePassword(pin, user.passwordHash)
             }
 
             if (matchedUser == null) {
