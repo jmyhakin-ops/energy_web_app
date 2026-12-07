@@ -96,6 +96,10 @@ export interface EnrichedCreditAccount {
   lastPaymentAt: string | null
   daysSinceLastPayment: number | null
   netComputedBalance: number
+  effectiveBalance: number
+  dbStoredBalance: number
+  syncDeltaKes: number
+  isOutOfSync: boolean
   utilizationPct: number
   healthTier: AccountHealthTier
 }
@@ -269,13 +273,18 @@ export function buildEnrichedCreditAccounts(
       ? Math.max(0, Math.floor((Date.now() - new Date(lastPaymentAt).getTime()) / (1000 * 60 * 60 * 24)))
       : null
 
-    const bal = Number(c.outstanding_balance || 0)
+    const dbStoredBalance = Number(c.outstanding_balance || 0)
+    const netComputedBalance = Math.max(0, totalCreditSalesKes - totalPaidKes)
+    // Reconcile stale DB balance against actual POS sales minus payments
+    const effectiveBalance = Math.max(dbStoredBalance, netComputedBalance)
+    const syncDeltaKes = netComputedBalance - dbStoredBalance
+    const isOutOfSync = netComputedBalance > dbStoredBalance + 0.5
     const limit = Number(c.credit_limit || 0)
-    const utilizationPct = limit > 0 ? (bal / limit) * 100 : 0
+    const utilizationPct = limit > 0 ? (effectiveBalance / limit) * 100 : 0
 
     let healthTier: AccountHealthTier = "active"
-    if (bal <= 0) healthTier = "cleared"
-    else if (limit > 0 && bal > limit) healthTier = "over_limit"
+    if (effectiveBalance <= 0) healthTier = "cleared"
+    else if (limit > 0 && effectiveBalance > limit) healthTier = "over_limit"
     else if (limit > 0 && utilizationPct >= 80) healthTier = "near_limit"
 
     return {
@@ -288,7 +297,11 @@ export function buildEnrichedCreditAccounts(
       lastSaleAt,
       lastPaymentAt,
       daysSinceLastPayment,
-      netComputedBalance: Math.max(0, totalCreditSalesKes - totalPaidKes),
+      netComputedBalance,
+      effectiveBalance,
+      dbStoredBalance,
+      syncDeltaKes,
+      isOutOfSync,
       utilizationPct,
       healthTier,
     }
@@ -322,7 +335,7 @@ export function buildEnrichedCreditAccounts(
   }
 
   return {
-    accounts: accounts.sort((a, b) => b.customer.outstanding_balance - a.customer.outstanding_balance),
+    accounts: accounts.sort((a, b) => b.effectiveBalance - a.effectiveBalance),
     unregisteredDebtors: Array.from(unregMap.values()).sort((a, b) => b.totalAmountKes - a.totalAmountKes),
   }
 }
@@ -439,11 +452,13 @@ export function buildCustomerStatement(params: {
     })
   }
 
-  // If historical opening_balance exists in DB beyond matched POS events, show net adjustment clearly
-  const ledgerNet = events.reduce((acc, ev) => acc + (ev.entryType === "debit" ? ev.amount : -ev.amount), 0)
-  const closingBalance = customer.outstanding_balance > 0 && Math.abs(customer.outstanding_balance - ledgerNet) > 1
-    ? customer.outstanding_balance
-    : Math.max(0, running)
+  // Reconcile opening brought-forward balance vs net POS ledger
+  const ledgerNet = Math.max(
+    0,
+    events.reduce((acc, ev) => acc + (ev.entryType === "debit" ? ev.amount : -ev.amount), 0)
+  )
+  const dbBal = Number(customer.outstanding_balance || 0)
+  const closingBalance = Math.max(dbBal, ledgerNet)
 
   return {
     lines,

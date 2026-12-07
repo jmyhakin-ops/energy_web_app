@@ -3,24 +3,29 @@
 import React, { useMemo, useState } from "react"
 import {
   Activity,
+  ArrowRight,
   Banknote,
   Building2,
+  Calculator,
   CheckCircle2,
   CreditCard,
   Download,
-  Eye,
-  FileCheck,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   HandCoins,
   Landmark,
+  Loader2,
   Printer,
-  Receipt,
+  ReceiptText,
+  RefreshCw,
   Save,
+  ShieldCheck,
   Smartphone,
-  TrendingDown,
-  TrendingUp,
+  Sparkles,
+  UserCheck,
   BadgeCheck,
+  XCircle,
 } from "lucide-react"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { Button } from "@/components/ui/button"
@@ -191,7 +196,7 @@ export function ReceivablesHealthAndDebtorsCard({
   const nearCount = accounts.filter((a) => a.healthTier === "near_limit").length
   const overCount = accounts.filter((a) => a.healthTier === "over_limit").length
 
-  const totalDebt = accounts.reduce((s, a) => s + Number(a.customer.outstanding_balance || 0), 0)
+  const totalDebt = accounts.reduce((s, a) => s + a.effectiveBalance, 0)
   const recoveryPct =
     totalCollectedAll + totalDebt > 0
       ? Math.round((totalCollectedAll / (totalCollectedAll + totalDebt)) * 100)
@@ -207,7 +212,7 @@ export function ReceivablesHealthAndDebtorsCard({
   const cNear = (nearCount / totalAcc) * circ
   const cOver = (overCount / totalAcc) * circ
 
-  const topDebtors = accounts.filter((a) => a.customer.outstanding_balance > 0).slice(0, 7)
+  const topDebtors = accounts.filter((a) => a.effectiveBalance > 0).slice(0, 7)
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
@@ -331,13 +336,17 @@ export function ReceivablesHealthAndDebtorsCard({
                   <div className="flex items-center gap-2 shrink-0">
                     <div className="text-right mr-1">
                       <p className={`text-xs font-black font-mono ${isOver ? "text-rose-700" : "text-slate-900"}`}>
-                        {formatCurrency(c.outstanding_balance)}
+                        {formatCurrency(acc.effectiveBalance)}
                       </p>
-                      {c.credit_limit > 0 && (
+                      {acc.isOutOfSync ? (
+                        <p className="text-[9.5px] text-amber-700 font-bold">
+                          DB: {formatCurrency(acc.dbStoredBalance)}
+                        </p>
+                      ) : c.credit_limit > 0 ? (
                         <p className="text-[9.5px] text-slate-400 font-mono">
                           Limit {formatCurrency(c.credit_limit)}
                         </p>
-                      )}
+                      ) : null}
                     </div>
                     <button
                       type="button"
@@ -364,65 +373,213 @@ export function ReceivablesHealthAndDebtorsCard({
   )
 }
 
-// ==================== 3. ROBUST RECEIVE CREDIT PAYMENT MODAL ====================
+// ==================== 3. SUPER-ULTRA RECEIVE CREDIT PAYMENT MODAL ====================
 
 const COLLECT_METHODS = [
-  { id: "mpesa", label: "M-Pesa", icon: Smartphone, needsRef: true, cls: "border-emerald-500 bg-emerald-50 text-emerald-800" },
-  { id: "cash", label: "Cash", icon: Banknote, needsRef: false, cls: "border-amber-500 bg-amber-50 text-amber-800" },
-  { id: "bank", label: "Bank EFT", icon: Landmark, needsRef: true, cls: "border-blue-500 bg-blue-50 text-blue-800" },
-  { id: "cheque", label: "Cheque", icon: FileCheck, needsRef: true, cls: "border-purple-500 bg-purple-50 text-purple-800" },
+  {
+    id: "mpesa",
+    label: "M-Pesa",
+    sub: "Code or STK Push",
+    icon: Smartphone,
+    needsRef: true,
+    activeCls: "border-emerald-500 bg-gradient-to-br from-emerald-50 to-teal-50 text-emerald-800 shadow-md shadow-emerald-500/15 ring-2 ring-emerald-400/40",
+    iconBg: "bg-emerald-600 text-white",
+  },
+  {
+    id: "cash",
+    label: "Cash",
+    sub: "Forecourt / Safe",
+    icon: Banknote,
+    needsRef: false,
+    activeCls: "border-amber-500 bg-gradient-to-br from-amber-50 to-orange-50 text-amber-900 shadow-md shadow-amber-500/15 ring-2 ring-amber-400/40",
+    iconBg: "bg-amber-500 text-white",
+  },
+  {
+    id: "bank",
+    label: "Bank EFT",
+    sub: "RTGS / Direct",
+    icon: Landmark,
+    needsRef: true,
+    activeCls: "border-blue-500 bg-gradient-to-br from-blue-50 to-indigo-50 text-blue-800 shadow-md shadow-blue-500/15 ring-2 ring-blue-400/40",
+    iconBg: "bg-blue-600 text-white",
+  },
+  {
+    id: "cheque",
+    label: "Cheque",
+    sub: "Cleared Cheque",
+    icon: FileCheck2,
+    needsRef: true,
+    activeCls: "border-purple-500 bg-gradient-to-br from-purple-50 to-violet-50 text-purple-800 shadow-md shadow-purple-500/15 ring-2 ring-purple-400/40",
+    iconBg: "bg-purple-600 text-white",
+  },
 ] as const
 
 export function ReceiveCreditPaymentModal({
   customers,
+  accounts,
   enrichedSales,
   initialCustomerId,
   defaultReceivedBy,
   onSavePayment,
+  onSyncCustomerBalance,
   onClose,
 }: {
   customers: CreditCustomerRow[]
+  accounts: EnrichedCreditAccount[]
   enrichedSales: EnrichedCreditSale[]
   initialCustomerId?: number | null
   defaultReceivedBy: string
   onSavePayment: (payload: {
     customer: CreditCustomerRow
+    effectiveCurrentBalance: number
     amount: number
     payment_method: string
     reference_number: string | null
     notes: string | null
     received_by: string
   }) => Promise<void>
+  onSyncCustomerBalance?: (account: EnrichedCreditAccount) => Promise<void>
   onClose: () => void
 }) {
-  const sortedCustomers = useMemo(
-    () => [...customers].sort((a, b) => b.outstanding_balance - a.outstanding_balance),
-    [customers]
+  const sortedAccounts = useMemo(
+    () => [...accounts].sort((a, b) => b.effectiveBalance - a.effectiveBalance),
+    [accounts]
   )
 
   const [customerId, setCustomerId] = useState<number>(
-    initialCustomerId || sortedCustomers[0]?.credit_customer_id || 0
+    initialCustomerId || sortedAccounts[0]?.customer.credit_customer_id || customers[0]?.credit_customer_id || 0
   )
   const [amountText, setAmountText] = useState("")
   const [method, setMethod] = useState<"mpesa" | "cash" | "bank" | "cheque">("mpesa")
   const [refNumber, setRefNumber] = useState("")
   const [notes, setNotes] = useState("")
   const [receivedBy, setReceivedBy] = useState(defaultReceivedBy || "Admin")
+  const [selectedTicketIds, setSelectedTicketIds] = useState<number[]>([])
+  const [syncingDb, setSyncingDb] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  const customer = customers.find((c) => c.credit_customer_id === customerId) || null
-  const amountVal = parseFloat(amountText) || 0
-  const currentBal = Number(customer?.outstanding_balance || 0)
-  const projectedBal = Math.max(0, currentBal - amountVal)
+  // Live M-Pesa STK option right inside M-Pesa channel
+  const [mpesaMode, setMpesaMode] = useState<"manual" | "stk">("manual")
+  const [stkPhone, setStkPhone] = useState("")
+  const [stkState, setStkState] = useState<"idle" | "sending" | "waiting" | "success" | "failed">("idle")
+  const [stkAttempt, setStkAttempt] = useState(0)
 
-  const recentCustomerSales = useMemo(() => {
+  const activeAccount =
+    accounts.find((a) => a.customer.credit_customer_id === customerId) || sortedAccounts[0] || null
+  const customer =
+    activeAccount?.customer || customers.find((c) => c.credit_customer_id === customerId) || null
+
+  const effectiveBal = activeAccount ? activeAccount.effectiveBalance : Number(customer?.outstanding_balance || 0)
+  const dbStoredBal = activeAccount ? activeAccount.dbStoredBalance : Number(customer?.outstanding_balance || 0)
+  const ledgerNetBal = activeAccount ? activeAccount.netComputedBalance : effectiveBal
+  const isOutOfSync = activeAccount?.isOutOfSync || false
+
+  const amountVal = parseFloat(amountText) || 0
+  const projectedBal = Math.max(0, effectiveBal - amountVal)
+  const excessCredit = amountVal > effectiveBal && effectiveBal > 0 ? amountVal - effectiveBal : 0
+  const clearedPct =
+    effectiveBal > 0 ? Math.min(100, Math.round((amountVal / effectiveBal) * 100)) : amountVal > 0 ? 100 : 0
+
+  const customerTickets = useMemo(() => {
     if (!customer) return []
     return enrichedSales
       .filter((s) => s.matchedCustomer?.credit_customer_id === customer.credit_customer_id)
-      .slice(0, 4)
+      .slice(0, 8)
   }, [customer, enrichedSales])
 
   const methodMeta = COLLECT_METHODS.find((m) => m.id === method)
+
+  const toggleTicketAllocation = (ticket: EnrichedCreditSale) => {
+    const id = ticket.raw.sale_id
+    const nextIds = selectedTicketIds.includes(id)
+      ? selectedTicketIds.filter((x) => x !== id)
+      : [...selectedTicketIds, id]
+    setSelectedTicketIds(nextIds)
+
+    if (nextIds.length > 0) {
+      const picked = customerTickets.filter((t) => nextIds.includes(t.raw.sale_id))
+      const sum = picked.reduce((acc, t) => acc + t.amountKes, 0)
+      setAmountText(String(Number(sum.toFixed(2))))
+      setNotes(`Allocated: ${picked.map((p) => p.receiptNo).join(", ")}`)
+    } else {
+      setAmountText("")
+      setNotes("")
+    }
+  }
+
+  const handleSyncDb = async () => {
+    if (!activeAccount || !onSyncCustomerBalance) return
+    setSyncingDb(true)
+    try {
+      await onSyncCustomerBalance(activeAccount)
+    } finally {
+      setSyncingDb(false)
+    }
+  }
+
+  const handleSendStk = async () => {
+    const phone = (stkPhone || customer?.phone || "").replace(/\D/g, "")
+    if (phone.length < 9) {
+      toast.error("Invalid Phone", "Enter customer M-Pesa phone (e.g. 0720316175)")
+      return
+    }
+    if (amountVal < 1) {
+      toast.error("Enter Amount", "Set payment amount at least KES 1 before sending STK")
+      return
+    }
+    setStkState("sending")
+    try {
+      const res = await fetch("/api/mpesa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone,
+          amount: Math.round(amountVal),
+          account: customer?.customer_name.trim().slice(0, 18) || "CREDIT-PAY",
+          description: `Credit Settlement - ${customer?.customer_name || "Customer"}`,
+        }),
+      })
+      const data = await res.json()
+      if (!data.success || !data.checkoutRequestId) {
+        setStkState("failed")
+        toast.error("STK Failed", data.message || "Could not initiate M-Pesa prompt")
+        return
+      }
+      setStkState("waiting")
+      toast.success("STK Prompt Sent!", `M-Pesa PIN request sent to ${phone}`)
+      let count = 0
+      const poll = async () => {
+        if (count >= 24) {
+          setStkState("failed")
+          return
+        }
+        count++
+        setStkAttempt(count)
+        try {
+          const check = await fetch(`/api/mpesa?checkoutRequestId=${encodeURIComponent(data.checkoutRequestId)}`)
+          const st = await check.json()
+          if (st.status === "completed" && st.mpesaReceiptNumber) {
+            setRefNumber(st.mpesaReceiptNumber)
+            setStkState("success")
+            toast.success("M-Pesa Confirmed!", `Receipt: ${st.mpesaReceiptNumber}`)
+            return
+          }
+          if (st.status === "failed") {
+            setStkState("failed")
+            toast.error("STK Declined", st.resultDesc || "Payment rejected")
+            return
+          }
+        } catch {
+          // retry
+        }
+        setTimeout(poll, 5000)
+      }
+      poll()
+    } catch {
+      setStkState("failed")
+      toast.error("Network Error", "Could not connect to M-Pesa API")
+    }
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -431,17 +588,18 @@ export function ReceiveCreditPaymentModal({
       return
     }
     if (amountVal <= 0) {
-      toast.error("Invalid Amount", "Enter a payment amount greater than KES 0")
+      toast.error("Invalid Amount", "Enter a settlement amount greater than KES 0")
       return
     }
     if (methodMeta?.needsRef && !refNumber.trim()) {
-      toast.error("Reference Required", `Enter ${method.toUpperCase()} transaction/slip reference`)
+      toast.error("Reference Required", `Enter ${method.toUpperCase()} confirmation or slip reference`)
       return
     }
     setSaving(true)
     try {
       await onSavePayment({
         customer,
+        effectiveCurrentBalance: effectiveBal,
         amount: amountVal,
         payment_method: method,
         reference_number: refNumber.trim() || null,
@@ -460,182 +618,436 @@ export function ReceiveCreditPaymentModal({
     <UltraModalShell
       open
       onClose={onClose}
-      maxWidth="max-w-2xl"
-      gradient="linear-gradient(135deg, #064e3b 0%, #059669 50%, #0f172a 100%)"
-      icon={<HandCoins className="w-5 h-5" />}
+      maxWidth="max-w-4xl"
+      gradient="linear-gradient(135deg, #041d29 0%, #059669 45%, #1e40af 100%)"
+      icon={<HandCoins className="w-5 h-5 text-emerald-200" />}
       title="Receive Credit Payment & Reconcile Ledger"
-      subtitle="Records settlement into credit_payments and updates outstanding balance live"
+      subtitle="Live reconciled POS credit debt vs payments · Instant credit_payments & balance update"
+      badge={
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-black tracking-wide">
+          <Sparkles className="w-3 h-3 text-amber-300" />
+          LIVE LEDGER SYNC
+        </span>
+      }
       footer={
-        <div className="flex items-center justify-between gap-3">
-          <Button type="button" variant="outline" onClick={onClose} className="rounded-xl">
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            variant="aurora"
-            loading={saving}
-            onClick={handleSubmit}
-            className="rounded-xl"
-          >
-            <Save className="w-4 h-4" /> Record Payment ({formatCurrency(amountVal)})
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="font-semibold text-slate-600">
+              {customer ? (
+                <>
+                  Balance: <strong className="font-mono text-rose-700">{formatCurrency(effectiveBal)}</strong>{" "}
+                  <ArrowRight className="w-3 h-3 inline text-slate-400" />{" "}
+                  <strong className="font-mono text-emerald-700">{formatCurrency(projectedBal)}</strong>
+                  {excessCredit > 0 && (
+                    <span className="ml-2 text-blue-700 font-bold">(+{formatCurrency(excessCredit)} overpayment)</span>
+                  )}
+                </>
+              ) : (
+                "Select an account to reconcile"
+              )}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <Button type="button" variant="outline" onClick={onClose} className="rounded-xl">
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="aurora"
+              loading={saving}
+              onClick={handleSubmit}
+              className="rounded-xl shadow-lg shadow-emerald-600/20"
+            >
+              <Save className="w-4 h-4" /> Record &amp; Print Receipt ({formatCurrency(amountVal)})
+            </Button>
+          </div>
         </div>
       }
     >
-      <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
-        {/* Customer Selector */}
-        <div>
-          <label className="block text-[10.5px] font-black uppercase text-slate-500 mb-1">
-            Credit Customer Account *
-          </label>
-          <select
-            value={customerId}
-            onChange={(e) => {
-              const id = Number(e.target.value)
-              setCustomerId(id)
-              setAmountText("")
-            }}
-            className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl bg-white text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
-          >
-            {sortedCustomers.map((c) => (
-              <option key={c.credit_customer_id} value={c.credit_customer_id}>
-                {c.customer_name} {c.phone ? `(${c.phone})` : ""} — Owes {formatCurrency(c.outstanding_balance)}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Before -> After Balance Strip */}
-        {customer && (
-          <div className="p-4 rounded-2xl bg-[#071b45] text-white space-y-2.5">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div>
-                <p className="text-[10px] font-bold uppercase text-rose-200">Current Owing</p>
-                <p className="text-base sm:text-lg font-black font-mono text-rose-300">
-                  {formatCurrency(currentBal)}
-                </p>
-              </div>
-              <div>
-                <p className="text-[10px] font-bold uppercase text-emerald-200">Paying Now</p>
-                <p className="text-base sm:text-lg font-black font-mono text-emerald-300">
-                  −{formatCurrency(amountVal)}
-                </p>
-              </div>
-              <div>
-                <p className="text-[10px] font-bold uppercase text-blue-200">Remaining Balance</p>
-                <p className="text-base sm:text-lg font-black font-mono text-white">
-                  {formatCurrency(projectedBal)}
-                </p>
-              </div>
+      <form onSubmit={handleSubmit} className="p-4 sm:p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* LEFT COLUMN: ACCOUNT RECONCILIATION & TICKET ALLOCATOR */}
+          <div className="lg:col-span-6 space-y-4">
+            {/* Customer Dropdown */}
+            <div>
+              <label className="flex items-center justify-between text-[10.5px] font-black uppercase text-slate-500 mb-1.5">
+                <span className="inline-flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-emerald-600" /> Credit Customer Account *
+                </span>
+                {activeAccount && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[9.5px] font-black ${
+                      activeAccount.healthTier === "over_limit"
+                        ? "bg-rose-100 text-rose-700"
+                        : activeAccount.healthTier === "near_limit"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-emerald-100 text-emerald-700"
+                    }`}
+                  >
+                    {activeAccount.healthTier.replace("_", " ").toUpperCase()}
+                  </span>
+                )}
+              </label>
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const id = Number(e.target.value)
+                  setCustomerId(id)
+                  setAmountText("")
+                  setSelectedTicketIds([])
+                  setStkState("idle")
+                }}
+                className="w-full px-3.5 py-2.5 border-2 border-slate-200 rounded-xl bg-white text-xs font-extrabold text-slate-900 outline-none focus:border-emerald-500 transition"
+              >
+                {sortedAccounts.map((acc) => (
+                  <option key={acc.customer.credit_customer_id} value={acc.customer.credit_customer_id}>
+                    {acc.customer.customer_name.trim()} {acc.customer.phone ? `(${acc.customer.phone})` : ""} — Owes {formatCurrency(acc.effectiveBalance)}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {recentCustomerSales.length > 0 && (
-              <div className="pt-2 border-t border-white/10 text-[10.5px] text-blue-100 space-y-1">
-                <p className="font-bold text-white/80">Recent Credit Fuel Tickets:</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {recentCustomerSales.map((s) => (
-                    <span key={s.raw.sale_id} className="px-2 py-0.5 rounded-full bg-white/10 font-mono">
-                      {s.receiptNo}: {formatCurrency(s.amountKes)} ({s.litersSold.toFixed(1)}L)
-                    </span>
-                  ))}
+            {/* Deep-Navy Forensic Ledger Math Card */}
+            {customer && (
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-[#071b45] via-[#0b2358] to-[#0f172a] text-white space-y-3 shadow-lg border border-blue-400/20">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="p-2 rounded-xl bg-white/5 border border-white/10">
+                    <p className="text-[9.5px] font-bold uppercase text-rose-200">True Balance Owing</p>
+                    <p className="text-base sm:text-lg font-black font-mono text-rose-300 mt-0.5">
+                      {formatCurrency(effectiveBal)}
+                    </p>
+                  </div>
+                  <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-400/25">
+                    <p className="text-[9.5px] font-bold uppercase text-emerald-200">Paying Now</p>
+                    <p className="text-base sm:text-lg font-black font-mono text-emerald-300 mt-0.5">
+                      −{formatCurrency(amountVal)}
+                    </p>
+                  </div>
+                  <div className="p-2 rounded-xl bg-blue-500/15 border border-blue-400/25">
+                    <p className="text-[9.5px] font-bold uppercase text-blue-200">Remaining</p>
+                    <p className="text-base sm:text-lg font-black font-mono text-white mt-0.5">
+                      {formatCurrency(projectedBal)}
+                    </p>
+                  </div>
                 </div>
+
+                {/* Settlement Clearance Bar */}
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] font-semibold text-blue-100">
+                    <span>Settlement Coverage</span>
+                    <span className="font-mono font-black text-emerald-300">{clearedPct}% of debt cleared</span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-300"
+                      style={{ width: `${clearedPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Transparent 3-part Reconciliation Breakdown */}
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10 text-[10px] text-center">
+                  <div>
+                    <p className="text-slate-400">Fuel Sales ({activeAccount?.salesCount || 0})</p>
+                    <p className="font-mono font-bold text-purple-200">
+                      {formatCurrency(activeAccount?.totalCreditSalesKes || 0)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400">Paid ({activeAccount?.paymentsCount || 0})</p>
+                    <p className="font-mono font-bold text-emerald-300">
+                      −{formatCurrency(activeAccount?.totalPaidKes || 0)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400">Stored DB Col</p>
+                    <p className={`font-mono font-bold ${isOutOfSync ? "text-amber-300" : "text-white"}`}>
+                      {formatCurrency(dbStoredBal)}
+                    </p>
+                  </div>
+                </div>
+
+                {isOutOfSync && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/20 border border-amber-300/35 text-[10.5px]">
+                    <span className="text-amber-100 font-semibold">
+                      DB column lagged POS sales by <strong className="font-mono">{formatCurrency(ledgerNetBal - dbStoredBal)}</strong>
+                    </span>
+                    {onSyncCustomerBalance && (
+                      <button
+                        type="button"
+                        disabled={syncingDb}
+                        onClick={handleSyncDb}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[10px] transition shrink-0"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${syncingDb ? "animate-spin" : ""}`} />
+                        Sync DB
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
-          </div>
-        )}
 
-        {/* Amount Input + Quick Settlement Chips */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="block text-[10.5px] font-black uppercase text-emerald-700">
-              Payment Amount (KES) *
-            </label>
-            {currentBal > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { label: "25%", val: Math.round(currentBal * 0.25) },
-                  { label: "50%", val: Math.round(currentBal * 0.5) },
-                  { label: "Full Balance", val: Number(currentBal.toFixed(2)) },
-                ].map((chip) => (
+            {/* Interactive Credit Tickets Allocator */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 space-y-2 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-black uppercase text-slate-600 inline-flex items-center gap-1.5">
+                  <ReceiptText className="w-3.5 h-3.5 text-purple-600" />
+                  Tap Fuel Tickets to Auto-Sum Payment
+                </span>
+                {selectedTicketIds.length > 0 && (
                   <button
-                    key={chip.label}
                     type="button"
-                    onClick={() => setAmountText(String(chip.val))}
-                    className="px-2.5 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-black text-emerald-800 transition"
+                    onClick={() => {
+                      setSelectedTicketIds([])
+                      setAmountText("")
+                      setNotes("")
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline"
                   >
-                    {chip.label}
+                    Clear ({selectedTicketIds.length})
+                  </button>
+                )}
+              </div>
+
+              {customerTickets.length === 0 ? (
+                <p className="text-[11px] text-slate-400 py-2">No POS credit tickets matched yet (opening balance account)</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                  {customerTickets.map((t) => {
+                    const picked = selectedTicketIds.includes(t.raw.sale_id)
+                    return (
+                      <button
+                        key={t.raw.sale_id}
+                        type="button"
+                        onClick={() => toggleTicketAllocation(t)}
+                        className={`px-2.5 py-1 rounded-full border text-[10.5px] font-mono font-bold transition ${
+                          picked
+                            ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                            : "bg-[#f8faff] text-slate-700 border-slate-200 hover:border-purple-400"
+                        }`}
+                      >
+                        {t.receiptNo} · {formatCurrency(t.amountKes)} ({t.litersSold.toFixed(1)}L)
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN: SETTLEMENT ENTRY TERMINAL */}
+          <div className="lg:col-span-6 space-y-4">
+            {/* Amount Box + Quick Chips */}
+            <div className="bg-white rounded-2xl border border-emerald-200/80 p-4 space-y-2.5 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10.5px] font-black uppercase text-emerald-700 inline-flex items-center gap-1.5">
+                  <Calculator className="w-3.5 h-3.5" /> Settlement Amount (KES) *
+                </label>
+                {amountVal > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAmountText("")
+                      setSelectedTicketIds([])
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <input
+                type="text"
+                inputMode="decimal"
+                value={amountText}
+                onChange={(e) => {
+                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                    setAmountText(e.target.value)
+                    setSelectedTicketIds([])
+                  }
+                }}
+                placeholder="0.00"
+                className="w-full px-4 py-3 border-2 border-emerald-300 rounded-xl text-2xl font-black font-mono text-slate-900 bg-emerald-50/30 text-center focus:border-emerald-500 focus:bg-white outline-none transition"
+              />
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {effectiveBal > 0 &&
+                  [
+                    { label: "25%", val: Number((effectiveBal * 0.25).toFixed(2)) },
+                    { label: "50%", val: Number((effectiveBal * 0.5).toFixed(2)) },
+                    { label: "75%", val: Number((effectiveBal * 0.75).toFixed(2)) },
+                    { label: "Full Balance", val: Number(effectiveBal.toFixed(2)), hi: true },
+                  ].map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => {
+                        setAmountText(String(chip.val))
+                        setSelectedTicketIds([])
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[10.5px] font-black border transition ${
+                        chip.hi
+                          ? "bg-emerald-600 text-white border-emerald-600 shadow-xs hover:bg-emerald-700"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                {[1000, 5000].map((addVal) => (
+                  <button
+                    key={addVal}
+                    type="button"
+                    onClick={() => {
+                      setAmountText(String(Number((amountVal + addVal).toFixed(2))))
+                      setSelectedTicketIds([])
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-100 border border-slate-200 text-[10.5px] font-bold font-mono text-slate-700 transition"
+                  >
+                    +{addVal.toLocaleString()}
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Payment Method Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {COLLECT_METHODS.map((m) => {
+                const Icon = m.icon
+                const act = method === m.id
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMethod(m.id)}
+                    className={`p-2.5 rounded-2xl border-2 text-left transition ${
+                      act ? m.activeCls : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                    }`}
+                  >
+                    <div className={`w-7 h-7 rounded-xl flex items-center justify-center mb-1.5 ${act ? m.iconBg : "bg-slate-100 text-slate-600"}`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <p className="text-xs font-black leading-tight">{m.label}</p>
+                    <p className="text-[9.5px] opacity-75 truncate">{m.sub}</p>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* M-Pesa Dual Mode: Manual Code OR Live STK Push */}
+            {method === "mpesa" && (
+              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase text-emerald-800">M-Pesa Verification</span>
+                  <div className="inline-flex p-0.5 rounded-full bg-white border border-emerald-200">
+                    {(
+                      [
+                        { id: "manual", label: "Enter Code" },
+                        { id: "stk", label: "Send STK Prompt" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setMpesaMode(m.id)}
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition ${
+                          mpesaMode === m.id ? "bg-emerald-600 text-white" : "text-slate-600"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {mpesaMode === "stk" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="tel"
+                      value={stkPhone || customer?.phone || ""}
+                      onChange={(e) => setStkPhone(e.target.value.replace(/\D/g, ""))}
+                      placeholder="Customer Phone (07...)"
+                      className="flex-1 min-w-[140px] px-3 py-1.5 rounded-xl border border-emerald-300 bg-white text-xs font-mono font-bold outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={stkState === "sending" || stkState === "waiting" || amountVal < 1}
+                      onClick={handleSendStk}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-black transition inline-flex items-center gap-1"
+                    >
+                      {stkState === "waiting" ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Waiting ({stkAttempt}/24)
+                        </>
+                      ) : stkState === "sending" ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Sending...
+                        </>
+                      ) : (
+                        <>
+                          <Smartphone className="w-3.5 h-3.5" /> Prompt PIN
+                        </>
+                      )}
+                    </button>
+                    {stkState === "success" && (
+                      <span className="text-[10.5px] font-black text-emerald-700 inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Confirmed
+                      </span>
+                    )}
+                    {stkState === "failed" && (
+                      <span className="text-[10.5px] font-bold text-rose-600 inline-flex items-center gap-1">
+                        <XCircle className="w-3.5 h-3.5" /> Declined — enter manual code or retry
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
-          </div>
-          <input
-            type="text"
-            inputMode="decimal"
-            value={amountText}
-            onChange={(e) => {
-              if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setAmountText(e.target.value)
-            }}
-            placeholder="Enter settlement amount in KES"
-            className="w-full px-4 py-3 border-2 border-emerald-300 rounded-xl text-xl font-black font-mono text-slate-900 bg-white text-center focus:border-emerald-500 outline-none"
-          />
-        </div>
 
-        {/* Settlement Method Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {COLLECT_METHODS.map((m) => {
-            const Icon = m.icon
-            const act = method === m.id
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setMethod(m.id)}
-                className={`p-3 rounded-xl border-2 text-center transition ${
-                  act ? m.cls : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                }`}
-              >
-                <Icon className="w-4 h-4 mx-auto mb-1" />
-                <p className="text-xs font-black">{m.label}</p>
-              </button>
-            )
-          })}
-        </div>
+            {/* Reference + Received By + Notes */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                  {method === "cash" ? "Receipt Ref (optional)" : `${method.toUpperCase()} Ref / Code *`}
+                </label>
+                <input
+                  type="text"
+                  value={refNumber}
+                  onChange={(e) => setRefNumber(e.target.value)}
+                  placeholder={method === "mpesa" ? "e.g. QJH89XYZ12" : "Slip / Cheque #"}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl bg-white text-xs font-mono font-bold outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black uppercase text-slate-500 mb-1 inline-flex items-center gap-1">
+                  <UserCheck className="w-3 h-3 text-blue-600" /> Collected By
+                </label>
+                <input
+                  type="text"
+                  value={receivedBy}
+                  onChange={(e) => setReceivedBy(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl bg-white text-xs font-bold outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
 
-        {/* Reference + Collector + Notes */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase text-slate-500 mb-1">
-              {method === "cash" ? "Receipt Ref (optional)" : `${method.toUpperCase()} Ref / Code *`}
-            </label>
-            <input
-              type="text"
-              value={refNumber}
-              onChange={(e) => setRefNumber(e.target.value)}
-              placeholder={method === "mpesa" ? "e.g. QJH89XYZ12" : method === "bank" ? "RTGS / EFT Ref" : "Reference #"}
-              className="w-full px-3.5 py-2 border border-slate-200 rounded-xl bg-white text-xs font-mono font-bold outline-none focus:border-emerald-500"
-            />
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                Notes / Invoice Allocation
+              </label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="e.g. Settling invoice RCP-02330"
+                className="w-full px-3.5 py-2 border border-slate-200 rounded-xl bg-white text-xs font-medium outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase text-slate-500 mb-1">Received By</label>
-            <input
-              type="text"
-              value={receivedBy}
-              onChange={(e) => setReceivedBy(e.target.value)}
-              className="w-full px-3.5 py-2 border border-slate-200 rounded-xl bg-white text-xs font-semibold outline-none focus:border-emerald-500"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-[10.5px] font-bold uppercase text-slate-500 mb-1">Notes (optional)</label>
-          <input
-            type="text"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="e.g. Monthly fleet invoice settlement"
-            className="w-full px-3.5 py-2 border border-slate-200 rounded-xl bg-white text-xs font-medium outline-none focus:border-emerald-500"
-          />
         </div>
       </form>
     </UltraModalShell>
@@ -747,7 +1159,7 @@ export function CustomerStatementModal({
 
   const utilPct =
     customer.credit_limit > 0
-      ? Math.min(100, Math.round((customer.outstanding_balance / customer.credit_limit) * 100))
+      ? Math.min(100, Math.round((statement.closingBalance / customer.credit_limit) * 100))
       : 0
 
   const buildStatementExport = () => {
@@ -809,7 +1221,7 @@ export function CustomerStatementModal({
       gradient="linear-gradient(135deg, #071b45 0%, #5b21b6 55%, #059669 100%)"
       icon={<FileText className="w-5 h-5" />}
       title={`Intelligent Account Statement · ${customer.customer_name}`}
-      subtitle={`${customer.phone || "No Phone"} ${customer.email ? `· ${customer.email}` : ""} · Current Due: ${formatCurrency(customer.outstanding_balance)}`}
+      subtitle={`${customer.phone || "No Phone"} ${customer.email ? `· ${customer.email}` : ""} · Current Due: ${formatCurrency(statement.closingBalance)}`}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">

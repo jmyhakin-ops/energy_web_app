@@ -38,6 +38,7 @@ import {
   type CreditSaleRaw,
   type CreditCustomerRow,
   type CreditPaymentRow,
+  type EnrichedCreditAccount,
   type StationMeta,
   type PumpMeta,
   type FuelTypeMeta,
@@ -260,8 +261,8 @@ export default function CreditSalesPage() {
   )
 
   const heroStats = useMemo(() => {
-    const totalReceivables = customers.reduce((s, c) => s + Number(c.outstanding_balance || 0), 0)
-    const owingAccounts = customers.filter((c) => c.outstanding_balance > 0).length
+    const totalReceivables = allAccounts.reduce((s, a) => s + a.effectiveBalance, 0)
+    const owingAccounts = allAccounts.filter((a) => a.effectiveBalance > 0).length
     const periodSalesKes = filteredSales.reduce((s, x) => s + x.amountKes, 0)
     const periodSalesLiters = filteredSales.reduce((s, x) => s + x.litersSold, 0)
     const periodCollected = filteredPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
@@ -289,11 +290,12 @@ export default function CreditSalesPage() {
       recoveryPct,
       riskAccounts,
     }
-  }, [customers, filteredSales, filteredPayments, payments, enrichedAllSales, allAccounts])
+  }, [allAccounts, filteredSales, filteredPayments, payments, enrichedAllSales])
 
-  // Record credit payment directly to Supabase (credit_payments + credit_customers.outstanding_balance)
+  // Record credit payment directly to Supabase (credit_payments + reconciled credit_customers.outstanding_balance)
   const handleSavePayment = async (payload: {
     customer: CreditCustomerRow
+    effectiveCurrentBalance: number
     amount: number
     payment_method: string
     reference_number: string | null
@@ -319,7 +321,7 @@ export default function CreditSalesPage() {
 
     if (payErr) throw payErr
 
-    const newBalance = Math.max(0, Number(payload.customer.outstanding_balance || 0) - payload.amount)
+    const newBalance = Math.max(0, Number((payload.effectiveCurrentBalance - payload.amount).toFixed(2)))
     const { error: custErr } = await supabase
       .from("credit_customers")
       .update({
@@ -344,6 +346,28 @@ export default function CreditSalesPage() {
     }
 
     await fetchData(true)
+  }
+
+  // Reconcile stale DB outstanding_balance directly with live POS sales - payments
+  const handleSyncCustomerBalance = async (acc: EnrichedCreditAccount) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase
+        .from("credit_customers")
+        .update({
+          outstanding_balance: acc.effectiveBalance,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("credit_customer_id", acc.customer.credit_customer_id)
+      if (error) throw error
+      toast.success(
+        "Ledger Synced",
+        `${acc.customer.customer_name.trim()} updated to ${formatCurrency(acc.effectiveBalance)}`
+      )
+      await fetchData(true)
+    } catch (err) {
+      toast.error("Sync Failed", getErrorMessage(err, "Could not sync balance"))
+    }
   }
 
   // Register POS debtor directly into credit_customers and launch payment dialog
@@ -703,9 +727,9 @@ export default function CreditSalesPage() {
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
                 >
                   <option value="">All Accounts</option>
-                  {customers.map((c) => (
-                    <option key={c.credit_customer_id} value={c.credit_customer_id}>
-                      {c.customer_name} ({formatCurrency(c.outstanding_balance)})
+                  {allAccounts.map((acc) => (
+                    <option key={acc.customer.credit_customer_id} value={acc.customer.credit_customer_id}>
+                      {acc.customer.customer_name.trim()} ({formatCurrency(acc.effectiveBalance)})
                     </option>
                   ))}
                 </select>
@@ -851,10 +875,12 @@ export default function CreditSalesPage() {
       {showPaymentModal && (
         <ReceiveCreditPaymentModal
           customers={customers}
+          accounts={allAccounts}
           enrichedSales={enrichedAllSales}
           initialCustomerId={paymentModalCustomerId}
           defaultReceivedBy={receivedByDefault}
           onSavePayment={handleSavePayment}
+          onSyncCustomerBalance={handleSyncCustomerBalance}
           onClose={() => setShowPaymentModal(false)}
         />
       )}

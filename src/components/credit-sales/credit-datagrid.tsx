@@ -283,6 +283,10 @@ export function CreditMassiveDataGrid({
                 <tbody className="divide-y divide-slate-100">
                   {pagedSales.map((row) => {
                     const cust = row.matchedCustomer
+                    const matchedAcc = cust
+                      ? accounts.find((a) => a.customer.credit_customer_id === cust.credit_customer_id)
+                      : undefined
+                    const displayBal = matchedAcc ? matchedAcc.effectiveBalance : Number(cust?.outstanding_balance || 0)
                     return (
                       <tr key={row.raw.sale_id} className="hover:bg-purple-50/30 transition-colors">
                         <td className={`${pad} whitespace-nowrap`}>
@@ -314,12 +318,12 @@ export function CreditMassiveDataGrid({
                           {cust ? (
                             <span
                               className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-black ${
-                                cust.outstanding_balance > 0
+                                displayBal > 0
                                   ? "bg-rose-100 text-rose-700"
                                   : "bg-emerald-100 text-emerald-700"
                               }`}
                             >
-                              {formatCurrency(cust.outstanding_balance)}
+                              {formatCurrency(displayBal)}
                             </span>
                           ) : (
                             <span className="text-slate-400 text-[10.5px]">Pending Reg</span>
@@ -494,7 +498,10 @@ export function CreditMassiveDataGrid({
                       {formatCurrency(acc.totalPaidKes)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-black text-rose-700">
-                      {formatCurrency(c.outstanding_balance)}
+                      {formatCurrency(acc.effectiveBalance)}
+                      {acc.isOutOfSync && (
+                        <p className="text-[9.5px] font-bold text-amber-700">DB: {formatCurrency(acc.dbStoredBalance)}</p>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-center">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${tierCls}`}>
