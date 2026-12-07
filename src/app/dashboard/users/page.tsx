@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react"
 import Link from "next/link"
+import bcrypt from "bcryptjs"
 import {
   Users,
   UserPlus,
@@ -145,13 +146,15 @@ type SortKey = "full_name" | "role" | "station" | "salary" | "sales" | "status"
 
 // ==================== CRYPTO & HELPERS ====================
 
-// SHA-256 Hash function matching mobile POS app password hashing
-async function hashPasswordSHA256(password: string): Promise<string> {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(password)
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data)
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("")
+// BCrypt Hash function matching Web Login (/api/login) and Android POS app (BCrypt cost 12)
+async function hashPasswordBCrypt(password: string): Promise<string> {
+  return bcrypt.hash(password, 12)
+}
+
+function getQuickPinFromPhone(phone?: string | null): string | null {
+  if (!phone) return null
+  const digits = phone.replace(/\D/g, "")
+  return digits.length >= 9 ? digits.slice(-4) : null
 }
 
 function normalizeKenyanPhone(raw: string): string {
@@ -266,8 +269,12 @@ function UserFormModal({
       return
     }
     const normalizedPhone = normalizeKenyanPhone(formData.mobile_no)
-    if (!normalizedPhone) {
-      toast.error("Validation Error", "Mobile phone number is required")
+    const phoneDigits = normalizedPhone.replace(/\D/g, "")
+    if (!normalizedPhone || phoneDigits.length < 10) {
+      toast.error(
+        "Invalid Mobile Number",
+        "Enter a full mobile phone number (at least 10 digits, e.g. 0712345678). Its last 4 digits act as the Attendant APK Quick PIN."
+      )
       return
     }
 
@@ -319,7 +326,7 @@ function UserFormModal({
       footer={
         <>
           <p className="text-xs text-slate-500 font-medium hidden sm:block">
-            Passwords use SHA-256 sync with Android POS terminals
+            Passwords use BCrypt sync with Web &amp; Android POS terminals
           </p>
           <div className="flex items-center gap-2 ml-auto">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
@@ -421,11 +428,23 @@ function UserFormModal({
                       mobile_no: prev.mobile_no ? normalizeKenyanPhone(prev.mobile_no) : "",
                     }))
                   }
-                  placeholder="0712345678 or +254..."
+                  placeholder="0712345678 or +254712345678"
                   className={inputCls}
                   required
                 />
               </div>
+              {(() => {
+                const pin = getQuickPinFromPhone(normalizeKenyanPhone(formData.mobile_no))
+                return pin ? (
+                  <p className="text-[11px] font-semibold text-emerald-700 mt-1">
+                    Android Quick PIN: <span className="font-bold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">{pin}</span> (last 4 digits)
+                  </p>
+                ) : (
+                  <p className="text-[10.5px] text-slate-400 mt-1">
+                    Full 10+ digit phone (e.g. 0712345678); last 4 digits = Attendant Quick PIN
+                  </p>
+                )
+              })()}
             </div>
 
             <div>
@@ -709,6 +728,12 @@ function ViewUserModal({
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Mobile</span>
                 <span className="font-bold text-slate-800">{user.mobile_no || "—"}</span>
+              </div>
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Android Quick PIN</span>
+                <span className="font-bold text-emerald-700">
+                  {getQuickPinFromPhone(user.mobile_no) || "Uses 4-digit password / update phone"}
+                </span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100 items-center">
                 <span className="text-slate-500">Role</span>
@@ -1096,7 +1121,7 @@ export default function UsersPage() {
       }
 
       if (payload.password && payload.password.trim() !== "") {
-        updateData.password_hash = await hashPasswordSHA256(payload.password.trim())
+        updateData.password_hash = await hashPasswordBCrypt(payload.password.trim())
       }
 
       const { error } = await supabase
@@ -1107,7 +1132,7 @@ export default function UsersPage() {
 
       toast.success("Profile Updated", `${payload.full_name} has been updated`)
     } else {
-      const hashedPassword = await hashPasswordSHA256(payload.password.trim())
+      const hashedPassword = await hashPasswordBCrypt(payload.password.trim())
       const { data: inserted, error } = await supabase
         .from("users_new")
         .insert({

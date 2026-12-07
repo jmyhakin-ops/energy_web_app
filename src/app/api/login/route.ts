@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import bcrypt from 'bcryptjs'
+import crypto from 'crypto'
 
 export const dynamic = 'force-dynamic'
 
@@ -46,8 +47,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'This account has been disabled. Please contact your administrator.' }, { status: 403 })
     }
 
-    // Verify hashed password
-    const isPasswordValid = await bcrypt.compare(password, user.password_hash)
+    // Verify hashed password (supports BCrypt primary and legacy 64-hex SHA-256)
+    const storedHash = String(user.password_hash || '')
+    let isPasswordValid = false
+    if (storedHash.startsWith('$2')) {
+      isPasswordValid = await bcrypt.compare(password, storedHash)
+    } else if (/^[0-9a-f]{64}$/i.test(storedHash)) {
+      const sha256 = crypto.createHash('sha256').update(password).digest('hex')
+      isPasswordValid = sha256.toLowerCase() === storedHash.toLowerCase()
+    }
     if (!isPasswordValid) {
       return NextResponse.json({ success: false, error: 'Invalid username or password' }, { status: 401 })
     }
