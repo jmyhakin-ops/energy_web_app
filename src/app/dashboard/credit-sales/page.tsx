@@ -1,440 +1,885 @@
 "use client"
 
-import { useState, useEffect, useMemo } from "react"
+import React, { useState, useEffect, useMemo, useCallback } from "react"
+import Link from "next/link"
 import {
-    HandCoins, Search, RefreshCw, Filter, X, Loader2,
-    Droplets, DollarSign, Building2, User, Phone,
-    Calendar, TrendingUp, CreditCard, Download
+  HandCoins,
+  Search,
+  RefreshCw,
+  Filter,
+  Droplets,
+  Building2,
+  CreditCard,
+  Download,
+  FileSpreadsheet,
+  Printer,
+  FileText,
+  Wallet,
+  AlertTriangle,
+  Users,
+  TrendingDown,
+  RotateCcw,
+  Layers,
+  BarChart3,
+  Table2,
+  UserPlus,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
-import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { formatCurrency } from "@/lib/utils"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
+import { exportStyledExcel, exportStyledPDF, exportStyledCSV, type ExportColumn } from "@/lib/credit-export"
+import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import {
+  enrichCreditSales,
+  buildEnrichedCreditAccounts,
+  buildDailyCreditFlow,
+  type CreditSaleRaw,
+  type CreditCustomerRow,
+  type CreditPaymentRow,
+  type StationMeta,
+  type PumpMeta,
+  type FuelTypeMeta,
+  type UserMeta,
+  type AccountHealthTier,
+  type UnregisteredDebtorSummary,
+} from "@/components/credit-sales/credit-intelligence"
+import {
+  CreditFlowTrendChart,
+  ReceivablesHealthAndDebtorsCard,
+  ReceiveCreditPaymentModal,
+  PaymentReceiptViewModal,
+  CustomerStatementModal,
+} from "@/components/credit-sales/credit-visuals"
+import {
+  CreditMassiveDataGrid,
+  type CreditLedgerTab,
+} from "@/components/credit-sales/credit-datagrid"
 
-interface CreditSale {
-    sale_id: number
-    sale_id_no: string
-    amount: number
-    total_amount: number | null
-    customer_mobile_no: string | null
-    transaction_status: string
-    payment_method: string | null
-    liters_sold: number | null
-    price_per_liter: number | null
-    fuel_type_id: number | null
-    created_at: string
-    sale_time: string | null
-    pump_id: number
-    attendant_id: number
-    station_id: number
-}
+type ViewSection = "all" | "analytics" | "grid"
+type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
 
-interface Station {
-    station_id: number
-    station_name: string
-}
-
-interface FuelType {
-    fuel_type_id: number
-    fuel_name: string
-    color_code: string
-}
-
-interface CreditCustomer {
-    credit_customer_id: number
-    customer_name: string
-    phone: string | null
+function isoDateDaysAgo(days: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() - days)
+  return d.toISOString().slice(0, 10)
 }
 
 export default function CreditSalesPage() {
-    const [loading, setLoading] = useState(true)
-    const [creditSales, setCreditSales] = useState<CreditSale[]>([])
-    const [stations, setStations] = useState<Station[]>([])
-    const [fuelTypes, setFuelTypes] = useState<FuelType[]>([])
-    const [creditCustomers, setCreditCustomers] = useState<CreditCustomer[]>([])
+  const [creditSales, setCreditSales] = useState<CreditSaleRaw[]>([])
+  const [customers, setCustomers] = useState<CreditCustomerRow[]>([])
+  const [payments, setPayments] = useState<CreditPaymentRow[]>([])
+  const [stations, setStations] = useState<StationMeta[]>([])
+  const [pumps, setPumps] = useState<PumpMeta[]>([])
+  const [fuelTypes, setFuelTypes] = useState<FuelTypeMeta[]>([])
+  const [users, setUsers] = useState<UserMeta[]>([])
 
-    // Filters
-    const [searchQuery, setSearchQuery] = useState("")
-    const [filterStation, setFilterStation] = useState<number | "">("")
-    const [filterFuel, setFilterFuel] = useState<number | "">("")
-    const [filterDateFrom, setFilterDateFrom] = useState("")
-    const [filterDateTo, setFilterDateTo] = useState("")
-    const [showFilters, setShowFilters] = useState(true)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [receivedByDefault, setReceivedByDefault] = useState("Admin")
 
-    useEffect(() => {
-        fetchData()
-    }, [])
+  // Filters & Layout State
+  const [datePreset, setDatePreset] = useState<DatePreset>("all")
+  const [fromDate, setFromDate] = useState("")
+  const [toDate, setToDate] = useState("")
+  const [filterStation, setFilterStation] = useState<number | null>(null)
+  const [filterFuel, setFilterFuel] = useState<number | null>(null)
+  const [filterCustomerId, setFilterCustomerId] = useState<number | null>(null)
+  const [filterHealth, setFilterHealth] = useState<AccountHealthTier | "all">("all")
+  const [searchQuery, setSearchQuery] = useState("")
+  const [viewSection, setViewSection] = useState<ViewSection>("all")
+  const [activeTab, setActiveTab] = useState<CreditLedgerTab>("sales")
 
-    const fetchData = async () => {
-        setLoading(true)
-        try {
-            if (!isSupabaseConfigured() || !supabase) {
-                toast.error("Database Error", "Supabase not configured")
-                setLoading(false)
-                return
-            }
+  // Modals State
+  const [paymentModalCustomerId, setPaymentModalCustomerId] = useState<number | null>(null)
+  const [showPaymentModal, setShowPaymentModal] = useState(false)
+  const [statementCustomer, setStatementCustomer] = useState<CreditCustomerRow | null>(null)
+  const [receiptData, setReceiptData] = useState<{
+    payment: CreditPaymentRow
+    customer: CreditCustomerRow | undefined
+    newBalance: number
+  } | null>(null)
 
-            const [salesRes, stationsRes, ftRes, custRes] = await Promise.all([
-                supabase
-                    .from("sales")
-                    .select("*")
-                    .or("transaction_status.eq.CREDIT,payment_method.eq.credit")
-                    .order("created_at", { ascending: false })
-                    .limit(1000),
-                supabase.from("stations").select("station_id, station_name").eq("is_active", true),
-                supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code").eq("is_active", true),
-                supabase.from("credit_customers").select("credit_customer_id, customer_name, phone"),
-            ])
-
-            setCreditSales(salesRes.data || [])
-            setStations(stationsRes.data || [])
-            setFuelTypes(ftRes.data || [])
-            setCreditCustomers(custRes.data || [])
-        } catch (error) {
-            console.error(error)
-            toast.error("Error", "Failed to load credit sales")
-        }
-        setLoading(false)
+  const applyPreset = (preset: DatePreset) => {
+    setDatePreset(preset)
+    if (preset === "all") {
+      setFromDate("")
+      setToDate("")
+    } else if (preset === "today") {
+      const t = isoDateDaysAgo(0)
+      setFromDate(t)
+      setToDate(t)
+    } else if (preset === "7d") {
+      setFromDate(isoDateDaysAgo(7))
+      setToDate(isoDateDaysAgo(0))
+    } else if (preset === "30d") {
+      setFromDate(isoDateDaysAgo(30))
+      setToDate(isoDateDaysAgo(0))
+    } else {
+      setFromDate(isoDateDaysAgo(90))
+      setToDate(isoDateDaysAgo(0))
     }
+  }
 
-    // Match credit customers by mobile number
-    const getCustomerByMobile = (mobile: string | null) => {
-        if (!mobile) return null
-        const cleaned = mobile.replace(/\D/g, "")
-        return creditCustomers.find(c => {
-            const custPhone = c.phone?.replace(/\D/g, "") || ""
-            return custPhone && (custPhone === cleaned || cleaned.endsWith(custPhone) || custPhone.endsWith(cleaned))
-        }) || null
+  const fetchData = useCallback(async (isManual = false) => {
+    if (!isSupabaseConfigured() || !supabase) {
+      toast.error("Database Error", "Supabase is not configured")
+      setLoading(false)
+      return
     }
+    if (isManual) setRefreshing(true)
+    else setLoading(true)
 
-    // Also try matching by customer_mobile_no being the customer name directly
-    const getCustomerInfo = (sale: CreditSale) => {
-        // Try matching by phone
-        const byPhone = getCustomerByMobile(sale.customer_mobile_no)
-        if (byPhone) return byPhone
+    try {
+      const [salesRes, custRes, payRes, stRes, pmpRes, ftRes, usrRes] = await Promise.all([
+        supabase
+          .from("sales")
+          .select("*")
+          .or("transaction_status.eq.CREDIT,payment_method.eq.credit")
+          .order("created_at", { ascending: false })
+          .limit(2000),
+        supabase.from("credit_customers").select("*").order("customer_name"),
+        supabase.from("credit_payments").select("*").order("created_at", { ascending: false }).limit(1500),
+        supabase.from("stations").select("station_id, station_name").eq("is_active", true).order("station_name"),
+        supabase.from("pumps").select("pump_id, pump_name, fuel_type_id").eq("is_active", true),
+        supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
+        supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
+      ])
 
-        // Try matching by name (some systems store customer name in customer_mobile_no)
-        if (sale.customer_mobile_no) {
-            const byName = creditCustomers.find(c =>
-                c.customer_name.toLowerCase() === sale.customer_mobile_no?.toLowerCase()
-            )
-            if (byName) return byName
-        }
+      if (salesRes.error) throw salesRes.error
+      if (custRes.error) throw custRes.error
+      if (payRes.error) throw payRes.error
 
-        return null
+      setCreditSales((salesRes.data || []) as CreditSaleRaw[])
+      setCustomers((custRes.data || []) as CreditCustomerRow[])
+      setPayments((payRes.data || []) as CreditPaymentRow[])
+      setStations((stRes.data || []) as StationMeta[])
+      setPumps((pmpRes.data || []) as PumpMeta[])
+      setFuelTypes((ftRes.data || []) as FuelTypeMeta[])
+      setUsers((usrRes.data || []) as UserMeta[])
+    } catch (error: unknown) {
+      console.error("Failed loading credit workspace:", error)
+      toast.error("Failed Loading Credit Center", getErrorMessage(error, "Database read failed"))
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
     }
+  }, [])
 
-    // Filtered credit sales
-    const filtered = useMemo(() => {
-        let result = creditSales
-
-        if (filterStation !== "") {
-            result = result.filter(s => s.station_id === Number(filterStation))
-        }
-        if (filterFuel !== "") {
-            result = result.filter(s => s.fuel_type_id === Number(filterFuel))
-        }
-        if (filterDateFrom) {
-            result = result.filter(s => {
-                const d = (s.sale_time || s.created_at)?.split("T")[0]
-                return d && d >= filterDateFrom
-            })
-        }
-        if (filterDateTo) {
-            result = result.filter(s => {
-                const d = (s.sale_time || s.created_at)?.split("T")[0]
-                return d && d <= filterDateTo
-            })
-        }
-        if (searchQuery) {
-            const q = searchQuery.toLowerCase()
-            result = result.filter(s => {
-                const customer = getCustomerInfo(s)
-                return (
-                    s.sale_id_no?.toLowerCase().includes(q) ||
-                    s.customer_mobile_no?.toLowerCase().includes(q) ||
-                    customer?.customer_name?.toLowerCase().includes(q) ||
-                    customer?.phone?.toLowerCase().includes(q)
-                )
-            })
-        }
-
-        return result
-    }, [creditSales, filterStation, filterFuel, filterDateFrom, filterDateTo, searchQuery, creditCustomers])
-
-    // Stats
-    const totalAmount = filtered.reduce((s, sale) => s + (sale.total_amount || sale.amount || 0), 0)
-    const totalLiters = filtered.reduce((s, sale) => s + (sale.liters_sold || 0), 0)
-    const hasFilters = searchQuery || filterStation !== "" || filterFuel !== "" || filterDateFrom || filterDateTo
-
-    const clearFilters = () => {
-        setSearchQuery("")
-        setFilterStation("")
-        setFilterFuel("")
-        setFilterDateFrom("")
-        setFilterDateTo("")
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        const name = parsed.fullName || parsed.username || "Admin"
+        setReceivedByDefault(name)
+      }
+    } catch {
+      // ignore session read errors
     }
+    fetchData(false)
+  }, [fetchData])
 
-    return (
-        <DashboardLayout>
-            <div className="space-y-6">
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                    <div>
-                        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-3">
-                            <div className="p-2.5 bg-gradient-to-br from-purple-500 to-violet-600 rounded-xl shadow-lg shadow-purple-300/30">
-                                <HandCoins className="w-5 h-5 text-white" />
-                            </div>
-                            Credit Sales Records
-                        </h1>
-                        <p className="text-gray-400 mt-1 text-sm">Track all fuel sold on credit with customer details</p>
-                    </div>
-                    <div className="flex gap-2">
-                        <Button variant="outline" onClick={() => setShowFilters(!showFilters)} className="gap-2">
-                            <Filter className="w-4 h-4" /> Filters
-                        </Button>
-                        <Button variant="outline" onClick={fetchData} className="gap-2">
-                            <RefreshCw className="w-4 h-4" /> Refresh
-                        </Button>
-                    </div>
-                </div>
+  // Enrich all credit sales across lifetime (for accurate account statement & unregistered detection)
+  const enrichedAllSales = useMemo(
+    () =>
+      enrichCreditSales({
+        sales: creditSales,
+        customers,
+        stations,
+        pumps,
+        fuelTypes,
+        users,
+      }),
+    [creditSales, customers, stations, pumps, fuelTypes, users]
+  )
 
-                {/* Summary Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div className="bg-gradient-to-br from-purple-50 to-violet-50 border border-purple-100 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
-                        <div className="flex items-center gap-2 mb-2">
-                            <CreditCard className="w-5 h-5 text-purple-600" />
-                            <span className="text-xs font-medium text-purple-600">Credit Transactions</span>
-                        </div>
-                        <p className="text-2xl font-bold text-purple-700">{filtered.length}</p>
-                        <p className="text-xs text-purple-500 mt-1">{creditSales.length} total records</p>
-                    </div>
-                    <div className="bg-gradient-to-br from-red-50 to-orange-50 border border-red-100 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
-                        <div className="flex items-center gap-2 mb-2">
-                            <DollarSign className="w-5 h-5 text-red-600" />
-                            <span className="text-xs font-medium text-red-600">Total Credit Amount</span>
-                        </div>
-                        <p className="text-2xl font-bold text-red-700">{formatCurrency(totalAmount)}</p>
-                        <p className="text-xs text-red-500 mt-1">Fuel sold on credit</p>
-                    </div>
-                    <div className="bg-gradient-to-br from-blue-50 to-cyan-50 border border-blue-100 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
-                        <div className="flex items-center gap-2 mb-2">
-                            <Droplets className="w-5 h-5 text-blue-600" />
-                            <span className="text-xs font-medium text-blue-600">Total Liters on Credit</span>
-                        </div>
-                        <p className="text-2xl font-bold text-blue-700">{totalLiters.toFixed(1)} L</p>
-                        <p className="text-xs text-blue-500 mt-1">Fuel dispensed on credit</p>
-                    </div>
-                    <div className="bg-gradient-to-br from-amber-50 to-yellow-50 border border-amber-100 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all">
-                        <div className="flex items-center gap-2 mb-2">
-                            <TrendingUp className="w-5 h-5 text-amber-600" />
-                            <span className="text-xs font-medium text-amber-600">Avg. per Sale</span>
-                        </div>
-                        <p className="text-2xl font-bold text-amber-700">
-                            {filtered.length > 0 ? formatCurrency(totalAmount / filtered.length) : "—"}
-                        </p>
-                        <p className="text-xs text-amber-500 mt-1">Per credit transaction</p>
-                    </div>
-                </div>
+  const { accounts: allAccounts, unregisteredDebtors } = useMemo(
+    () => buildEnrichedCreditAccounts(customers, enrichedAllSales, payments),
+    [customers, enrichedAllSales, payments]
+  )
 
-                {/* Filters Panel */}
-                {showFilters && (
-                    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-                            {/* Search */}
-                            <div className="relative lg:col-span-2">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                                <input
-                                    type="text"
-                                    value={searchQuery}
-                                    onChange={e => setSearchQuery(e.target.value)}
-                                    placeholder="Search customer, phone, receipt..."
-                                    className="w-full pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                                />
-                            </div>
-                            {/* Station */}
-                            <select
-                                value={filterStation}
-                                onChange={e => setFilterStation(e.target.value === "" ? "" : Number(e.target.value))}
-                                className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-purple-500 outline-none"
-                            >
-                                <option value="">All Stations</option>
-                                {stations.map(s => <option key={s.station_id} value={s.station_id}>{s.station_name}</option>)}
-                            </select>
-                            {/* Fuel */}
-                            <select
-                                value={filterFuel}
-                                onChange={e => setFilterFuel(e.target.value === "" ? "" : Number(e.target.value))}
-                                className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-purple-500 outline-none"
-                            >
-                                <option value="">All Fuel Types</option>
-                                {fuelTypes.map(f => <option key={f.fuel_type_id} value={f.fuel_type_id}>{f.fuel_name}</option>)}
-                            </select>
-                            {/* Date From */}
-                            <input
-                                type="date"
-                                value={filterDateFrom}
-                                onChange={e => setFilterDateFrom(e.target.value)}
-                                className="px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 outline-none"
-                            />
-                            {/* Date To + Clear */}
-                            <div className="flex gap-2">
-                                <input
-                                    type="date"
-                                    value={filterDateTo}
-                                    onChange={e => setFilterDateTo(e.target.value)}
-                                    className="flex-1 px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 outline-none"
-                                />
-                                {hasFilters && (
-                                    <button onClick={clearFilters}
-                                        className="px-3 py-2 border border-gray-200 rounded-xl text-gray-500 hover:bg-gray-50">
-                                        <X className="w-4 h-4" />
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                        {hasFilters && (
-                            <p className="text-xs text-gray-400 mt-2">Showing {filtered.length} of {creditSales.length} credit sales</p>
-                        )}
-                    </div>
-                )}
+  // Filtered Credit Sales in active UI window
+  const filteredSales = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return enrichedAllSales.filter((s) => {
+      const d = s.saleDateIso?.split("T")[0]
+      if (fromDate && (!d || d < fromDate)) return false
+      if (toDate && (!d || d > toDate)) return false
+      if (filterStation && s.raw.station_id !== filterStation) return false
+      if (filterFuel && s.raw.fuel_type_id !== filterFuel) return false
+      if (filterCustomerId && s.matchedCustomer?.credit_customer_id !== filterCustomerId) return false
+      if (!q) return true
+      return (
+        s.receiptNo.toLowerCase().includes(q) ||
+        s.displayCustomerName.toLowerCase().includes(q) ||
+        s.displayPhone.toLowerCase().includes(q) ||
+        s.stationName.toLowerCase().includes(q) ||
+        s.pumpName.toLowerCase().includes(q) ||
+        s.fuelName.toLowerCase().includes(q)
+      )
+    })
+  }, [enrichedAllSales, fromDate, toDate, filterStation, filterFuel, filterCustomerId, searchQuery])
 
-                {/* Data Grid */}
-                <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-                    <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                            <HandCoins className="w-5 h-5 text-purple-500" />
-                            <h3 className="font-semibold text-gray-900">Credit Sale Records</h3>
-                            <span className="bg-purple-100 text-purple-700 text-xs font-bold px-2 py-0.5 rounded-full">{filtered.length}</span>
-                        </div>
-                    </div>
+  // Filtered Accounts by health tier + search + customer filter
+  const filteredAccounts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return allAccounts.filter((a) => {
+      if (filterHealth !== "all" && a.healthTier !== filterHealth) return false
+      if (filterCustomerId && a.customer.credit_customer_id !== filterCustomerId) return false
+      if (!q) return true
+      return (
+        a.customer.customer_name.toLowerCase().includes(q) ||
+        (a.customer.phone || "").toLowerCase().includes(q)
+      )
+    })
+  }, [allAccounts, filterHealth, filterCustomerId, searchQuery])
 
-                    {loading ? (
-                        <div className="flex items-center justify-center py-20">
-                            <Loader2 className="w-8 h-8 text-purple-500 animate-spin" />
-                        </div>
-                    ) : filtered.length === 0 ? (
-                        <div className="text-center py-16">
-                            <HandCoins className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-                            <p className="font-semibold text-gray-600">
-                                {hasFilters ? "No credit sales match your filters" : "No credit sales found"}
-                            </p>
-                            <p className="text-gray-400 text-sm mt-1">
-                                {hasFilters ? "Try clearing some filters" : "Credit sales from the POS will appear here"}
-                            </p>
-                        </div>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <table className="w-full min-w-[900px]">
-                                <thead>
-                                    <tr className="bg-gray-50 border-b border-gray-100">
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">#</th>
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Date</th>
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Receipt</th>
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Customer Name</th>
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Phone</th>
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Station</th>
-                                        <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Fuel</th>
-                                        <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Liters</th>
-                                        <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Amount</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-50">
-                                    {filtered.map((sale, i) => {
-                                        const customer = getCustomerInfo(sale)
-                                        const station = stations.find(s => s.station_id === sale.station_id)
-                                        const fuel = fuelTypes.find(f => f.fuel_type_id === sale.fuel_type_id)
-                                        const saleDate = sale.sale_time || sale.created_at
+  // Filtered Payments in active UI window
+  const filteredPayments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return payments.filter((p) => {
+      const d = p.created_at?.split("T")[0]
+      if (fromDate && (!d || d < fromDate)) return false
+      if (toDate && (!d || d > toDate)) return false
+      if (filterCustomerId && p.credit_customer_id !== filterCustomerId) return false
+      if (!q) return true
+      const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
+      return (
+        (cust?.customer_name || "").toLowerCase().includes(q) ||
+        (p.reference_number || "").toLowerCase().includes(q) ||
+        p.payment_method.toLowerCase().includes(q)
+      )
+    })
+  }, [payments, fromDate, toDate, filterCustomerId, searchQuery, customers])
 
-                                        return (
-                                            <tr key={sale.sale_id} className="hover:bg-purple-50/30 transition-colors">
-                                                <td className="px-4 py-3 text-xs text-gray-400">{i + 1}</td>
-                                                <td className="px-4 py-3 text-sm text-gray-600">
-                                                    {saleDate
-                                                        ? new Date(saleDate).toLocaleDateString("en-KE", { dateStyle: "medium" })
-                                                        : "—"}
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <span className="font-mono text-sm font-bold text-purple-600 bg-purple-50 px-2 py-0.5 rounded-lg">
-                                                        {sale.sale_id_no || `#${sale.sale_id}`}
-                                                    </span>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-2">
-                                                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-purple-100 to-violet-100 flex items-center justify-center flex-shrink-0">
-                                                            <User className="w-4 h-4 text-purple-600" />
-                                                        </div>
-                                                        <div>
-                                                            <p className="text-sm font-semibold text-gray-800">
-                                                                {customer?.customer_name || sale.customer_mobile_no || "—"}
-                                                            </p>
-                                                            {customer && sale.customer_mobile_no && customer.customer_name !== sale.customer_mobile_no && (
-                                                                <p className="text-xs text-gray-400">{sale.customer_mobile_no}</p>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <Phone className="w-3.5 h-3.5 text-gray-400" />
-                                                        <span className="text-sm text-gray-600">
-                                                            {customer?.phone || sale.customer_mobile_no || "—"}
-                                                        </span>
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <Building2 className="w-3.5 h-3.5 text-gray-400" />
-                                                        <span className="text-sm text-gray-600">{station?.station_name || "—"}</span>
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    {fuel ? (
-                                                        <span
-                                                            className="px-2 py-1 rounded-lg text-xs font-semibold"
-                                                            style={{
-                                                                backgroundColor: (fuel.color_code || "#8B5CF6") + "20",
-                                                                color: fuel.color_code || "#8B5CF6"
-                                                            }}
-                                                        >
-                                                            {fuel.fuel_name}
-                                                        </span>
-                                                    ) : (
-                                                        <span className="text-sm text-gray-400">—</span>
-                                                    )}
-                                                </td>
-                                                <td className="px-4 py-3 text-right">
-                                                    <span className="font-semibold text-sm text-blue-700">
-                                                        {sale.liters_sold ? `${sale.liters_sold.toFixed(1)} L` : "—"}
-                                                    </span>
-                                                </td>
-                                                <td className="px-4 py-3 text-right">
-                                                    <span className="font-bold text-sm text-red-600">
-                                                        {formatCurrency(sale.total_amount || sale.amount || 0)}
-                                                    </span>
-                                                </td>
-                                            </tr>
-                                        )
-                                    })}
-                                </tbody>
-                                <tfoot>
-                                    <tr className="bg-gradient-to-r from-purple-50 to-violet-50 border-t-2 border-purple-200">
-                                        <td colSpan={7} className="py-3 px-4 text-sm font-bold text-gray-700">TOTALS</td>
-                                        <td className="py-3 px-4 text-right font-bold text-blue-700">
-                                            {totalLiters.toFixed(1)} L
-                                        </td>
-                                        <td className="py-3 px-4 text-right font-bold text-red-600">
-                                            {formatCurrency(totalAmount)}
-                                        </td>
-                                    </tr>
-                                </tfoot>
-                            </table>
-                        </div>
-                    )}
-                </div>
-            </div>
-        </DashboardLayout>
+  const dailyFlow = useMemo(
+    () => buildDailyCreditFlow(filteredSales, filteredPayments),
+    [filteredSales, filteredPayments]
+  )
+
+  const heroStats = useMemo(() => {
+    const totalReceivables = customers.reduce((s, c) => s + Number(c.outstanding_balance || 0), 0)
+    const owingAccounts = customers.filter((c) => c.outstanding_balance > 0).length
+    const periodSalesKes = filteredSales.reduce((s, x) => s + x.amountKes, 0)
+    const periodSalesLiters = filteredSales.reduce((s, x) => s + x.litersSold, 0)
+    const periodCollected = filteredPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const totalCollectedAll = payments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const totalIssuedAll = enrichedAllSales.reduce((s, x) => s + x.amountKes, 0)
+    const recoveryPct =
+      totalCollectedAll + totalReceivables > 0
+        ? Math.round((totalCollectedAll / (totalCollectedAll + totalReceivables)) * 100)
+        : 0
+    const riskAccounts = allAccounts.filter(
+      (a) => a.healthTier === "over_limit" || a.healthTier === "near_limit"
+    ).length
+
+    return {
+      totalReceivables,
+      owingAccounts,
+      periodSalesKes,
+      periodSalesCount: filteredSales.length,
+      avgCreditTicket: filteredSales.length > 0 ? periodSalesKes / filteredSales.length : 0,
+      periodSalesLiters,
+      periodCollected,
+      periodPaymentsCount: filteredPayments.length,
+      totalCollectedAll,
+      totalIssuedAll,
+      recoveryPct,
+      riskAccounts,
+    }
+  }, [customers, filteredSales, filteredPayments, payments, enrichedAllSales, allAccounts])
+
+  // Record credit payment directly to Supabase (credit_payments + credit_customers.outstanding_balance)
+  const handleSavePayment = async (payload: {
+    customer: CreditCustomerRow
+    amount: number
+    payment_method: string
+    reference_number: string | null
+    notes: string | null
+    received_by: string
+  }) => {
+    if (!supabase) throw new Error("Database not configured")
+
+    const { data: insertedPayment, error: payErr } = await supabase
+      .from("credit_payments")
+      .insert([
+        {
+          credit_customer_id: payload.customer.credit_customer_id,
+          amount: payload.amount,
+          payment_method: payload.payment_method,
+          reference_number: payload.reference_number,
+          notes: payload.notes,
+          received_by: payload.received_by,
+        },
+      ])
+      .select()
+      .single()
+
+    if (payErr) throw payErr
+
+    const newBalance = Math.max(0, Number(payload.customer.outstanding_balance || 0) - payload.amount)
+    const { error: custErr } = await supabase
+      .from("credit_customers")
+      .update({
+        outstanding_balance: newBalance,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("credit_customer_id", payload.customer.credit_customer_id)
+
+    if (custErr) throw custErr
+
+    toast.success(
+      "Credit Payment Saved",
+      `${formatCurrency(payload.amount)} collected from ${payload.customer.customer_name}`
     )
+
+    if (insertedPayment) {
+      setReceiptData({
+        payment: insertedPayment as CreditPaymentRow,
+        customer: payload.customer,
+        newBalance,
+      })
+    }
+
+    await fetchData(true)
+  }
+
+  // Register POS debtor directly into credit_customers and launch payment dialog
+  const handleRegisterDebtor = async (d: UnregisteredDebtorSummary) => {
+    if (!supabase) return
+    try {
+      const cleanPhone = /^\+?\d{7,15}$/.test(d.name.replace(/\s+/g, "")) ? d.name.trim() : null
+      const { data: created, error } = await supabase
+        .from("credit_customers")
+        .insert([
+          {
+            customer_name: d.name,
+            phone: cleanPhone,
+            outstanding_balance: d.totalAmountKes,
+            credit_limit: 0,
+            is_active: true,
+          },
+        ])
+        .select()
+        .single()
+      if (error) throw error
+      toast.success("Debtor Registered", `${d.name} registered with balance ${formatCurrency(d.totalAmountKes)}`)
+      await fetchData(true)
+      if (created) {
+        setPaymentModalCustomerId((created as CreditCustomerRow).credit_customer_id)
+        setShowPaymentModal(true)
+      }
+    } catch (err) {
+      toast.error("Registration Failed", getErrorMessage(err, "Could not register account"))
+    }
+  }
+
+  const handleVoidPayment = async (p: CreditPaymentRow) => {
+    if (!supabase) return
+    const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
+    if (
+      !confirm(
+        `Void payment #${p.credit_payment_id} (${formatCurrency(p.amount)}) for ${
+          cust?.customer_name || "customer"
+        }? Outstanding balance will be restored.`
+      )
+    ) {
+      return
+    }
+    try {
+      const { error: delErr } = await supabase
+        .from("credit_payments")
+        .delete()
+        .eq("credit_payment_id", p.credit_payment_id)
+      if (delErr) throw delErr
+
+      if (cust) {
+        await supabase
+          .from("credit_customers")
+          .update({
+            outstanding_balance: Number(cust.outstanding_balance || 0) + Number(p.amount || 0),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("credit_customer_id", cust.credit_customer_id)
+      }
+      toast.success("Payment Reversed", "Payment voided & balance restored")
+      await fetchData(true)
+    } catch (err) {
+      toast.error("Void Failed", getErrorMessage(err, "Could not void payment"))
+    }
+  }
+
+  const openReceivePayment = (customer?: CreditCustomerRow | null) => {
+    if (customers.length === 0) {
+      toast.error("No Registered Accounts", "Register an account from Credit Customers or Unregistered Debtors first")
+      return
+    }
+    setPaymentModalCustomerId(customer?.credit_customer_id || null)
+    setShowPaymentModal(true)
+  }
+
+  const openStatementForDefault = () => {
+    const first =
+      (filterCustomerId ? customers.find((c) => c.credit_customer_id === filterCustomerId) : null) ||
+      allAccounts[0]?.customer ||
+      customers[0] ||
+      null
+    if (!first) {
+      toast.error("No Accounts Found", "No registered credit customers exist yet")
+      return
+    }
+    setStatementCustomer(first)
+  }
+
+  // Export Credit Sales Report
+  const buildCreditReportPayload = () => {
+    const columns: ExportColumn[] = [
+      { header: "Receipt No", key: "receipt", width: 16, align: "left", type: "text" },
+      { header: "Date & Time", key: "date", width: 22, align: "left", type: "text" },
+      { header: "Customer", key: "customer", width: 26, align: "left", type: "text" },
+      { header: "Phone", key: "phone", width: 16, align: "left", type: "text" },
+      { header: "Station", key: "station", width: 18, align: "left", type: "text" },
+      { header: "Fuel Grade", key: "fuel", width: 16, align: "left", type: "text" },
+      { header: "Liters", key: "liters", width: 14, align: "right", type: "liters" },
+      { header: "Credit Amount", key: "amount", width: 18, align: "right", type: "currency" },
+    ]
+    const rows = filteredSales.map((s) => ({
+      receipt: s.receiptNo,
+      date: formatDateTime(s.saleDateIso),
+      customer: s.displayCustomerName,
+      phone: s.displayPhone,
+      station: s.stationName,
+      fuel: s.fuelName,
+      liters: Number(s.litersSold.toFixed(2)),
+      amount: s.amountKes,
+    }))
+    return {
+      companyName: "ALPHA ENERGY LIMITED",
+      reportTitle: "CREDIT FUEL SALES & RECEIVABLES REPORT",
+      reportSubtitle: "Forecourt Credit Dispatches & Debt Portfolio",
+      dateRangeText: `${fromDate || "All Start"} to ${toDate || "Today"}`,
+      fileName: "Alpha_Energy_Credit_Sales",
+      accentColorHex: "6D28D9",
+      summaryItems: [
+        { label: "Credit Sales", value: formatCurrency(heroStats.periodSalesKes) },
+        { label: "Total Liters", value: `${heroStats.periodSalesLiters.toFixed(1)} L` },
+        { label: "Payments Collected", value: formatCurrency(heroStats.periodCollected) },
+        { label: "Outstanding Receivables", value: formatCurrency(heroStats.totalReceivables) },
+      ],
+      columns,
+      rows,
+      totalsRow: {
+        receipt: "TOTALS",
+        date: `${filteredSales.length} dispatches`,
+        customer: "",
+        phone: "",
+        station: "",
+        fuel: "",
+        liters: Number(heroStats.periodSalesLiters.toFixed(2)),
+        amount: heroStats.periodSalesKes,
+      },
+    }
+  }
+
+  const clearFilters = () => {
+    applyPreset("all")
+    setFilterStation(null)
+    setFilterFuel(null)
+    setFilterCustomerId(null)
+    setFilterHealth("all")
+    setSearchQuery("")
+  }
+
+  const hasFilters =
+    datePreset !== "all" ||
+    fromDate !== "" ||
+    toDate !== "" ||
+    filterStation !== null ||
+    filterFuel !== null ||
+    filterCustomerId !== null ||
+    filterHealth !== "all" ||
+    searchQuery.trim() !== ""
+
+  return (
+    <DashboardLayout>
+      <div className="space-y-5">
+        {/* 1. EXECUTIVE PEARL COMMAND HEADER */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(124,58,237,0.3)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #6d28d9 52%, #059669 100%)" }}
+              >
+                <HandCoins className="w-6 h-6 text-emerald-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                    Credit Sales, Collections &amp; Statements Hub
+                  </h1>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 text-[10.5px] font-extrabold">
+                    <CreditCard className="w-3 h-3" />
+                    {customers.length} Accounts · {heroStats.recoveryPct}% Recovery
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Dispatch credit fuel, collect M-Pesa/Cash/EFT payments into Supabase &amp; inspect live running statements
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden 2xl:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/credit-customers"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#f5f3ff] hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition"
+                >
+                  <Building2 className="w-3.5 h-3.5" /> Accounts
+                </Link>
+                <Link
+                  href="/dashboard/credit-payments"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#ecfdf5] hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
+                >
+                  <Wallet className="w-3.5 h-3.5" /> Payments
+                </Link>
+              </div>
+
+              <div className="inline-flex items-center p-1 rounded-full bg-slate-100 border border-slate-200/80">
+                {(
+                  [
+                    { id: "all", label: "Full Command", icon: Layers },
+                    { id: "analytics", label: "Analytics", icon: BarChart3 },
+                    { id: "grid", label: "DataGrid", icon: Table2 },
+                  ] as const
+                ).map((mode) => {
+                  const Icon = mode.icon
+                  const act = viewSection === mode.id
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setViewSection(mode.id)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-bold inline-flex items-center gap-1 transition ${
+                        act ? "bg-slate-900 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{mode.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <Button variant="outline" size="sm" onClick={openStatementForDefault}>
+                <FileText className="w-3.5 h-3.5" /> Statements
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={async () => {
+                  if (filteredSales.length === 0) return toast.error("No Data", "Nothing to export")
+                  await exportStyledExcel(buildCreditReportPayload())
+                  toast.success("Excel Saved", "Credit report downloaded")
+                }}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (filteredSales.length === 0) return toast.error("No Data", "Nothing to export")
+                  exportStyledPDF(buildCreditReportPayload())
+                }}
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (filteredSales.length === 0) return toast.error("No Data", "Nothing to export")
+                  exportStyledCSV(buildCreditReportPayload())
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => fetchData(true)} loading={refreshing}>
+                <RefreshCw className="w-3.5 h-3.5" />
+              </Button>
+              <Button variant="aurora" size="sm" onClick={() => openReceivePayment(null)}>
+                <HandCoins className="w-4 h-4" /> Receive Payment
+              </Button>
+            </div>
+          </div>
+
+          {/* Multi-Dimension Filter Dock */}
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 mr-1">
+                  <Filter className="w-3.5 h-3.5" /> Window:
+                </span>
+                {(
+                  [
+                    { id: "today", label: "Today" },
+                    { id: "7d", label: "7 Days" },
+                    { id: "30d", label: "30 Days" },
+                    { id: "90d", label: "90 Days" },
+                    { id: "all", label: "All Time" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyPreset(p.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                      datePreset === p.id
+                        ? "bg-purple-700 text-white border-purple-700 shadow-xs"
+                        : "bg-[#f8fbff] text-slate-600 border-slate-200 hover:border-purple-300"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-purple-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search customer, phone, receipt, ref..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-full border border-slate-200 bg-[#f5f8fd] text-xs font-semibold text-slate-800 placeholder-slate-400 focus:bg-white focus:border-purple-400 outline-none"
+                  />
+                </div>
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold hover:bg-rose-100 transition shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" /> Reset
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              <div>
+                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">From</label>
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => {
+                    setFromDate(e.target.value)
+                    setDatePreset("all")
+                  }}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">To</label>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => {
+                    setToDate(e.target.value)
+                    setDatePreset("all")
+                  }}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">Credit Customer</label>
+                <select
+                  value={filterCustomerId || ""}
+                  onChange={(e) => setFilterCustomerId(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
+                >
+                  <option value="">All Accounts</option>
+                  {customers.map((c) => (
+                    <option key={c.credit_customer_id} value={c.credit_customer_id}>
+                      {c.customer_name} ({formatCurrency(c.outstanding_balance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">Station</label>
+                <select
+                  value={filterStation || ""}
+                  onChange={(e) => setFilterStation(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
+                >
+                  <option value="">All Stations</option>
+                  {stations.map((s) => (
+                    <option key={s.station_id} value={s.station_id}>
+                      {s.station_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">Fuel Grade</label>
+                <select
+                  value={filterFuel || ""}
+                  onChange={(e) => setFilterFuel(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
+                >
+                  <option value="">All Fuels</option>
+                  {fuelTypes.map((f) => (
+                    <option key={f.fuel_type_id} value={f.fuel_type_id}>
+                      {f.fuel_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. 6-CARD 3D GLOWING ORB KPI HERO STRIP */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+          <UltraHeroCard
+            variant="rose"
+            icon={<TrendingDown className="w-5 h-5" />}
+            value={formatCurrency(heroStats.totalReceivables)}
+            label="Total Receivables"
+            badge={`${heroStats.owingAccounts} Owing`}
+            sublabel="Click to collect settlement"
+            onClick={() => openReceivePayment(null)}
+          />
+          <UltraHeroCard
+            variant="purple"
+            icon={<CreditCard className="w-5 h-5" />}
+            value={formatCurrency(heroStats.periodSalesKes)}
+            label="Credit Fuel Sold"
+            badge={`${heroStats.periodSalesCount} Orders`}
+            sublabel={`Avg: ${formatCurrency(heroStats.avgCreditTicket)}`}
+            onClick={() => setActiveTab("sales")}
+          />
+          <UltraHeroCard
+            variant="emerald"
+            icon={<Wallet className="w-5 h-5" />}
+            value={formatCurrency(heroStats.periodCollected)}
+            label="Payments Collected"
+            badge={`${heroStats.recoveryPct}% Rate`}
+            sublabel={`${heroStats.periodPaymentsCount} receipts recorded`}
+            onClick={() => setActiveTab("payments")}
+          />
+          <UltraHeroCard
+            variant="cyan"
+            icon={<Droplets className="w-5 h-5" />}
+            value={`${heroStats.periodSalesLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L`}
+            label="Fuel Volume on Credit"
+            badge="Dispensed"
+            sublabel="Across filtered credit orders"
+          />
+          <UltraHeroCard
+            variant="amber"
+            icon={<AlertTriangle className="w-5 h-5" />}
+            value={String(heroStats.riskAccounts)}
+            label="Limit Risk Accounts"
+            badge={heroStats.riskAccounts > 0 ? "Review" : "Clear"}
+            sublabel="Near or over credit limit"
+            onClick={() => setActiveTab("accounts")}
+          />
+          <UltraHeroCard
+            variant="blue"
+            icon={<UserPlus className="w-5 h-5" />}
+            value={String(unregisteredDebtors.length)}
+            label="Unregistered Debtors"
+            badge={unregisteredDebtors.length > 0 ? "Register" : "All Synced"}
+            sublabel="Matched POS credit names"
+            onClick={() => setActiveTab("unregistered")}
+          />
+        </div>
+
+        {/* 3. VISUAL ANALYTICS & PRIORITY COLLECTIONS SUITE */}
+        {(viewSection === "all" || viewSection === "analytics") && (
+          <div className="space-y-4">
+            <CreditFlowTrendChart data={dailyFlow} />
+            <ReceivablesHealthAndDebtorsCard
+              accounts={allAccounts}
+              totalIssuedAll={heroStats.totalIssuedAll}
+              totalCollectedAll={heroStats.totalCollectedAll}
+              activeHealth={filterHealth}
+              onSelectHealth={(h) => {
+                setFilterHealth(h)
+                setActiveTab("accounts")
+              }}
+              onReceivePayment={(c) => openReceivePayment(c)}
+              onOpenStatement={(c) => setStatementCustomer(c)}
+            />
+          </div>
+        )}
+
+        {/* 4. SUPER MASSIVE COLORFUL 4-TAB CREDIT DATAGRID */}
+        {(viewSection === "all" || viewSection === "grid") && (
+          <CreditMassiveDataGrid
+            loading={loading}
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            enrichedSales={filteredSales}
+            accounts={filteredAccounts}
+            payments={filteredPayments}
+            customers={customers}
+            unregisteredDebtors={unregisteredDebtors}
+            onReceivePayment={(c) => openReceivePayment(c)}
+            onOpenStatement={(c) => setStatementCustomer(c)}
+            onRegisterDebtor={handleRegisterDebtor}
+            onViewPaymentReceipt={(p) => {
+              const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
+              setReceiptData({
+                payment: p,
+                customer: cust,
+                newBalance: Number(cust?.outstanding_balance || 0),
+              })
+            }}
+            onVoidPayment={handleVoidPayment}
+          />
+        )}
+      </div>
+
+      {/* Receive Credit Payment Modal */}
+      {showPaymentModal && (
+        <ReceiveCreditPaymentModal
+          customers={customers}
+          enrichedSales={enrichedAllSales}
+          initialCustomerId={paymentModalCustomerId}
+          defaultReceivedBy={receivedByDefault}
+          onSavePayment={handleSavePayment}
+          onClose={() => setShowPaymentModal(false)}
+        />
+      )}
+
+      {/* Official Payment Receipt Modal */}
+      {receiptData && (
+        <PaymentReceiptViewModal
+          payment={receiptData.payment}
+          customer={receiptData.customer}
+          newBalance={receiptData.newBalance}
+          onClose={() => setReceiptData(null)}
+        />
+      )}
+
+      {/* Super Intelligent Customer Statement Modal */}
+      {statementCustomer && (
+        <CustomerStatementModal
+          customers={customers}
+          initialCustomer={statementCustomer}
+          enrichedSales={enrichedAllSales}
+          payments={payments}
+          onReceivePayment={(c) => openReceivePayment(c)}
+          onClose={() => setStatementCustomer(null)}
+        />
+      )}
+    </DashboardLayout>
+  )
 }
