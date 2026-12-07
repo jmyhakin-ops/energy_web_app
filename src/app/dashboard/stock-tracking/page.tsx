@@ -9,7 +9,7 @@ import {
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { parseOpeningAuditNotes } from "@/lib/shift-intelligence"
+import { parseOpeningAuditNotes, parseClosingAuditNotes } from "@/lib/shift-intelligence"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== INTERFACES ====================
@@ -159,13 +159,14 @@ export default function StockTrackingPage() {
     const reportRows = useMemo(() => {
         return filteredShifts.map(s => {
             const meterLiters = s.total_liters ?? Math.max(0, (s.closing_reading ?? s.opening_reading) - s.opening_reading)
+            const closeAudit = parseClosingAuditNotes(s.handover_notes)
             const openDip = s.opening_dipstick_reading ?? 0
             const closeDip = s.closing_dipstick_reading ?? 0
             const dipDrop = openDip > 0 && closeDip > 0 ? openDip - closeDip : 0
-            const variance = dipDrop > 0 ? dipDrop - meterLiters : 0
+            const variance = closeAudit && closeDip > 0 ? closeAudit.tankVarianceLiters : dipDrop > 0 ? dipDrop - meterLiters : 0
             const openAudit = parseOpeningAuditNotes(s.handover_notes)
             const hasOpenAlert = openAudit && (Math.abs(openAudit.dipDiffLiters) >= 20 || Math.abs(openAudit.meterDiff) >= 20)
-            const status = hasOpenAlert ? "alert" : dipDrop > 0 ? getVarianceStatus(variance) : "ok" as VarStatus
+            const status = hasOpenAlert ? "alert" : closeDip > 0 && (openDip > 0 || closeAudit) ? getVarianceStatus(variance) : "ok" as VarStatus
             return { ...s, meterLiters, openDip, closeDip, dipDrop, variance, status, openAudit }
         })
     }, [filteredShifts])

@@ -95,8 +95,31 @@ export interface ComputedStartShiftBaseline {
   exactFuelPrice: number
 }
 
+export interface ClosingAuditRecord {
+  version: 1
+  autoClosingMeter: number
+  physicalClosingMeter: number
+  meterSoldLiters: number
+  posRecordedLiters: number
+  meterVsPosDiffLiters: number
+  expectedClosingDipLiters: number
+  physicalClosingDipLiters: number
+  tankVarianceLiters: number
+  midShiftRefillsLiters: number
+  posSalesCount: number
+  posTotalAmount: number
+  declaredTotalSales: number
+  expectedCashSales: number
+  physicalCashCollected: number
+  cashVariance: number
+  exactFuelPrice: number
+  recordedAt: string
+}
+
 const AUDIT_START = "[OPEN_AUDIT]"
 const AUDIT_END = "[/OPEN_AUDIT]"
+const CLOSE_AUDIT_START = "[CLOSE_AUDIT]"
+const CLOSE_AUDIT_END = "[/CLOSE_AUDIT]"
 
 /**
  * Compute authoritative expected underground tank stock & automatic shift opening readings
@@ -266,14 +289,18 @@ export function serializeOpeningAuditNotes(audit: OpeningAuditRecord, extraNote?
 }
 
 /**
- * Preserve any existing [OPEN_AUDIT] block when appending closing handover notes.
+ * Preserve any existing [OPEN_AUDIT] block and embed [CLOSE_AUDIT] when closing a shift.
  */
-export function mergeClosingHandoverNotes(existingNotes: string | null | undefined, closingNotes: string): string | null {
+export function mergeClosingHandoverNotes(
+  existingNotes: string | null | undefined,
+  closingNotes: string,
+  closeAudit?: ClosingAuditRecord | null
+): string | null {
   const openBlockMatch = existingNotes?.match(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]/)
+  const closeBlock = closeAudit ? `${CLOSE_AUDIT_START}${JSON.stringify(closeAudit)}${CLOSE_AUDIT_END}` : null
   const cleanClosing = closingNotes.trim()
-  if (openBlockMatch && cleanClosing) return `${openBlockMatch[0]}\n${cleanClosing}`
-  if (openBlockMatch) return openBlockMatch[0]
-  return cleanClosing || null
+  const parts = [openBlockMatch?.[0], closeBlock, cleanClosing].filter(Boolean) as string[]
+  return parts.length > 0 ? parts.join("\n") : null
 }
 
 /**
@@ -292,7 +319,26 @@ export function parseOpeningAuditNotes(notes: string | null | undefined): Openin
   }
 }
 
+/**
+ * Extract structured ClosingAuditRecord from pump_shifts.handover_notes if present.
+ */
+export function parseClosingAuditNotes(notes: string | null | undefined): ClosingAuditRecord | null {
+  if (!notes) return null
+  const startIdx = notes.indexOf(CLOSE_AUDIT_START)
+  const endIdx = notes.indexOf(CLOSE_AUDIT_END)
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return null
+  try {
+    const jsonStr = notes.slice(startIdx + CLOSE_AUDIT_START.length, endIdx).trim()
+    return JSON.parse(jsonStr) as ClosingAuditRecord
+  } catch {
+    return null
+  }
+}
+
 export function stripOpeningAuditTag(notes: string | null | undefined): string {
   if (!notes) return ""
-  return notes.replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/g, "").trim()
+  return notes
+    .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/g, "")
+    .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/g, "")
+    .trim()
 }
