@@ -30,6 +30,7 @@ import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { fmtShort } from "@/components/dashboard/ultra-charts"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { DipReadingRow, TankRefillRow, TankSaleRow } from "@/lib/shift-intelligence"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   StartShiftModal,
@@ -179,6 +180,9 @@ export default function ShiftsPage() {
   const [shifts, setShifts] = useState<Shift[]>([])
   const [users, setUsers] = useState<AttendantUser[]>([])
   const [pumpShifts, setPumpShifts] = useState<PumpShift[]>([])
+  const [dipReadings, setDipReadings] = useState<DipReadingRow[]>([])
+  const [refills, setRefills] = useState<TankRefillRow[]>([])
+  const [tankSales, setTankSales] = useState<TankSaleRow[]>([])
   const [liveSalesMap, setLiveSalesMap] = useState<Record<number, LiveShiftSalesSummary>>({})
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -205,21 +209,36 @@ export default function ShiftsPage() {
         return
       }
 
-      const [stationsRes, pumpsRes, shiftsRes, usersRes, pumpShiftsRes] = await Promise.all([
+      const [stationsRes, pumpsRes, shiftsRes, usersRes, pumpShiftsRes, dipRes, refRes, tankSalesRes] = await Promise.all([
         supabase.from("stations").select("*").eq("is_active", true).order("station_name"),
         supabase
           .from("pumps")
-          .select("*, fuel_type:fuel_types(fuel_name, color_code, price_per_liter)")
+          .select("*, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code, price_per_liter)")
           .eq("is_active", true),
         supabase.from("shifts").select("*").order("shift_id"),
         supabase.from("users_new").select("user_id, full_name").eq("is_active", true).order("full_name"),
         supabase
           .from("pump_shifts")
           .select(
-            "*, pump:pumps(pump_name, fuel_type:fuel_types(fuel_name, color_code, price_per_liter)), shift:shifts(*), attendant:users_new(full_name), station:stations(station_name, station_code)"
+            "*, pump:pumps(pump_name, fuel_type_id, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code, price_per_liter)), shift:shifts(*), attendant:users_new(full_name), station:stations(station_name, station_code)"
           )
           .order("opening_time", { ascending: false })
           .limit(300),
+        supabase
+          .from("dip_readings")
+          .select("dip_reading_id, station_id, fuel_type_id, reading_liters, reading_type, created_at, notes")
+          .order("created_at", { ascending: false })
+          .limit(300),
+        supabase
+          .from("fuel_refills")
+          .select("refill_id, refill_code, station_id, fuel_type_id, pump_id, quantity_liters, delivery_date, created_at, supplier_name")
+          .order("delivery_date", { ascending: false })
+          .limit(500),
+        supabase
+          .from("sales")
+          .select("sale_id, station_id, fuel_type_id, pump_id, liters_sold, amount, total_amount, price_per_liter, transaction_status, created_at")
+          .order("created_at", { ascending: false })
+          .limit(2000),
       ])
 
       const psData = (pumpShiftsRes.data || []) as PumpShift[]
@@ -228,6 +247,9 @@ export default function ShiftsPage() {
       setShifts(shiftsRes.data || [])
       setUsers(usersRes.data || [])
       setPumpShifts(psData)
+      setDipReadings((dipRes.data || []) as DipReadingRow[])
+      setRefills((refRes.data || []) as TankRefillRow[])
+      setTankSales((tankSalesRes.data || []) as TankSaleRow[])
 
       // Fetch real-time POS sales for currently open pump_shifts
       const openIds = psData.filter((s) => !s.is_closed).map((s) => s.pump_shift_id)
@@ -289,6 +311,26 @@ export default function ShiftsPage() {
       .update(data)
       .eq("pump_shift_id", selectedShift.pump_shift_id)
     if (error) throw error
+
+    // Also sync closing physical dipstick reading to dip_readings for seamless next shift baseline
+    const closeDip = Number(data.closing_dipstick_reading || 0)
+    if (closeDip > 0) {
+      const matchedPump = pumps.find((p) => p.pump_id === selectedShift.pump_id)
+      const ftId = matchedPump?.fuel_type_id || matchedPump?.fuel_type?.fuel_type_id
+      if (ftId) {
+        await supabase.from("dip_readings").insert([
+          {
+            station_id: selectedShift.station_id,
+            fuel_type_id: ftId,
+            reading_liters: closeDip,
+            reading_type: "shift_close",
+            recorded_by: selectedShift.attendant_id,
+            notes: `Shift #${selectedShift.pump_shift_id} close (${matchedPump?.pump_name || "Pump"})`,
+          },
+        ])
+      }
+    }
+
     toast.success("Shift Reconciled", `${formatCurrency(Number(data.amount_received || 0))} recorded`)
     fetchData()
   }
@@ -1100,6 +1142,9 @@ export default function ShiftsPage() {
           users={users}
           pumpShifts={pumpShifts}
           selectedStationId={selectedStationId}
+          dipReadings={dipReadings}
+          refills={refills}
+          sales={tankSales}
           onSave={handleStartShift}
           onClose={() => setShowStartModal(false)}
         />

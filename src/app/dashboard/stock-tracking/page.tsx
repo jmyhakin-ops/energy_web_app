@@ -9,6 +9,7 @@ import {
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { parseOpeningAuditNotes } from "@/lib/shift-intelligence"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== INTERFACES ====================
@@ -26,6 +27,7 @@ interface ShiftRow {
     total_liters: number | null
     total_sales: number | null
     fuel_price_per_liter: number | null
+    handover_notes?: string | null
     is_closed: boolean
     pump?: { pump_name: string; fuel_type?: { fuel_name: string; color_code: string; fuel_type_id: number } }
     attendant?: { full_name: string }
@@ -95,7 +97,7 @@ export default function StockTrackingPage() {
                 supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code").eq("is_active", true),
                 supabase.from("users_new").select("user_id, full_name").eq("is_active", true).order("full_name"),
                 supabase.from("pump_shifts")
-                    .select("pump_shift_id, pump_id, station_id, attendant_id, opening_reading, closing_reading, opening_dipstick_reading, closing_dipstick_reading, opening_time, closing_time, total_liters, total_sales, fuel_price_per_liter, is_closed, pump:pumps(pump_name, fuel_type:fuel_types(fuel_name, color_code, fuel_type_id)), attendant:users_new(full_name), station:stations(station_name, station_code)")
+                    .select("pump_shift_id, pump_id, station_id, attendant_id, opening_reading, closing_reading, opening_dipstick_reading, closing_dipstick_reading, opening_time, closing_time, total_liters, total_sales, fuel_price_per_liter, handover_notes, is_closed, pump:pumps(pump_name, fuel_type:fuel_types(fuel_name, color_code, fuel_type_id)), attendant:users_new(full_name), station:stations(station_name, station_code)")
                     .eq("is_closed", true)
                     .order("closing_time", { ascending: false })
                     .limit(1000),
@@ -153,7 +155,7 @@ export default function StockTrackingPage() {
         return result
     }, [refills, fromDate, toDate, filterStation, filterFuelType])
 
-    // Build report rows from shifts (where both dipstick readings exist)
+    // Build report rows from shifts (include BOTH Opening Auto-vs-Physical Variance AND Closing Dip Drop Variance)
     const reportRows = useMemo(() => {
         return filteredShifts.map(s => {
             const meterLiters = s.total_liters ?? Math.max(0, (s.closing_reading ?? s.opening_reading) - s.opening_reading)
@@ -161,8 +163,10 @@ export default function StockTrackingPage() {
             const closeDip = s.closing_dipstick_reading ?? 0
             const dipDrop = openDip > 0 && closeDip > 0 ? openDip - closeDip : 0
             const variance = dipDrop > 0 ? dipDrop - meterLiters : 0
-            const status = dipDrop > 0 ? getVarianceStatus(variance) : "ok" as VarStatus
-            return { ...s, meterLiters, openDip, closeDip, dipDrop, variance, status }
+            const openAudit = parseOpeningAuditNotes(s.handover_notes)
+            const hasOpenAlert = openAudit && (Math.abs(openAudit.dipDiffLiters) >= 20 || Math.abs(openAudit.meterDiff) >= 20)
+            const status = hasOpenAlert ? "alert" : dipDrop > 0 ? getVarianceStatus(variance) : "ok" as VarStatus
+            return { ...s, meterLiters, openDip, closeDip, dipDrop, variance, status, openAudit }
         })
     }, [filteredShifts])
 
@@ -367,7 +371,8 @@ export default function StockTrackingPage() {
                                             <th className="text-right py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Open Dip</th>
                                             <th className="text-right py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Close Dip</th>
                                             <th className="text-right py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Dip Drop</th>
-                                            <th className="text-right py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Variance</th>
+                                            <th className="text-right py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Close Var</th>
+                                            <th className="text-right py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Open Diff</th>
                                             <th className="text-center py-2.5 px-3 text-xs font-semibold text-gray-500 uppercase">Status</th>
                                         </tr>
                                     </thead>
@@ -390,8 +395,15 @@ export default function StockTrackingPage() {
                                                     <td className={`py-2 px-3 text-right font-bold ${sc.text}`}>
                                                         {r.dipDrop > 0 ? `${r.variance >= 0 ? "+" : ""}${r.variance.toFixed(1)}` : "—"}
                                                     </td>
+                                                    <td className="py-2 px-3 text-right font-mono text-xs">
+                                                        {r.openAudit ? (
+                                                            <span className={Math.abs(r.openAudit.dipDiffLiters) >= 5 ? "text-amber-700 font-bold" : "text-emerald-700"}>
+                                                                {r.openAudit.dipDiffLiters >= 0 ? "+" : ""}{r.openAudit.dipDiffLiters.toFixed(1)} L
+                                                            </span>
+                                                        ) : "—"}
+                                                    </td>
                                                     <td className="py-2 px-3 text-center">
-                                                        {r.dipDrop > 0 ? (
+                                                        {r.dipDrop > 0 || r.openAudit ? (
                                                             <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${sc.badge}`}>
                                                                 {statusLabel[r.status]}
                                                             </span>
@@ -412,6 +424,7 @@ export default function StockTrackingPage() {
                                             <td className={`py-2.5 px-3 text-right ${Math.abs(stats.totalVariance) < 5 ? "text-green-700" : stats.totalVariance < 0 ? "text-red-700" : "text-amber-700"}`}>
                                                 {stats.totalVariance >= 0 ? "+" : ""}{stats.totalVariance.toFixed(0)} L
                                             </td>
+                                            <td></td>
                                             <td></td>
                                         </tr>
                                     </tfoot>

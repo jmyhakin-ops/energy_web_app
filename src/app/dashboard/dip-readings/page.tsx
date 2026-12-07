@@ -180,6 +180,8 @@ export default function DipReadingsPage() {
     const [dipReadings, setDipReadings] = useState<DipReading[]>([])
     const [stations, setStations] = useState<Station[]>([])
     const [fuelTypes, setFuelTypes] = useState<FuelType[]>([])
+    const [refillsCache, setRefillsCache] = useState<any[]>([])
+    const [salesCache, setSalesCache] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
     const [showModal, setShowModal] = useState(false)
     const [filterStation, setFilterStation] = useState<number | "">("")
@@ -203,28 +205,25 @@ export default function DipReadingsPage() {
                 supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
                 supabase.from("fuel_refills").select("refill_id, station_id, fuel_type_id, quantity_liters, delivery_date"),
                 supabase.from("sales")
-                    .select("sale_id, station_id, fuel_type_id, liters_sold, created_at")
+                    .select("sale_id, station_id, fuel_type_id, liters_sold, amount, price_per_liter, created_at")
                     .neq("transaction_status", "PENDING")
-                    .neq("transaction_status", "CANCELLED"),
+                    .neq("transaction_status", "CANCELLED")
+                    .neq("transaction_status", "FAILED"),
             ])
 
             setDipReadings(dipRes.data || [])
             setStations(stRes.data || [])
             setFuelTypes(ftRes.data || [])
 
-            // Store for stock calculation
-            _refillsCache = refillRes.data || []
-            _salesCache = salesRes.data || []
+            // Store in state so stock computations trigger cleanly
+            setRefillsCache(refillRes.data || [])
+            setSalesCache(salesRes.data || [])
         } catch (error) {
             console.error(error)
             toast.error("Failed to load")
         }
         setLoading(false)
     }
-
-    // Temp storage for refills and sales for stock computation
-    let _refillsCache: any[] = []
-    let _salesCache: any[] = []
 
     // Calculate current fuel stock per station per fuel type
     const fuelStockData = useMemo(() => {
@@ -241,7 +240,7 @@ export default function DipReadingsPage() {
                 const lastDipDate = latestDip?.created_at || ""
 
                 // Sum refills AFTER the last dip reading
-                const refillsSinceDip = _refillsCache
+                const refillsSinceDip = refillsCache
                     .filter(r =>
                         r.station_id === station.station_id &&
                         r.fuel_type_id === fuel.fuel_type_id &&
@@ -250,13 +249,17 @@ export default function DipReadingsPage() {
                     .reduce((sum: number, r: any) => sum + (r.quantity_liters || 0), 0)
 
                 // Sum sales AFTER the last dip reading
-                const salesSinceDip = _salesCache
+                const salesSinceDip = salesCache
                     .filter((s: any) =>
                         s.station_id === station.station_id &&
                         s.fuel_type_id === fuel.fuel_type_id &&
                         (!lastDipDate || new Date(s.created_at) > new Date(lastDipDate))
                     )
-                    .reduce((sum: number, s: any) => sum + (s.liters_sold || 0), 0)
+                    .reduce((sum: number, s: any) => {
+                        if (s.liters_sold && s.liters_sold > 0) return sum + s.liters_sold
+                        const rate = s.price_per_liter || fuel.price_per_liter || 0
+                        return sum + (s.amount && rate > 0 ? s.amount / rate : 0)
+                    }, 0)
 
                 const currentStock = lastDipReading + refillsSinceDip - salesSinceDip
                 const stockValue = currentStock * fuel.price_per_liter
@@ -281,7 +284,7 @@ export default function DipReadingsPage() {
             }
         }
         return stockMap
-    }, [dipReadings, stations, fuelTypes, filterStation, _refillsCache, _salesCache])
+    }, [dipReadings, stations, fuelTypes, filterStation, refillsCache, salesCache])
 
     const handleSaveDipReading = async (data: any) => {
         if (!supabase) throw new Error("No database")

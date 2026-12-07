@@ -40,6 +40,7 @@ import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatExactPrice, formatDateTime, getErrorMessage } from "@/lib/utils"
+import { computeStartShiftBaseline, DipReadingRow, TankSaleRow } from "@/lib/shift-intelligence"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -126,6 +127,7 @@ function AddRefillModal({
   fuelTypes,
   refillCode,
   getSellingPrice,
+  getTankBeforeLiters,
   onSave,
   onClose,
 }: {
@@ -134,7 +136,8 @@ function AddRefillModal({
   fuelTypes: FuelType[]
   refillCode: string
   getSellingPrice: (fuelTypeId: number) => number
-  onSave: (data: Record<string, unknown>) => Promise<void>
+  getTankBeforeLiters: (stationId: number, fuelTypeId: number) => number
+  onSave: (data: Record<string, unknown>, physicalAfterDip?: number | null) => Promise<void>
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(false)
@@ -149,12 +152,19 @@ function AddRefillModal({
     cost_per_liter: 0,
     notes: "",
   })
+  const [syncPostDip, setSyncPostDip] = useState(false)
+  const [physicalPostDipText, setPhysicalPostDipText] = useState("")
 
   const filteredPumps = pumps.filter((p) => p.station_id === formData.station_id)
   const totalCost = formData.quantity_liters * formData.cost_per_liter
   const liveSellPrice = getSellingPrice(formData.fuel_type_id)
   const marginPerLiter = formData.cost_per_liter > 0 ? liveSellPrice - formData.cost_per_liter : 0
   const expectedProfit = formData.quantity_liters * marginPerLiter
+  const tankBeforeLiters =
+    formData.station_id && formData.fuel_type_id
+      ? getTankBeforeLiters(formData.station_id, formData.fuel_type_id)
+      : 0
+  const projectedTankAfter = tankBeforeLiters + (formData.quantity_liters || 0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -171,21 +181,28 @@ function AddRefillModal({
       return
     }
 
+    const physicalDipVal = syncPostDip && physicalPostDipText ? parseFloat(physicalPostDipText) : null
+
     setLoading(true)
     try {
-      await onSave({
-        refill_code: formData.refill_code,
-        station_id: formData.station_id,
-        pump_id: formData.pump_id || null,
-        fuel_type_id: formData.fuel_type_id,
-        supplier_name: formData.supplier_name.trim() || null,
-        delivery_note_no: formData.delivery_note_no.trim() || null,
-        quantity_liters: formData.quantity_liters,
-        cost_per_liter: formData.cost_per_liter || 0,
-        total_cost: totalCost || 0,
-        notes: formData.notes.trim() || null,
-        delivery_date: new Date().toISOString(),
-      })
+      await onSave(
+        {
+          refill_code: formData.refill_code,
+          station_id: formData.station_id,
+          pump_id: formData.pump_id || null,
+          fuel_type_id: formData.fuel_type_id,
+          supplier_name: formData.supplier_name.trim() || null,
+          delivery_note_no: formData.delivery_note_no.trim() || null,
+          quantity_liters: formData.quantity_liters,
+          cost_per_liter: formData.cost_per_liter || 0,
+          total_cost: totalCost || 0,
+          meter_reading_before: tankBeforeLiters,
+          meter_reading_after: projectedTankAfter,
+          notes: formData.notes.trim() || null,
+          delivery_date: new Date().toISOString(),
+        },
+        physicalDipVal
+      )
       onClose()
     } catch (error: unknown) {
       toast.error("Save Failed", getErrorMessage(error, "Failed to record fuel delivery"))
@@ -366,6 +383,46 @@ function AddRefillModal({
               placeholder="Optional driver name, tanker registration, or dip observation"
               className={inputCls}
             />
+          </div>
+
+          {/* Seamless Tank Stock Before -> After & Optional Dip Reading Sync */}
+          <div className="p-3.5 rounded-2xl bg-[#f4f8ff] border border-blue-200/80 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-700">
+                Before Offload Tank: <strong className="font-mono text-blue-700">{tankBeforeLiters.toLocaleString()} L</strong>
+              </span>
+              <span className="font-bold text-emerald-700">
+                Projected After Delivery: <strong className="font-mono">{projectedTankAfter.toLocaleString()} L</strong>
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-blue-100">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncPostDip}
+                  onChange={(e) => {
+                    setSyncPostDip(e.target.checked)
+                    if (e.target.checked && !physicalPostDipText) {
+                      setPhysicalPostDipText(String(projectedTankAfter))
+                    }
+                  }}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                Also record physical post-delivery tank dipstick reading
+              </label>
+              {syncPostDip && (
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={physicalPostDipText}
+                  onChange={(e) => {
+                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setPhysicalPostDipText(e.target.value)
+                  }}
+                  placeholder="Physical tank L"
+                  className="w-full sm:w-40 px-3 py-1.5 rounded-xl border border-emerald-300 bg-white text-xs font-mono font-bold text-slate-900 outline-none focus:border-emerald-500"
+                />
+              )}
+            </div>
           </div>
         </div>
 
@@ -675,6 +732,8 @@ export default function RefillsPage() {
   const [pumps, setPumps] = useState<Pump[]>([])
   const [fuelTypes, setFuelTypes] = useState<FuelType[]>([])
   const [fuelPrices, setFuelPrices] = useState<FuelPrice[]>([])
+  const [dipReadingsList, setDipReadingsList] = useState<DipReadingRow[]>([])
+  const [rawSalesList, setRawSalesList] = useState<TankSaleRow[]>([])
   const [salesByFuelStation, setSalesByFuelStation] = useState<Record<string, number>>({})
 
   const [loading, setLoading] = useState(true)
@@ -705,7 +764,7 @@ export default function RefillsPage() {
         return
       }
 
-      const [refRes, stRes, pmpRes, ftRes, priceRes, salesRes] = await Promise.all([
+      const [refRes, stRes, pmpRes, ftRes, priceRes, salesRes, dipRes] = await Promise.all([
         supabase
           .from("fuel_refills")
           .select("*, station:stations(station_name, station_code), fuel_type:fuel_types(fuel_name, color_code)")
@@ -717,9 +776,14 @@ export default function RefillsPage() {
         supabase.from("fuel_prices").select("fuel_type, price, effective_date, station_id").order("effective_date", { ascending: false }),
         supabase
           .from("sales")
-          .select("pump_id, liters_sold, fuel_type_id, station_id, transaction_status, created_at")
+          .select("sale_id, pump_id, liters_sold, amount, total_amount, price_per_liter, fuel_type_id, station_id, transaction_status, created_at")
           .neq("transaction_status", "PENDING")
           .limit(10000),
+        supabase
+          .from("dip_readings")
+          .select("dip_reading_id, station_id, fuel_type_id, reading_liters, reading_type, created_at, notes")
+          .order("created_at", { ascending: false })
+          .limit(300),
       ])
 
       if (refRes.error) throw refRes.error
@@ -735,6 +799,8 @@ export default function RefillsPage() {
       setPumps((pmpRes.data || []) as Pump[])
       setFuelTypes((ftRes.data || []) as FuelType[])
       setFuelPrices((priceRes.data || []) as FuelPrice[])
+      setDipReadingsList((dipRes.data || []) as DipReadingRow[])
+      setRawSalesList((salesRes.data || []) as TankSaleRow[])
 
       const soldMap: Record<string, number> = {}
       const pumpList = (pmpRes.data || []) as Pump[]
@@ -760,10 +826,23 @@ export default function RefillsPage() {
     fetchData(false)
   }, [fetchData])
 
-  const handleSaveRefill = async (data: Record<string, unknown>) => {
+  const handleSaveRefill = async (data: Record<string, unknown>, physicalAfterDip?: number | null) => {
     if (!supabase) throw new Error("Database not configured")
     const { error } = await supabase.from("fuel_refills").insert([data])
     if (error) throw error
+
+    if (physicalAfterDip && physicalAfterDip > 0) {
+      await supabase.from("dip_readings").insert([
+        {
+          station_id: data.station_id,
+          fuel_type_id: data.fuel_type_id,
+          reading_liters: physicalAfterDip,
+          reading_type: "refill_after",
+          notes: `After delivery ${data.refill_code}: Expected ${Number(data.meter_reading_after || 0).toLocaleString()} L vs Physical ${physicalAfterDip.toLocaleString()} L`,
+        },
+      ])
+    }
+
     toast.success("Delivery Recorded", `${Number(data.quantity_liters || 0).toLocaleString()} L added to tank`)
     fetchData(true)
   }
@@ -796,6 +875,23 @@ export default function RefillsPage() {
       return 0
     },
     [fuelTypes, fuelPrices]
+  )
+
+  const getTankBeforeLiters = useCallback(
+    (stationId: number, fuelTypeId: number): number => {
+      const b = computeStartShiftBaseline({
+        stationId,
+        pumpId: 0,
+        fuelTypeId,
+        exactFuelPrice: getSellingPrice(fuelTypeId),
+        pumpShifts: [],
+        dipReadings: dipReadingsList,
+        refills,
+        sales: rawSalesList,
+      })
+      return b.autoOpeningDipLiters
+    },
+    [dipReadingsList, refills, rawSalesList, getSellingPrice]
   )
 
   // Compute complete tank depletion & margin telemetry per refill
@@ -1535,6 +1631,7 @@ export default function RefillsPage() {
           fuelTypes={fuelTypes}
           refillCode={nextRefillCode}
           getSellingPrice={getSellingPrice}
+          getTankBeforeLiters={getTankBeforeLiters}
           onSave={handleSaveRefill}
           onClose={() => setShowAddModal(false)}
         />
