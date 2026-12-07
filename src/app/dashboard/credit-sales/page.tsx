@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   Printer,
   FileText,
+  ReceiptText,
   Wallet,
   AlertTriangle,
   Users,
@@ -39,6 +40,7 @@ import {
   type CreditCustomerRow,
   type CreditPaymentRow,
   type EnrichedCreditAccount,
+  type EnrichedCreditSale,
   type StationMeta,
   type PumpMeta,
   type FuelTypeMeta,
@@ -52,6 +54,8 @@ import {
   ReceiveCreditPaymentModal,
   PaymentReceiptViewModal,
   CustomerStatementModal,
+  CreditSaleInvoiceModal,
+  printDetailedCreditInvoice,
 } from "@/components/credit-sales/credit-visuals"
 import {
   CreditMassiveDataGrid,
@@ -96,6 +100,7 @@ export default function CreditSalesPage() {
   const [paymentModalCustomerId, setPaymentModalCustomerId] = useState<number | null>(null)
   const [showPaymentModal, setShowPaymentModal] = useState(false)
   const [statementCustomer, setStatementCustomer] = useState<CreditCustomerRow | null>(null)
+  const [invoiceSale, setInvoiceSale] = useState<EnrichedCreditSale | null>(null)
   const [receiptData, setReceiptData] = useState<{
     payment: CreditPaymentRow
     customer: CreditCustomerRow | undefined
@@ -597,6 +602,20 @@ export default function CreditSalesPage() {
                 })}
               </div>
 
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const target = filteredSales[0] || enrichedAllSales[0]
+                  if (!target) {
+                    toast.error("No Invoices", "No credit sales match current filters")
+                    return
+                  }
+                  setInvoiceSale(target)
+                }}
+              >
+                <ReceiptText className="w-3.5 h-3.5 text-purple-700" /> Print Invoice
+              </Button>
               <Button variant="outline" size="sm" onClick={openStatementForDefault}>
                 <FileText className="w-3.5 h-3.5" /> Statements
               </Button>
@@ -769,58 +788,64 @@ export default function CreditSalesPage() {
         </div>
 
         {/* 2. 6-CARD 3D GLOWING ORB KPI HERO STRIP */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
           <UltraHeroCard
             variant="rose"
-            icon={<TrendingDown className="w-5 h-5" />}
+            icon={<TrendingDown className="w-4 h-4" />}
             value={formatCurrency(heroStats.totalReceivables)}
-            label="Total Receivables"
+            label="Receivables"
             badge={`${heroStats.owingAccounts} Owing`}
-            sublabel="Click to collect settlement"
+            sublabel="Tap to collect"
+            trendSeries={dailyFlow.map((d) => Math.max(0, d.creditIssuedKes - d.paymentsCollectedKes))}
             onClick={() => openReceivePayment(null)}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<CreditCard className="w-5 h-5" />}
+            icon={<CreditCard className="w-4 h-4" />}
             value={formatCurrency(heroStats.periodSalesKes)}
-            label="Credit Fuel Sold"
+            label="Credit Sold"
             badge={`${heroStats.periodSalesCount} Orders`}
-            sublabel={`Avg: ${formatCurrency(heroStats.avgCreditTicket)}`}
+            sublabel={`Avg ${formatCurrency(heroStats.avgCreditTicket)}`}
+            trendSeries={dailyFlow.map((d) => d.creditIssuedKes)}
             onClick={() => setActiveTab("sales")}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<Wallet className="w-5 h-5" />}
+            icon={<Wallet className="w-4 h-4" />}
             value={formatCurrency(heroStats.periodCollected)}
-            label="Payments Collected"
-            badge={`${heroStats.recoveryPct}% Rate`}
-            sublabel={`${heroStats.periodPaymentsCount} receipts recorded`}
+            label="Collected"
+            badge={`${heroStats.recoveryPct}%`}
+            sublabel={`${heroStats.periodPaymentsCount} receipts`}
+            trendSeries={dailyFlow.map((d) => d.paymentsCollectedKes)}
             onClick={() => setActiveTab("payments")}
           />
           <UltraHeroCard
             variant="cyan"
-            icon={<Droplets className="w-5 h-5" />}
+            icon={<Droplets className="w-4 h-4" />}
             value={`${heroStats.periodSalesLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L`}
-            label="Fuel Volume on Credit"
-            badge="Dispensed"
-            sublabel="Across filtered credit orders"
+            label="Credit Fuel"
+            badge="Liters"
+            sublabel="Dispensed"
+            trendSeries={dailyFlow.map((d) => d.litersOnCredit)}
           />
           <UltraHeroCard
             variant="amber"
-            icon={<AlertTriangle className="w-5 h-5" />}
+            icon={<AlertTriangle className="w-4 h-4" />}
             value={String(heroStats.riskAccounts)}
-            label="Limit Risk Accounts"
+            label="Risk Limit"
             badge={heroStats.riskAccounts > 0 ? "Review" : "Clear"}
-            sublabel="Near or over credit limit"
+            sublabel="Near / over cap"
+            trendSeries={allAccounts.map((a) => Math.round(a.utilizationPct))}
             onClick={() => setActiveTab("accounts")}
           />
           <UltraHeroCard
             variant="blue"
-            icon={<UserPlus className="w-5 h-5" />}
+            icon={<UserPlus className="w-4 h-4" />}
             value={String(unregisteredDebtors.length)}
-            label="Unregistered Debtors"
-            badge={unregisteredDebtors.length > 0 ? "Register" : "All Synced"}
-            sublabel="Matched POS credit names"
+            label="Unreg Debt"
+            badge={unregisteredDebtors.length > 0 ? "Register" : "Synced"}
+            sublabel="POS unmatched"
+            trendSeries={unregisteredDebtors.map((d) => d.totalAmountKes)}
             onClick={() => setActiveTab("unregistered")}
           />
         </div>
@@ -857,6 +882,13 @@ export default function CreditSalesPage() {
             unregisteredDebtors={unregisteredDebtors}
             onReceivePayment={(c) => openReceivePayment(c)}
             onOpenStatement={(c) => setStatementCustomer(c)}
+            onViewSaleInvoice={(sale) => setInvoiceSale(sale)}
+            onPrintSaleInvoiceDirect={(sale) => {
+              const acc = sale.matchedCustomer
+                ? allAccounts.find((a) => a.customer.credit_customer_id === sale.matchedCustomer?.credit_customer_id)
+                : null
+              printDetailedCreditInvoice(sale, acc)
+            }}
             onRegisterDebtor={handleRegisterDebtor}
             onViewPaymentReceipt={(p) => {
               const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
@@ -904,6 +936,21 @@ export default function CreditSalesPage() {
           payments={payments}
           onReceivePayment={(c) => openReceivePayment(c)}
           onClose={() => setStatementCustomer(null)}
+        />
+      )}
+
+      {/* Detailed Credit Sale Invoice Modal */}
+      {invoiceSale && (
+        <CreditSaleInvoiceModal
+          sale={invoiceSale}
+          account={
+            invoiceSale.matchedCustomer
+              ? allAccounts.find((a) => a.customer.credit_customer_id === invoiceSale.matchedCustomer?.credit_customer_id)
+              : null
+          }
+          onReceivePayment={(c) => openReceivePayment(c)}
+          onOpenStatement={(c) => setStatementCustomer(c)}
+          onClose={() => setInvoiceSale(null)}
         />
       )}
     </DashboardLayout>

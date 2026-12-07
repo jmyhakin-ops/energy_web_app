@@ -14,6 +14,7 @@ export interface CreditSaleRaw {
   created_at: string
   sale_time: string | null
   pump_id: number
+  pump_shift_id?: number | null
   attendant_id: number
   station_id: number
 }

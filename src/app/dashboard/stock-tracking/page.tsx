@@ -752,56 +752,62 @@ export default function StockTrackingPage() {
         </div>
 
         {/* 3. 6-CARD 3D GLOWING ORB KPI HERO STRIP */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
           <UltraHeroCard
             variant="blue"
-            icon={<Gauge className="w-5 h-5" />}
+            icon={<Gauge className="w-4 h-4" />}
             value={`${heroStats.totalMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L`}
-            label="Meter Volume Sold"
+            label="Meter Sold"
             badge={`${filteredActiveShifts.length} Live`}
-            sublabel={`Across ${enrichedAllInWindow.length} closed shifts`}
+            sublabel={`${enrichedAllInWindow.length} closed shifts`}
+            trendSeries={dailyTrend.map((d) => d.meterLiters)}
             onClick={() => setActiveTab("matrix")}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<Activity className="w-5 h-5" />}
+            icon={<Activity className="w-4 h-4" />}
             value={`${heroStats.totalPosLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L`}
-            label="POS Dispensed Volume"
-            badge={`${heroStats.netPosGap >= 0 ? "+" : ""}${heroStats.netPosGap.toFixed(1)} L Gap`}
-            sublabel="Meter minus shift POS total"
+            label="POS Volume"
+            badge={`${heroStats.netPosGap >= 0 ? "+" : ""}${heroStats.netPosGap.toFixed(1)} L`}
+            sublabel="Meter minus POS"
+            trendSeries={dailyTrend.map((d) => d.meterLiters)}
           />
           <UltraHeroCard
             variant={Math.abs(heroStats.totalTankVarLiters) < 5 ? "emerald" : Math.abs(heroStats.totalTankVarLiters) < 25 ? "amber" : "rose"}
-            icon={<TrendingUp className="w-5 h-5" />}
+            icon={<TrendingUp className="w-4 h-4" />}
             value={`${heroStats.totalTankVarLiters >= 0 ? "+" : ""}${heroStats.totalTankVarLiters.toFixed(1)} L`}
-            label="Net Tank Dip Variance"
+            label="Tank Variance"
             badge={formatExactPrice(heroStats.totalTankVarKes, { signed: true })}
-            sublabel="Mid-shift refills adjusted"
+            sublabel="Refill-adjusted"
+            trendSeries={dailyTrend.map((d) => d.absVarianceLiters)}
           />
           <UltraHeroCard
             variant="cyan"
-            icon={<Droplet className="w-5 h-5" />}
+            icon={<Droplet className="w-4 h-4" />}
             value={`${heroStats.totalLiveStockL.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L`}
-            label="Live Underground Stock"
-            badge={`+${heroStats.totalRefillsLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L Refills`}
-            sublabel={`Asset: ${formatCurrency(heroStats.totalLiveStockValue)}`}
+            label="Tank Stock"
+            badge={`+${heroStats.totalRefillsLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L`}
+            sublabel={formatCurrency(heroStats.totalLiveStockValue)}
+            trendSeries={liveTanks.map((t) => t.estimatedStockLiters)}
             onClick={() => setActiveTab("refills")}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<DollarSign className="w-5 h-5" />}
+            icon={<DollarSign className="w-4 h-4" />}
             value={formatCurrency(heroStats.totalDeclaredSales)}
-            label="Declared Sales Value"
+            label="Shift Sales"
             badge={`Cash ${formatExactPrice(heroStats.totalCashVar, { signed: true })}`}
-            sublabel="All tender channels combined"
+            sublabel="Declared channels"
+            trendSeries={dailyTrend.map((d) => d.refillLiters)}
           />
           <UltraHeroCard
             variant="rose"
-            icon={<ShieldAlert className="w-5 h-5" />}
+            icon={<ShieldAlert className="w-4 h-4" />}
             value={`${heroStats.alertCount} / ${heroStats.warningCount}`}
-            label="Alerts / Warnings"
-            badge={heroStats.alertCount > 0 ? "Action Needed" : "Healthy"}
-            sublabel="Click to filter critical shifts"
+            label="Alerts / Warn"
+            badge={heroStats.alertCount > 0 ? "Review" : "Healthy"}
+            sublabel="Filter critical shifts"
+            trendSeries={dailyTrend.map((d) => d.absVarianceLiters)}
             onClick={() => {
               setFilterStatus(filterStatus === "alert" ? null : "alert")
               setActiveTab("matrix")

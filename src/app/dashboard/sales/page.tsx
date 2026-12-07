@@ -687,58 +687,64 @@ export default function SalesPage() {
         </div>
 
         {/* 2. 6-CARD 3D GLOWING ORB KPI HERO STRIP */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
           <UltraHeroCard
             variant="blue"
-            icon={<Wallet className="w-5 h-5" />}
+            icon={<Wallet className="w-4 h-4" />}
             value={formatCurrency(heroStats.totalRevenue)}
-            label="Valid Sales Revenue"
+            label="Valid Revenue"
             badge={`${heroStats.validCount} Tx`}
-            sublabel={`Avg ticket: ${formatCurrency(heroStats.avgTicket)}`}
+            sublabel={`Avg: ${formatCurrency(heroStats.avgTicket)}`}
+            trendSeries={dailyTrend.map((d) => d.totalKes)}
             onClick={() => setActiveTender("all")}
           />
           <UltraHeroCard
             variant="cyan"
-            icon={<Droplets className="w-5 h-5" />}
+            icon={<Droplets className="w-4 h-4" />}
             value={`${heroStats.totalLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L`}
-            label="Fuel Volume Dispensed"
+            label="Fuel Volume"
             badge="Settled"
-            sublabel="Across valid tenders only"
+            sublabel="Valid tenders only"
+            trendSeries={dailyTrend.map((d) => d.liters)}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<Smartphone className="w-5 h-5" />}
+            icon={<Smartphone className="w-4 h-4" />}
             value={formatCurrency(heroStats.mpesaRevenue)}
-            label="M-Pesa Verified"
+            label="M-Pesa"
             badge={heroStats.mpesaPct}
-            sublabel={`${tenderCounts.mpesa} verified receipts`}
+            sublabel={`${tenderCounts.mpesa} verified`}
+            trendSeries={dailyTrend.map((d) => d.mpesaKes)}
             onClick={() => setActiveTender(activeTender === "mpesa_success" ? "all" : "mpesa_success")}
           />
           <UltraHeroCard
             variant="amber"
-            icon={<Banknote className="w-5 h-5" />}
+            icon={<Banknote className="w-4 h-4" />}
             value={formatCurrency(heroStats.cashRevenue)}
-            label="Cash Collections"
+            label="Cash"
             badge={heroStats.cashPct}
-            sublabel={`${tenderCounts.cash} cash tickets`}
+            sublabel={`${tenderCounts.cash} tickets`}
+            trendSeries={dailyTrend.map((d) => d.cashKes)}
             onClick={() => setActiveTender(activeTender === "cash" ? "all" : "cash")}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<Building2 className="w-5 h-5" />}
+            icon={<Building2 className="w-4 h-4" />}
             value={formatCurrency(heroStats.creditRevenue)}
-            label="Credit / Fleet Accounts"
+            label="Credit / Fleet"
             badge={heroStats.creditPct}
-            sublabel={`${tenderCounts.credit} fleet dispatches`}
+            sublabel={`${tenderCounts.credit} dispatches`}
+            trendSeries={dailyTrend.map((d) => d.creditKes)}
             onClick={() => setActiveTender(activeTender === "credit" ? "all" : "credit")}
           />
           <UltraHeroCard
             variant="rose"
-            icon={<AlertTriangle className="w-5 h-5" />}
+            icon={<AlertTriangle className="w-4 h-4" />}
             value={String(heroStats.failedCount)}
-            label="Cancelled / Failed STK"
-            badge={`${tenderCounts.pending} Pending`}
-            sublabel={`Unsettled: ${formatCurrency(heroStats.failedAttemptKes)}`}
+            label="Failed STK"
+            badge={`${tenderCounts.pending} Pend`}
+            sublabel={formatCurrency(heroStats.failedAttemptKes)}
+            trendSeries={dailyTrend.map((d) => d.failedCount)}
             onClick={() => setActiveTender(activeTender === "failed" ? "all" : "failed")}
           />
         </div>

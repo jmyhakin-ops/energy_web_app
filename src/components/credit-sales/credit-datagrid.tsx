@@ -11,6 +11,7 @@ import {
   FileText,
   HandCoins,
   Loader2,
+  Printer,
   Receipt,
   Trash2,
   UserPlus,
@@ -41,6 +42,8 @@ export function CreditMassiveDataGrid({
   unregisteredDebtors,
   onReceivePayment,
   onOpenStatement,
+  onViewSaleInvoice,
+  onPrintSaleInvoiceDirect,
   onRegisterDebtor,
   onViewPaymentReceipt,
   onVoidPayment,
@@ -55,6 +58,8 @@ export function CreditMassiveDataGrid({
   unregisteredDebtors: UnregisteredDebtorSummary[]
   onReceivePayment: (customer: CreditCustomerRow) => void
   onOpenStatement: (customer: CreditCustomerRow) => void
+  onViewSaleInvoice: (sale: EnrichedCreditSale) => void
+  onPrintSaleInvoiceDirect: (sale: EnrichedCreditSale) => void
   onRegisterDebtor: (d: UnregisteredDebtorSummary) => Promise<void>
   onViewPaymentReceipt: (p: CreditPaymentRow) => void
   onVoidPayment: (p: CreditPaymentRow) => Promise<void>
@@ -370,32 +375,50 @@ export function CreditMassiveDataGrid({
                         </td>
 
                         <td className={`${pad} text-center bg-emerald-50/15 whitespace-nowrap`}>
-                          {cust ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => onOpenStatement(cust)}
-                                className="px-2.5 py-1 rounded-full bg-purple-100 hover:bg-purple-200 text-purple-800 text-[10px] font-extrabold transition"
-                              >
-                                Statement
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onReceivePayment(cust)}
-                                className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold transition shadow-xs"
-                              >
-                                Pay
-                              </button>
-                            </div>
-                          ) : (
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => onTabChange("unregistered")}
-                              className="px-2.5 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-800 text-[10px] font-extrabold transition"
+                              onClick={() => onViewSaleInvoice(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[10px] font-extrabold transition"
+                              title="Preview Detailed Credit Invoice"
                             >
-                              Register &amp; Pay
+                              <FileText className="w-3 h-3" /> Inv
                             </button>
-                          )}
+                            <button
+                              type="button"
+                              onClick={() => onPrintSaleInvoiceDirect(row)}
+                              className="p-1.5 rounded-full bg-slate-900 hover:bg-purple-700 text-white transition shadow-xs"
+                              title="Quick Print Detailed Credit Invoice"
+                            >
+                              <Printer className="w-3 h-3" />
+                            </button>
+                            {cust ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenStatement(cust)}
+                                  className="px-2 py-1 rounded-full bg-purple-100 hover:bg-purple-200 text-purple-800 text-[10px] font-extrabold transition"
+                                >
+                                  Stmt
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onReceivePayment(cust)}
+                                  className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold transition shadow-xs"
+                                >
+                                  Pay
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onTabChange("unregistered")}
+                                className="px-2 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-800 text-[10px] font-extrabold transition"
+                              >
+                                Register
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     )
