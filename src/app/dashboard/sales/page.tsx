@@ -167,9 +167,44 @@ export default function SalesPage() {
     if (!supabase) throw new Error("Database not configured")
     const { error } = await supabase.from("sales").insert([data])
     if (error) throw error
+
+    const saleTotal = Number(data.total_amount ?? data.amount ?? 0)
+    const isCreditSale =
+      String(data.payment_method || "").toLowerCase() === "credit" ||
+      String(data.transaction_status || "").toUpperCase() === "CREDIT"
+
+    if (isCreditSale && saleTotal > 0) {
+      const custInput = String(data.customer_mobile_no || "").trim()
+      const custDigits = custInput.replace(/\D/g, "")
+      const { data: custRows } = await supabase
+        .from("credit_customers")
+        .select("credit_customer_id, customer_name, phone, outstanding_balance")
+        .eq("is_active", true)
+
+      const matched = (custRows || []).find((c) => {
+        const name = String(c.customer_name || "").trim()
+        const phoneDigits = String(c.phone || "").replace(/\D/g, "")
+        return (
+          (custInput && name.toLowerCase() === custInput.toLowerCase()) ||
+          (custDigits.length >= 9 && phoneDigits.endsWith(custDigits.slice(-9)))
+        )
+      })
+
+      if (matched) {
+        const nextBalance = Number(matched.outstanding_balance || 0) + saleTotal
+        const { error: balErr } = await supabase
+          .from("credit_customers")
+          .update({ outstanding_balance: nextBalance, updated_at: new Date().toISOString() })
+          .eq("credit_customer_id", matched.credit_customer_id)
+        if (balErr) {
+          toast.warning("Sale saved, balance sync delayed", balErr.message)
+        }
+      }
+    }
+
     toast.success(
       "Sale Recorded",
-      `${formatCurrency(Number(data.total_amount || 0))} · ${Number(data.liters_sold || 0).toFixed(2)} L`
+      `${formatCurrency(saleTotal)} · ${Number(data.liters_sold || 0).toFixed(2)} L`
     )
     await fetchData(true)
   }
