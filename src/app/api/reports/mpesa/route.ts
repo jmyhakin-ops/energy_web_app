@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-const supabase = createClient(supabaseUrl, supabaseKey)
-
 export async function GET(request: NextRequest) {
   try {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    if (!supabaseUrl || !supabaseKey) {
+      return NextResponse.json({ error: 'Database not configured' }, { status: 500 })
+    }
+    const supabase = createClient(supabaseUrl, supabaseKey)
+
     const { searchParams } = new URL(request.url)
     const startDate = searchParams.get('start_date') || new Date().toISOString().split('T')[0]
     const endDate = searchParams.get('end_date') || new Date().toISOString().split('T')[0]
@@ -16,8 +19,7 @@ export async function GET(request: NextRequest) {
       .from('mpesa_transactions')
       .select(`
         *,
-        pump:pumps(pump_name, station:stations(station_name)),
-        user:users(full_name)
+        station:stations(station_name)
       `)
       .gte('created_at', `${startDate}T00:00:00`)
       .lte('created_at', `${endDate}T23:59:59`)
@@ -27,33 +29,59 @@ export async function GET(request: NextRequest) {
       query = query.eq('station_id', parseInt(stationId))
     }
 
-    const { data: mpesaData, error } = await query
+    const [{ data: mpesaData, error }, usersRes, salesRes] = await Promise.all([
+      query,
+      supabase.from('users_new').select('user_id, full_name'),
+      supabase
+        .from('sales')
+        .select('mpesa_receipt_number, checkout_request_id, liters_sold, pump:pumps(pump_name), fuel_type:fuel_types(fuel_name)')
+        .gte('created_at', `${startDate}T00:00:00`)
+        .lte('created_at', `${endDate}T23:59:59`),
+    ])
 
     if (error) throw error
 
-    const entries = (mpesaData || []).map((m: any) => ({
-      date: m.created_at?.split('T')[0] || startDate,
-      time: m.created_at?.split('T')[1]?.substring(0, 5) || '00:00',
-      ref: m.checkout_request_id || `MPESA-${m.id}`,
-      phone: m.phone_number || 'Unknown',
-      receipt: m.mpesa_receipt_number,
-      station: m.pump?.station?.station_name || 'Unknown',
-      pump: m.pump?.pump_name || 'Unknown',
-      user: m.user?.full_name || 'Unknown',
-      fuelType: m.fuel_type || 'Petrol',
-      liters: m.liters || 0,
-      amount: m.amount || 0,
-      status: m.status || 'success'
-    }))
+    const userMap = new Map<string, string>()
+    for (const u of usersRes.data || []) {
+      userMap.set(String(u.user_id), u.full_name)
+    }
+
+    const saleByKey = new Map<string, any>()
+    for (const s of salesRes.data || []) {
+      if (s.mpesa_receipt_number) saleByKey.set(s.mpesa_receipt_number, s)
+      if (s.checkout_request_id) saleByKey.set(s.checkout_request_id, s)
+    }
+
+    const entries = (mpesaData || []).map((m: any) => {
+      const receipt = m.mpesa_receipt_number || m.mpesa_receipt || null
+      const matchedSale = (receipt && saleByKey.get(receipt)) || (m.checkout_request_id && saleByKey.get(m.checkout_request_id))
+      const pumpObj = Array.isArray(matchedSale?.pump) ? matchedSale.pump[0] : matchedSale?.pump
+      const ftObj = Array.isArray(matchedSale?.fuel_type) ? matchedSale.fuel_type[0] : matchedSale?.fuel_type
+      return {
+        date: m.created_at?.split('T')[0] || startDate,
+        time: m.created_at?.split('T')[1]?.substring(0, 5) || '00:00',
+        ref: m.checkout_request_id || `MPESA-${m.id}`,
+        phone: m.phone || m.phone_number || 'Unknown',
+        receipt,
+        station: m.station?.station_name || 'Unknown',
+        pump: pumpObj?.pump_name || 'Unknown',
+        user: (m.user_id && userMap.get(String(m.user_id))) || 'Unknown',
+        fuelType: ftObj?.fuel_name || 'Fuel',
+        liters: matchedSale?.liters_sold || 0,
+        amount: m.amount || 0,
+        status: m.status || 'success',
+      }
+    })
 
     return NextResponse.json({
       entries,
-      count: entries.length
+      count: entries.length,
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('M-Pesa book error:', error)
+    const msg = error instanceof Error ? error.message : (typeof error === 'object' && error && 'message' in error ? String((error as { message: string }).message) : 'Unknown error')
     return NextResponse.json(
-      { error: 'Failed to fetch M-Pesa book', details: error.message },
+      { error: 'Failed to fetch M-Pesa book', details: msg },
       { status: 500 }
     )
   }

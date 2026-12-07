@@ -282,7 +282,7 @@ export default function DashboardPage() {
         supabase.from("fuel_refills").select("fuel_type_id, quantity_liters, cost_per_liter, delivery_date").limit(1000),
         supabase
           .from("fuel_prices")
-          .select("fuel_type_id, selling_price, effective_date")
+          .select("fuel_type, price, effective_date, station_id")
           .order("effective_date", { ascending: false }),
         supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
       ])
@@ -315,14 +315,19 @@ export default function DashboardPage() {
       const pendingVouchers = vouchersData.reduce((acc, v) => acc + (v.amount || 0), 0)
 
       const latestPriceMap: Record<number, number> = {}
-      for (const p of pricesData) {
-        if (!latestPriceMap[p.fuel_type_id]) {
-          latestPriceMap[p.fuel_type_id] = p.selling_price
+      for (const ft of fuelTypesData) {
+        if (ft.price_per_liter > 0) {
+          latestPriceMap[ft.fuel_type_id] = ft.price_per_liter
         }
       }
-      for (const ft of fuelTypesData) {
-        if (!latestPriceMap[ft.fuel_type_id] && ft.price_per_liter > 0) {
-          latestPriceMap[ft.fuel_type_id] = ft.price_per_liter
+      for (const p of pricesData as Array<{ fuel_type?: string; price?: number }>) {
+        if (!p.fuel_type || !p.price) continue
+        const key = p.fuel_type.toLowerCase()
+        const matched = fuelTypesData.find(
+          (ft) => ft.fuel_name.toLowerCase() === key || ft.fuel_name.toLowerCase().includes(key)
+        )
+        if (matched && !latestPriceMap[matched.fuel_type_id]) {
+          latestPriceMap[matched.fuel_type_id] = p.price
         }
       }
 

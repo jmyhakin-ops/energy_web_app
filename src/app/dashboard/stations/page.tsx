@@ -48,7 +48,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -200,8 +200,7 @@ function StationFormModal({
       await onSave(formData)
       onClose()
     } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : "Failed to save"
-      toast.error("Error", errorMessage)
+      toast.error("Error", getErrorMessage(error, "Failed to save station"))
     } finally {
       setLoading(false)
     }
@@ -1043,7 +1042,7 @@ export default function StationsPage() {
       toast.success("Station Deleted", station.station_name)
       fetchStations(true)
     } catch (error: unknown) {
-      toast.error("Error", error instanceof Error ? error.message : "Failed to delete")
+      toast.error("Error", getErrorMessage(error, "Failed to delete station"))
     }
   }
 
@@ -1059,7 +1058,7 @@ export default function StationsPage() {
       toast.success(newStatus ? "Station Online" : "Station Offline", station.station_name)
       fetchStations(true)
     } catch (error: unknown) {
-      toast.error("Error", error instanceof Error ? error.message : "Failed to update")
+      toast.error("Error", getErrorMessage(error, "Failed to update status"))
     }
   }
 
@@ -1907,7 +1906,13 @@ export default function StationsPage() {
       {showFormModal && (
         <StationFormModal
           station={selectedStation}
-          nextStationNumber={stations.length}
+          nextStationNumber={Math.max(
+            stations.length,
+            ...stations.map((s) => {
+              const m = s.station_code?.match(/^TP(\d+)$/i)
+              return m ? parseInt(m[1], 10) : 0
+            })
+          )}
           onSave={handleSaveStation}
           onClose={() => {
             setShowFormModal(false)

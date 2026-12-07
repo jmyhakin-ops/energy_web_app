@@ -9,7 +9,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface Employee {
@@ -95,9 +95,9 @@ function AddAdvanceModal({
 
             await onSave(advanceData)
             onClose()
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.error("[SalaryAdvances] Submit error:", error)
-            toast.error("Error", error.message)
+            toast.error("Error", getErrorMessage(error, "Failed to save salary advance"))
         }
         setLoading(false)
     }
@@ -285,7 +285,7 @@ export default function SalaryAdvancesPage() {
     }
 
     const handleSaveAdvance = async (data: any) => {
-        if (!isSupabaseConfigured() || !supabase) return
+        if (!isSupabaseConfigured() || !supabase) throw new Error("Database not configured")
 
         // Debug logging for Vercel
         console.log("[SalaryAdvances] Saving advance with data:", JSON.stringify(data, null, 2))

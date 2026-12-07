@@ -9,7 +9,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // Fuel Type interface matching database schema
@@ -82,8 +82,7 @@ function FuelTypeFormModal({
             await onSave(formData)
             onClose()
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to save"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to save fuel type"))
         }
         setLoading(false)
     }
@@ -308,8 +307,7 @@ export default function FuelTypesPage() {
             toast.success("🗑️ Fuel Type Deleted", fuelType.fuel_name)
             fetchFuelTypes()
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to delete"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to delete"))
         }
     }
 
@@ -327,8 +325,7 @@ export default function FuelTypesPage() {
             toast.success(newStatus ? "✅ Fuel Type Activated" : "⛔ Fuel Type Deactivated", fuelType.fuel_name)
             fetchFuelTypes()
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to update"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to update"))
         }
     }
 

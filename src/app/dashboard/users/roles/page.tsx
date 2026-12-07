@@ -9,6 +9,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
+import { getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // Types
@@ -121,8 +122,8 @@ function RoleFormModal({
         try {
             await onSave(formData)
             onClose()
-        } catch (error: any) {
-            toast.error("Error", error.message)
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to save role"))
         }
         setLoading(false)
     }
@@ -294,14 +295,19 @@ export default function RolesPage() {
         }
         if (!confirm(`Are you sure you want to delete the "${role.role_name}" role?`)) return
 
-        if (isSupabaseConfigured() && supabase) {
-            await supabase
-                .from("user_roles")
-                .delete()
-                .eq("role_id", role.role_id)
+        try {
+            if (isSupabaseConfigured() && supabase) {
+                const { error } = await supabase
+                    .from("user_roles")
+                    .delete()
+                    .eq("role_id", role.role_id)
+                if (error) throw error
+            }
+            toast.success("🗑️ Role Deleted", role.role_name)
+            fetchRoles()
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to delete role"))
         }
-        toast.success("🗑️ Role Deleted", role.role_name)
-        fetchRoles()
     }
 
     return (

@@ -9,7 +9,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface Lubricant {
@@ -92,8 +92,7 @@ function LubricantFormModal({
             await onSave(formData)
             onClose()
         } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : "Failed"
-            toast.error("Error", msg)
+            toast.error("Error", getErrorMessage(error, "Failed to save lubricant"))
         }
         setLoading(false)
     }
@@ -292,8 +291,7 @@ function SellLubricantModal({
             })
             onClose()
         } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : "Failed"
-            toast.error("Error", msg)
+            toast.error("Error", getErrorMessage(error, "Failed to complete sale"))
         }
         setLoading(false)
     }
@@ -425,12 +423,13 @@ export default function LubricantsPage() {
                 supabase.from("stations").select("station_id, station_name").eq("is_active", true),
                 supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
             ])
+            if (lubRes.error) toast.error("Error", getErrorMessage(lubRes.error, "Failed to load lubricants"))
             setLubricants(lubRes.data || [])
             setStations(stRes.data || [])
             setUsers(usRes.data || [])
         } catch (error) {
             console.error(error)
-            toast.error("Failed to load")
+            toast.error("Failed to load", getErrorMessage(error, "Failed to load lubricants"))
         }
         setLoading(false)
     }

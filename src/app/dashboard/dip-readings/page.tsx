@@ -9,7 +9,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface DipReading {
@@ -79,7 +79,7 @@ function AddDipReadingModal({
             await onSave(formData)
             onClose()
         } catch (error: unknown) {
-            toast.error("Error", error instanceof Error ? error.message : "Failed to save")
+            toast.error("Error", getErrorMessage(error, "Failed to save dip reading"))
         }
         setLoading(false)
     }

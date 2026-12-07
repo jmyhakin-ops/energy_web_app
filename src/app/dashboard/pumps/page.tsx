@@ -38,7 +38,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -138,12 +138,18 @@ function PumpFormModal({
   const [loading, setLoading] = useState(false)
   const defaultStationId = pump?.station_id || stations[0]?.station_id || 0
 
-  const getStationPumpCount = (stationId: number) =>
-    allPumps.filter((p) => p.station_id === stationId).length
+  const getNextStationPumpIndex = (stationId: number) => {
+    const stationPumps = allPumps.filter((p) => p.station_id === stationId)
+    const maxNum = stationPumps.reduce((max, p) => {
+      const m = p.pump_name?.match(/^Pump\s+(\d+)$/i)
+      return m ? Math.max(max, parseInt(m[1], 10)) : max
+    }, 0)
+    return Math.max(stationPumps.length, maxNum)
+  }
 
   const initialPumpName = isEditing
     ? pump.pump_name
-    : generatePumpName(getStationPumpCount(defaultStationId))
+    : generatePumpName(getNextStationPumpIndex(defaultStationId))
 
   const [formData, setFormData] = useState({
     pump_name: initialPumpName,
@@ -153,7 +159,7 @@ function PumpFormModal({
   })
 
   const handleStationChange = (newStationId: number) => {
-    const count = getStationPumpCount(newStationId)
+    const count = getNextStationPumpIndex(newStationId)
     const newName = isEditing ? formData.pump_name : generatePumpName(count)
     setFormData({ ...formData, station_id: newStationId, pump_name: newName })
   }
@@ -169,7 +175,7 @@ function PumpFormModal({
       await onSave(formData)
       onClose()
     } catch (error: unknown) {
-      toast.error("Error", error instanceof Error ? error.message : "Failed to save")
+      toast.error("Error", getErrorMessage(error, "Failed to save pump"))
     } finally {
       setLoading(false)
     }
@@ -680,7 +686,7 @@ export default function PumpsPage() {
       toast.success("Pump Deleted", pump.pump_name)
       fetchData(true)
     } catch (error: unknown) {
-      toast.error("Error", error instanceof Error ? error.message : "Failed to delete")
+      toast.error("Error", getErrorMessage(error, "Failed to delete pump"))
     }
   }
 
@@ -696,7 +702,7 @@ export default function PumpsPage() {
       toast.success(newStatus ? "Pump Activated" : "Pump Deactivated", pump.pump_name)
       fetchData(true)
     } catch (error: unknown) {
-      toast.error("Error", error instanceof Error ? error.message : "Failed to update")
+      toast.error("Error", getErrorMessage(error, "Failed to update pump"))
     }
   }
 

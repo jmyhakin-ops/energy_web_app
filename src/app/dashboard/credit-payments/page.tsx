@@ -14,7 +14,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { exportStyledExcel, exportStyledPDF, exportStyledCSV, ExportColumn } from "@/lib/credit-export"
 
@@ -437,7 +437,7 @@ function ReceiveCreditPaymentContent() {
             await fetchData()
             if (data) setSelectedCustomerId(data.credit_customer_id)
         } catch (err: unknown) {
-            toast.error("Error", err instanceof Error ? err.message : "Failed to register account")
+            toast.error("Error", getErrorMessage(err, "Failed to register account"))
         }
     }
 
@@ -513,7 +513,7 @@ function ReceiveCreditPaymentContent() {
 
             await fetchData()
         } catch (err: unknown) {
-            toast.error("Payment Failed", err instanceof Error ? err.message : "Could not record credit payment")
+            toast.error("Payment Failed", getErrorMessage(err, "Could not record credit payment"))
         }
         setSubmitting(false)
     }
@@ -543,7 +543,7 @@ function ReceiveCreditPaymentContent() {
             toast.success("Payment Reversed", "Payment removed and customer balance restored")
             await fetchData()
         } catch (err: unknown) {
-            toast.error("Error", err instanceof Error ? err.message : "Failed to reverse payment")
+            toast.error("Error", getErrorMessage(err, "Failed to reverse payment"))
         }
     }
 

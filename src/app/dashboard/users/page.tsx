@@ -10,6 +10,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
+import { getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // Types
@@ -211,8 +212,8 @@ function UserFormModal({
         try {
             await onSave(formData)
             onClose()
-        } catch (error: any) {
-            toast.error("Error", error.message)
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to save user"))
         }
         setLoading(false)
     }
@@ -540,27 +541,37 @@ export default function UsersPage() {
 
     const handleToggleStatus = async (user: User) => {
         const newStatus = !user.is_active
-        if (isSupabaseConfigured() && supabase) {
-            await supabase
-                .from("users_new")
-                .update({ is_active: newStatus })
-                .eq("user_id", user.user_id)
+        try {
+            if (isSupabaseConfigured() && supabase) {
+                const { error } = await supabase
+                    .from("users_new")
+                    .update({ is_active: newStatus })
+                    .eq("user_id", user.user_id)
+                if (error) throw error
+            }
+            toast.success(newStatus ? "✅ User Activated" : "⛔ User Deactivated", user.full_name)
+            fetchData()
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to update user status"))
         }
-        toast.success(newStatus ? "✅ User Activated" : "⛔ User Deactivated", user.full_name)
-        fetchData()
     }
 
     const handleDeleteUser = async (user: User) => {
         if (!confirm(`Are you sure you want to delete ${user.full_name}?`)) return
 
-        if (isSupabaseConfigured() && supabase) {
-            await supabase
-                .from("users_new")
-                .delete()
-                .eq("user_id", user.user_id)
+        try {
+            if (isSupabaseConfigured() && supabase) {
+                const { error } = await supabase
+                    .from("users_new")
+                    .delete()
+                    .eq("user_id", user.user_id)
+                if (error) throw error
+            }
+            toast.success("🗑️ User Deleted", user.full_name)
+            fetchData()
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to delete user"))
         }
-        toast.success("🗑️ User Deleted", user.full_name)
-        fetchData()
     }
 
     // Filter users

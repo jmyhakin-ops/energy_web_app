@@ -42,3 +42,20 @@ export function getGreeting(): string {
   if (hour < 17) return 'Good Afternoon'
   return 'Good Evening'
 }
+
+export function getErrorMessage(error: unknown, fallback = "Failed to save"): string {
+  if (!error) return fallback
+  if (typeof error === "string") return error || fallback
+  if (error instanceof Error) return error.message || fallback
+  if (typeof error === "object") {
+    const err = error as { code?: string; message?: string; details?: string; hint?: string }
+    const msg = err.message || err.details || err.hint
+    if (err.code === "23505" && msg && msg.includes("_pkey")) {
+      return `Database ID sequence is out of sync (${msg}). Run migrations/fix_all_identity_sequences.sql in Supabase SQL Editor.`
+    }
+    if (msg) {
+      return err.details && !msg.includes(err.details) ? `${msg} (${err.details})` : msg
+    }
+  }
+  return fallback
+}

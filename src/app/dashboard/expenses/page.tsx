@@ -10,7 +10,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface Station { station_id: number; station_name: string }
@@ -87,11 +87,15 @@ function AddExpenseModal({
                 expense_code: generateExpenseCode(),
                 ...formData,
                 station_id: formData.station_id || null,
+                due_date: formData.due_date || null,
+                vendor_name: formData.vendor_name.trim() || null,
+                invoice_number: formData.invoice_number.trim() || null,
+                notes: formData.notes.trim() || null,
                 status: "pending",
             })
             onClose()
-        } catch (error: any) {
-            toast.error("Error", error.message)
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to save expense"))
         }
         setLoading(false)
     }
@@ -259,17 +263,19 @@ export default function ExpensesPage() {
                     supabase.from("stations").select("station_id, station_name"),
                     supabase.from("expenses").select("*, stations(station_name)").order("created_at", { ascending: false }),
                 ])
+                if (expRes.error) toast.error("Error", getErrorMessage(expRes.error, "Failed to load expenses"))
                 setStations(stRes.data || [])
                 setExpenses(expRes.data || [])
             }
         } catch (error) {
             console.error(error)
+            toast.error("Error", getErrorMessage(error, "Failed to load expenses"))
         }
         setLoading(false)
     }
 
     const handleSaveExpense = async (data: any) => {
-        if (!isSupabaseConfigured() || !supabase) return
+        if (!isSupabaseConfigured() || !supabase) throw new Error("Database not configured")
         const { error } = await supabase.from("expenses").insert([data])
         if (error) throw error
         toast.success("Success", "Expense added successfully!")

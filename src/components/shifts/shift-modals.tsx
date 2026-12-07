@@ -28,7 +28,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase } from "@/lib/supabase"
 
 export interface Station {
@@ -170,8 +170,7 @@ export function StartShiftModal({
       })
       onClose()
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : "Failed to start shift"
-      toast.error("Error", msg)
+      toast.error("Error", getErrorMessage(error, "Failed to start shift"))
     }
     setLoading(false)
   }
@@ -520,8 +519,7 @@ export function EndShiftModal({
       })
       onClose()
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : "Failed to close shift"
-      toast.error("Error", msg)
+      toast.error("Error", getErrorMessage(error, "Failed to close shift"))
       setShowConfirm(false)
     }
     setLoading(false)

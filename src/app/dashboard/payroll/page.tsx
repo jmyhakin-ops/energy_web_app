@@ -11,7 +11,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface Employee {
@@ -361,8 +361,8 @@ function GeneratePayrollModal({
             console.log("[Payroll] Generating payroll:", payrollData)
             await onGenerate(payrollData)
             onClose()
-        } catch (error: any) {
-            toast.error("Error", error.message)
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to generate payroll"))
         }
         setLoading(false)
     }
@@ -632,7 +632,7 @@ export default function PayrollPage() {
     }
 
     const handleGeneratePayroll = async (data: any) => {
-        if (!isSupabaseConfigured() || !supabase) return
+        if (!isSupabaseConfigured() || !supabase) throw new Error("Database not configured")
         const { error } = await supabase.from("payroll").insert([data])
         if (error) throw error
         toast.success("Success", "Payroll generated successfully!")

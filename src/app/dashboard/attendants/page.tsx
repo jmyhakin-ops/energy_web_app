@@ -9,6 +9,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
+import { getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // Interfaces matching database schema
@@ -113,8 +114,7 @@ function AssignmentFormModal({
             await onSave(formData)
             onClose()
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to save"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to save assignment"))
         }
         setLoading(false)
     }
@@ -438,8 +438,7 @@ export default function AttendantStationsPage() {
             toast.success("🗑️ Assignment Removed", `${userName} removed from ${stationName}`)
             fetchData()
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to delete"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to delete"))
         }
     }
 
@@ -458,8 +457,7 @@ export default function AttendantStationsPage() {
                 `${assignment.user?.full_name || "User"} @ ${assignment.station?.station_name || "Station"}`)
             fetchData()
         } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to update"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to update"))
         }
     }
 

@@ -10,7 +10,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface Refill {
@@ -48,9 +48,10 @@ interface Pump {
 }
 
 interface FuelPrice {
-    fuel_type_id: number
-    selling_price: number
+    fuel_type: string
+    price: number
     effective_date: string
+    station_id?: number
 }
 
 function generateRefillCode(count: number): string {
@@ -87,7 +88,7 @@ function AddRefillModal({
             await onSave({ ...formData, total_cost: totalCost, delivery_date: new Date().toISOString() })
             onClose()
         } catch (error: unknown) {
-            toast.error("Error", error instanceof Error ? error.message : "Failed")
+            toast.error("Error", getErrorMessage(error, "Failed to save delivery"))
         }
         setLoading(false)
     }
@@ -230,15 +231,16 @@ export default function RefillsPage() {
                 supabase.from("stations").select("station_id, station_name").eq("is_active", true),
                 supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true),
                 supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
-                supabase.from("fuel_prices").select("fuel_type_id, selling_price, effective_date").order("effective_date", { ascending: false }),
+                supabase.from("fuel_prices").select("fuel_type, price, effective_date, station_id").order("effective_date", { ascending: false }),
                 supabase.from("sales").select("pump_id, liters_sold, fuel_type_id, station_id, transaction_status, created_at").neq("transaction_status", "PENDING").limit(10000),
             ])
 
+            if (refRes.error) throw refRes.error
             setRefills(refRes.data || [])
             setStations(stRes.data || [])
             setPumps(pmpRes.data || [])
             setFuelTypes(ftRes.data || [])
-            setFuelPrices(priceRes.data || [])
+            setFuelPrices((priceRes.data || []) as FuelPrice[])
 
             // Build sold map: key = stationId_fuelTypeId
             const soldMap: Record<string, number> = {}
@@ -253,7 +255,7 @@ export default function RefillsPage() {
             setSalesByFuelStation(soldMap)
         } catch (error) {
             console.error(error)
-            toast.error("Failed to load")
+            toast.error("Failed to load", getErrorMessage(error, "Failed to load refills"))
         }
         setLoading(false)
     }
@@ -266,13 +268,18 @@ export default function RefillsPage() {
         fetchData()
     }
 
-    // Get latest selling price per fuel type (fallback to fuel_types.price_per_liter)
+    // Get latest selling price per fuel type (prefer fuel_types.price_per_liter, fallback to fuel_prices by name)
     const getSellingPrice = (fuelTypeId: number): number => {
-        const prices = fuelPrices.filter(p => p.fuel_type_id === fuelTypeId)
-        if (prices.length) return prices[0].selling_price
-        // Fallback: use price_per_liter from fuel_types table
         const ft = fuelTypes.find(f => f.fuel_type_id === fuelTypeId)
-        return ft?.price_per_liter || 0
+        if (ft?.price_per_liter && ft.price_per_liter > 0) return ft.price_per_liter
+        if (ft?.fuel_name) {
+            const nameLower = ft.fuel_name.toLowerCase()
+            const matched = fuelPrices.find(p =>
+                p.fuel_type && (nameLower === p.fuel_type.toLowerCase() || nameLower.includes(p.fuel_type.toLowerCase()))
+            )
+            if (matched?.price) return matched.price
+        }
+        return 0
     }
 
     // Enriched refills with sold, available, profit

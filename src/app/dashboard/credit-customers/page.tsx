@@ -14,7 +14,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== INTERFACES ====================
@@ -93,8 +93,7 @@ function CustomerFormModal({
             await onSave(formData)
             onClose()
         } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : "Failed to save"
-            toast.error("Error", msg)
+            toast.error("Error", getErrorMessage(error, "Failed to save customer"))
         }
         setLoading(false)
     }
@@ -229,8 +228,7 @@ function RecordPaymentModal({
             })
             onClose()
         } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : "Failed"
-            toast.error("Error", msg)
+            toast.error("Error", getErrorMessage(error, "Failed to record payment"))
         }
         setLoading(false)
     }

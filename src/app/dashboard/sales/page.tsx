@@ -11,7 +11,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // Sale interface matching database schema (after migration)
@@ -278,8 +278,7 @@ function AddSaleModal({
             onClose()
         } catch (error: unknown) {
             console.error("[Sales] Error:", error)
-            const errorMessage = error instanceof Error ? error.message : "Failed"
-            toast.error("Error", errorMessage)
+            toast.error("Error", getErrorMessage(error, "Failed to record sale"))
         }
         setLoading(false)
     }
