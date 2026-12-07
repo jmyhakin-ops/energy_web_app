@@ -46,6 +46,7 @@ import {
   Zap,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
+import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 interface NavItem {
   label: string
@@ -238,6 +239,41 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     if (href === "/dashboard") return pathname === "/dashboard"
     return pathname === href || pathname.startsWith(href + "/")
   }
+
+  // Enforce mid-session lockout if Admin disables user account in Web or Android APK
+  useEffect(() => {
+    const uid = user?.id
+    if (!uid || !isSupabaseConfigured() || !supabase) return
+
+    let cancelled = false
+    const verifyActiveAccess = async () => {
+      try {
+        if (!supabase) return
+        const { data, error } = await supabase
+          .from("users_new")
+          .select("is_active")
+          .eq("user_id", uid)
+          .limit(1)
+          .single()
+        if (cancelled || error || !data) return
+        if (data.is_active === false) {
+          try {
+            localStorage.removeItem("currentUser")
+            localStorage.removeItem("user_session")
+          } catch {}
+          toast.error("Access Locked", "Your account was locked by a Manager/Admin.")
+          router.push("/login")
+        }
+      } catch {}
+    }
+
+    verifyActiveAccess()
+    const timer = setInterval(verifyActiveAccess, 25000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [user?.id, pathname, router])
 
   // Ensure the group containing the active route is expanded
   useEffect(() => {

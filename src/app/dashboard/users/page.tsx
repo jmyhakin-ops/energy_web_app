@@ -1005,6 +1005,7 @@ export default function UsersPage() {
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [bulkUpdating, setBulkUpdating] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
   const [selectedRoleId, setSelectedRoleId] = useState<string>("all")
@@ -1200,6 +1201,10 @@ export default function UsersPage() {
   }
 
   const handleToggleStatus = async (user: UserRecord) => {
+    if (user.user_id === 1 && user.is_active) {
+      toast.error("Protected Account", "Primary Super Admin cannot be locked")
+      return
+    }
     try {
       if (!supabase) throw new Error("Database not configured")
       const newStatus = !user.is_active
@@ -1209,12 +1214,70 @@ export default function UsersPage() {
         .eq("user_id", user.user_id)
       if (error) throw error
       toast.success(
-        newStatus ? "Access Activated" : "Access Locked",
+        newStatus ? "User Unlocked" : "User Locked",
         `${user.full_name} is now ${newStatus ? "enabled" : "locked from POS & Web"}`
       )
       fetchData(true)
     } catch (error: unknown) {
       toast.error("Error", getErrorMessage(error, "Failed to update user access"))
+    }
+  }
+
+  const handleBulkAttendantLock = async (mode: "off_shift" | "lock_all" | "unlock_all") => {
+    if (!supabase) {
+      toast.error("Database not configured")
+      return
+    }
+    const onShiftIds = new Set(openShifts.filter((s) => !s.is_closed).map((s) => s.attendant_id))
+    const isAttendant = (u: UserRecord) => {
+      const rn = getRoleName(u).toLowerCase()
+      return u.role_id === 2 || rn.includes("attendant")
+    }
+
+    const targets = users.filter((u) => {
+      if (!isAttendant(u) || u.user_id === 1) return false
+      if (mode === "off_shift") return u.is_active && !onShiftIds.has(u.user_id)
+      if (mode === "lock_all") return u.is_active
+      return !u.is_active
+    })
+
+    if (targets.length === 0) {
+      toast.success(
+        "Up to Date",
+        mode === "unlock_all"
+          ? "All pump attendants are already unlocked."
+          : "No matching active attendants need locking."
+      )
+      return
+    }
+
+    const nextActive = mode === "unlock_all"
+    const confirmMsg =
+      mode === "off_shift"
+        ? `Lock POS & Web login for ${targets.length} off-shift pump attendant(s)?`
+        : mode === "lock_all"
+        ? `Lock POS & Web login for ALL ${targets.length} active pump attendant(s)?`
+        : `Unlock POS & Web login for ${targets.length} locked pump attendant(s)?`
+
+    if (!confirm(confirmMsg)) return
+
+    setBulkUpdating(true)
+    try {
+      const ids = targets.map((t) => t.user_id)
+      const { error } = await supabase
+        .from("users_new")
+        .update({ is_active: nextActive })
+        .in("user_id", ids)
+      if (error) throw error
+      toast.success(
+        nextActive ? "Attendants Unlocked" : "Attendants Locked",
+        `${targets.length} pump attendant account(s) ${nextActive ? "unlocked" : "locked"}`
+      )
+      fetchData(true)
+    } catch (error: unknown) {
+      toast.error("Bulk Lock Failed", getErrorMessage(error, "Could not update attendants"))
+    } finally {
+      setBulkUpdating(false)
     }
   }
 
@@ -1657,6 +1720,53 @@ export default function UsersPage() {
             badge="PAYROLL"
             href="/dashboard/payroll"
           />
+        </div>
+
+        {/* 2B. SYNCHRONIZED POS & WEB ACCESS LOCK COMMAND BAR */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[20px] border border-white px-4 py-3.5 shadow-[0_4px_20px_rgba(15,40,90,0.06)] flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900">
+                User &amp; Pump Attendant Access Lock Controls
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                Changes lock/unlock Web Dashboard &amp; Android POS terminals immediately (matches POS Lock Screen)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={bulkUpdating}
+              onClick={() => handleBulkAttendantLock("off_shift")}
+              className="border-amber-200 bg-amber-50/80 hover:bg-amber-100 text-amber-800"
+            >
+              <Lock className="w-3.5 h-3.5" /> Lock Off-Shift Attendants
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              loading={bulkUpdating}
+              onClick={() => handleBulkAttendantLock("lock_all")}
+              className="border-rose-200 bg-rose-50/80 hover:bg-rose-100 text-rose-700"
+            >
+              <Lock className="w-3.5 h-3.5" /> Lock All Attendants
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              loading={bulkUpdating}
+              onClick={() => handleBulkAttendantLock("unlock_all")}
+              className="border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100 text-emerald-700"
+            >
+              <Unlock className="w-3.5 h-3.5" /> Unlock All Attendants
+            </Button>
+          </div>
         </div>
 
         {/* 3. WORKFORCE CARDS GRID */}

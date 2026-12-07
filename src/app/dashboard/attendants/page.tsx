@@ -1,13 +1,16 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo } from "react"
+import Link from "next/link"
 import {
     Users, Plus, Building2, Phone, CheckCircle, XCircle, Loader2, RefreshCw,
-    Save, X, Edit, Trash2, Shield, Fuel, MapPin, Link2, Eye, Settings
+    Save, X, Edit, Trash2, Shield, Fuel, MapPin, Link2, Eye, Settings,
+    Lock, Unlock, Activity, UserCheck, UserX, Search
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
@@ -308,7 +311,9 @@ export default function AttendantStationsPage() {
     const [pumps, setPumps] = useState<Pump[]>([])
     const [fuelTypes, setFuelTypes] = useState<FuelType[]>([])
     const [assignments, setAssignments] = useState<AttendantStation[]>([])
+    const [openShiftAttendantIds, setOpenShiftAttendantIds] = useState<Set<number>>(new Set())
     const [loading, setLoading] = useState(true)
+    const [bulkLocking, setBulkLocking] = useState(false)
     const [searchQuery, setSearchQuery] = useState("")
     const [showFormModal, setShowFormModal] = useState(false)
     const [selectedAssignment, setSelectedAssignment] = useState<AttendantStation | null>(null)
@@ -321,8 +326,8 @@ export default function AttendantStationsPage() {
         setLoading(true)
         try {
             if (isSupabaseConfigured() && supabase) {
-                // Fetch all reference data using existing attendant_stations table
-                const [usersRes, stationsRes, pumpsRes, fuelTypesRes, assignmentsRes] = await Promise.all([
+                // Fetch all reference data using existing attendant_stations + pump_shifts tables
+                const [usersRes, stationsRes, pumpsRes, fuelTypesRes, assignmentsRes, shiftsRes] = await Promise.all([
                     supabase.from("users_new").select("*, role:user_roles(*)").order("full_name"),
                     supabase.from("stations").select("*").order("station_name"),
                     supabase.from("pumps").select("*").order("pump_name"),
@@ -331,13 +336,17 @@ export default function AttendantStationsPage() {
                         *,
                         user:users_new(user_id, full_name, username, role_id, is_active, mobile_no, role:user_roles(*)),
                         station:stations(station_id, station_name, station_code, is_active)
-                    `).order("assigned_at", { ascending: false })
+                    `).order("assigned_at", { ascending: false }),
+                    supabase.from("pump_shifts").select("attendant_id, is_closed").eq("is_closed", false),
                 ])
 
                 setUsers(usersRes.data || [])
                 setStations(stationsRes.data || [])
                 setPumps(pumpsRes.data || [])
                 setFuelTypes(fuelTypesRes.data || [])
+                setOpenShiftAttendantIds(
+                    new Set((shiftsRes.data || []).filter((s: any) => !s.is_closed).map((s: any) => s.attendant_id))
+                )
 
                 // Map the response to match our interface (handle nested user field naming)
                 const mappedAssignments = (assignmentsRes.data || []).map((a: any) => ({
@@ -461,6 +470,95 @@ export default function AttendantStationsPage() {
         }
     }
 
+    const isAttendantUser = (u: User) =>
+        u.role_id === 2 || (u.role?.role_name || "").toLowerCase().includes("attendant")
+
+    const handleToggleUserLock = async (targetUser: User) => {
+        if (targetUser.user_id === 1 && targetUser.is_active) {
+            toast.error("Protected Account", "Primary Super Admin cannot be locked")
+            return
+        }
+        try {
+            if (!supabase) throw new Error("Database not configured")
+            const newStatus = !targetUser.is_active
+            const { error } = await supabase
+                .from("users_new")
+                .update({ is_active: newStatus })
+                .eq("user_id", targetUser.user_id)
+            if (error) throw error
+            toast.success(
+                newStatus ? "🔓 Attendant Unlocked" : "🔒 Attendant Locked",
+                `${targetUser.full_name} POS & Web access ${newStatus ? "enabled" : "disabled"}`
+            )
+            fetchData()
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Failed to update attendant access"))
+        }
+    }
+
+    const handleBulkAttendantLock = async (mode: "off_shift" | "lock_all" | "unlock_all") => {
+        if (!supabase) {
+            toast.error("Database not configured")
+            return
+        }
+        const targets = users.filter((u) => {
+            if (!isAttendantUser(u) || u.user_id === 1) return false
+            if (mode === "off_shift") return u.is_active && !openShiftAttendantIds.has(u.user_id)
+            if (mode === "lock_all") return u.is_active
+            return !u.is_active
+        })
+        if (targets.length === 0) {
+            toast.success("Up to Date", mode === "unlock_all" ? "All attendants are already unlocked." : "No matching active attendants.")
+            return
+        }
+        const nextActive = mode === "unlock_all"
+        const msg =
+            mode === "off_shift"
+                ? `Lock ${targets.length} off-shift pump attendant(s) from POS & Web login?`
+                : mode === "lock_all"
+                ? `Lock ALL ${targets.length} active pump attendant(s) from POS & Web login?`
+                : `Unlock ${targets.length} locked pump attendant(s)?`
+        if (!confirm(msg)) return
+
+        setBulkLocking(true)
+        try {
+            const { error } = await supabase
+                .from("users_new")
+                .update({ is_active: nextActive })
+                .in("user_id", targets.map((t) => t.user_id))
+            if (error) throw error
+            toast.success(
+                nextActive ? "Attendants Unlocked" : "Attendants Locked",
+                `${targets.length} pump attendant(s) ${nextActive ? "unlocked" : "locked"}`
+            )
+            fetchData()
+        } catch (error: unknown) {
+            toast.error("Error", getErrorMessage(error, "Bulk lock failed"))
+        } finally {
+            setBulkLocking(false)
+        }
+    }
+
+    const attendantUsers = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase()
+        return users
+            .filter(isAttendantUser)
+            .filter(
+                (u) =>
+                    !q ||
+                    u.full_name.toLowerCase().includes(q) ||
+                    u.username.toLowerCase().includes(q) ||
+                    (u.mobile_no || "").toLowerCase().includes(q)
+            )
+    }, [users, searchQuery])
+
+    const lockStats = useMemo(() => {
+        const allAtts = users.filter(isAttendantUser)
+        const activeAtts = allAtts.filter((u) => u.is_active).length
+        const lockedAtts = allAtts.length - activeAtts
+        return { total: allAtts.length, active: activeAtts, locked: lockedAtts }
+    }, [users])
+
     // Filter assignments
     const filteredAssignments = assignments.filter((a) =>
         a.user?.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -582,6 +680,103 @@ export default function AttendantStationsPage() {
                     </CardContent>
                 </Card>
 
+                {/* Pump Attendant POS Login Lock Roster */}
+                <Card className="overflow-hidden border border-slate-200/80 shadow-sm">
+                    <CardHeader className="bg-gradient-to-r from-[#071b45] via-[#1d4ed8] to-[#059669] text-white">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <CardTitle className="flex items-center gap-2 text-base text-white">
+                                    <Lock className="w-5 h-5 text-emerald-300" />
+                                    Pump Attendant POS &amp; Web Lock Control ({lockStats.active} Unlocked · {lockStats.locked} Locked)
+                                </CardTitle>
+                                <p className="text-xs text-blue-100 mt-0.5">
+                                    Lock or unlock any pump attendant directly (blocks Quick PIN, Password Login, and active sessions)
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    loading={bulkLocking}
+                                    onClick={() => handleBulkAttendantLock("off_shift")}
+                                    className="bg-white/15 hover:bg-white/25 text-white border-white/30"
+                                >
+                                    <Lock className="w-3.5 h-3.5" /> Lock Off-Shift
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    loading={bulkLocking}
+                                    onClick={() => handleBulkAttendantLock("lock_all")}
+                                    className="bg-rose-500/80 hover:bg-rose-600 text-white border-rose-300/40"
+                                >
+                                    <Lock className="w-3.5 h-3.5" /> Lock All
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    loading={bulkLocking}
+                                    onClick={() => handleBulkAttendantLock("unlock_all")}
+                                    className="bg-emerald-500/80 hover:bg-emerald-600 text-white border-emerald-300/40"
+                                >
+                                    <Unlock className="w-3.5 h-3.5" /> Unlock All
+                                </Button>
+                            </div>
+                        </div>
+                    </CardHeader>
+                    <CardContent className="p-4">
+                        {attendantUsers.length === 0 ? (
+                            <p className="text-center text-sm text-gray-500 py-4">No matching pump attendants found.</p>
+                        ) : (
+                            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {attendantUsers.map((att) => {
+                                    const onShift = openShiftAttendantIds.has(att.user_id)
+                                    const pinDigits = (att.mobile_no || "").replace(/\D/g, "")
+                                    const pinPreview = pinDigits.length >= 9 ? pinDigits.slice(-4) : null
+                                    return (
+                                        <div
+                                            key={att.user_id}
+                                            className={`p-3.5 rounded-xl border flex items-center justify-between gap-2.5 transition ${
+                                                att.is_active
+                                                    ? "bg-white border-slate-200 hover:border-blue-300"
+                                                    : "bg-rose-50/70 border-rose-200"
+                                            }`}
+                                        >
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-1.5">
+                                                    <p className="font-bold text-sm text-slate-900 truncate">{att.full_name}</p>
+                                                    {onShift && (
+                                                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">
+                                                            ON SHIFT
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <p className="text-xs text-slate-500 truncate">
+                                                    @{att.username}
+                                                    {pinPreview ? ` · PIN ${pinPreview}` : ""}
+                                                </p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleToggleUserLock(att)}
+                                                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold border transition shrink-0 ${
+                                                    att.is_active
+                                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200"
+                                                        : "bg-rose-600 text-white border-rose-600 hover:bg-emerald-600 hover:border-emerald-600"
+                                                }`}
+                                                title={att.is_active ? "Click to LOCK attendant" : "Click to UNLOCK attendant"}
+                                            >
+                                                {att.is_active ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                                                {att.is_active ? "Unlocked" : "Locked"}
+                                            </button>
+                                        </div>
+                                    )
+                                })}
+                            </div>
+                        )}
+                    </CardContent>
+                </Card>
+
                 {/* Assignments List */}
                 <Card>
                     <CardHeader className="bg-gradient-to-r from-blue-50 to-purple-50">
@@ -663,19 +858,36 @@ export default function AttendantStationsPage() {
                                                     </div>
                                                 </td>
                                                 <td className="py-4 px-4 text-center">
-                                                    <button
-                                                        onClick={() => handleToggleActive(assignment)}
-                                                        className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${assignment.is_active
-                                                            ? "bg-green-100 text-green-700 hover:bg-green-200"
-                                                            : "bg-red-100 text-red-700 hover:bg-red-200"
-                                                            }`}
-                                                    >
-                                                        {assignment.is_active ? (
-                                                            <><CheckCircle className="w-3 h-3" /> Active</>
-                                                        ) : (
-                                                            <><XCircle className="w-3 h-3" /> Inactive</>
+                                                    <div className="flex flex-col items-center gap-1.5">
+                                                        <button
+                                                            onClick={() => handleToggleActive(assignment)}
+                                                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${assignment.is_active
+                                                                ? "bg-green-100 text-green-700 hover:bg-green-200"
+                                                                : "bg-red-100 text-red-700 hover:bg-red-200"
+                                                                }`}
+                                                            title="Toggle Station Link Active"
+                                                        >
+                                                            {assignment.is_active ? (
+                                                                <><CheckCircle className="w-3 h-3" /> Station Active</>
+                                                            ) : (
+                                                                <><XCircle className="w-3 h-3" /> Link Disabled</>
+                                                            )}
+                                                        </button>
+                                                        {assignment.user && (
+                                                            <button
+                                                                onClick={() => handleToggleUserLock(assignment.user!)}
+                                                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border transition ${
+                                                                    assignment.user.is_active
+                                                                        ? "bg-blue-50 text-blue-700 border-blue-200 hover:bg-rose-50 hover:text-rose-700"
+                                                                        : "bg-rose-100 text-rose-700 border-rose-300 hover:bg-emerald-50 hover:text-emerald-700"
+                                                                }`}
+                                                                title="Toggle User POS & Web Login Lock"
+                                                            >
+                                                                {assignment.user.is_active ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                                                                {assignment.user.is_active ? "POS Unlocked" : "POS Locked"}
+                                                            </button>
                                                         )}
-                                                    </button>
+                                                    </div>
                                                 </td>
                                                 <td className="py-4 px-4 text-right">
                                                     <div className="flex items-center justify-end gap-2">
