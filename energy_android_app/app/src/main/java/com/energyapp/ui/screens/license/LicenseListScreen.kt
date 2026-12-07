@@ -81,95 +81,34 @@ fun LicenseListScreen(
         }
     }
     
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LightBackground)
-    ) {
+    com.energyapp.ui.components.AuroraScreenCanvas {
         Scaffold(
             topBar = {
-                // Gradient Header
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color(0xFFFFD700), // Gold
-                                    Color(0xFFFFA500), // Orange
-                                    Color(0xFFFF6B35)  // Red-Orange
-                                )
-                            )
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "All Licenses",
+                    subtitle = "${allLicenses.size} issued client licenses",
+                    onNavigateBack = onNavigateBack,
+                    badgeText = "${allLicenses.size}",
+                    badgeColor = AuroraEmerald,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            onClick = {
+                                scope.launch {
+                                    isLoading = true
+                                    allLicenses = licenseManager.getAllLicensesFromDb()
+                                    isLoading = false
+                                }
+                            },
+                            tint = AuroraBlue,
+                            containerColor = AuroraSoftBlue,
+                            borderColor = AuroraBorderBlue
                         )
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.2f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                    .clickable { onNavigateBack() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    "All Licenses",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 22.sp,
-                                    color = Color.White
-                                )
-                                Text(
-                                    "${allLicenses.size} total licenses",
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.8f)
-                                )
-                            }
-                        }
-                        // Refresh Button
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.2f))
-                                .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                .clickable {
-                                    scope.launch {
-                                        isLoading = true
-                                        allLicenses = licenseManager.getAllLicensesFromDb()
-                                        isLoading = false
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = "Refresh",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
                     }
-                }
+                )
             },
-            containerColor = LightBackground
+            containerColor = Color.Transparent
         ) { paddingValues ->
             if (isLoading) {
                 Box(

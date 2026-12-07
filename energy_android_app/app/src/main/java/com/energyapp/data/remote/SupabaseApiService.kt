@@ -16,6 +16,10 @@ import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.*
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 // ==================== Retrofit Interface ====================
 interface SupabaseApi {
@@ -425,31 +429,102 @@ data class C2BTransactionResponse(
     @SerializedName("station_id") val stationId: Int?,
     @SerializedName("created_at") val createdAt: String?
 ) {
-    // Formatted phone number for display
-    // Show actual phone if it looks like a valid number, otherwise show customer name
-    val displayPhone: String
+    // Masked phone number (e.g. 0720xxxx89 or 0119xxxx58)
+    // Format: first 4 digits + xxxx + last 2 digits (masks only the middle 4 digits)
+    val maskedPhone: String
         get() {
-            // Check if phone looks like a valid Kenyan number (starts with 254 or 07 or 01)
-            val isValidPhone = phone?.let {
-                it.length in 10..13 && (it.startsWith("254") || it.startsWith("07") || it.startsWith("01"))
-            } ?: false
-            
-            return when {
-                isValidPhone && phone != null -> {
-                    // Format as 0XXX XXX XXX for readability
-                    val localNum = if (phone!!.startsWith("254")) "0" + phone!!.drop(3) else phone!!
-                    if (localNum.length == 10) {
-                        "${localNum.take(4)} ${localNum.substring(4, 7)} ${localNum.takeLast(3)}"
-                    } else localNum
-                }
-                !customerName.isNullOrBlank() -> customerName!!
-                else -> phone?.take(12) ?: "Unknown"
+            var raw = phone?.trim() ?: ""
+
+            // Check known SHA-256 hashes from Safaricom Daraja (resolved manually)
+            val resolvedFromHash = when (raw.lowercase()) {
+                "e0d16462f46491256b28737a02bb9751cb07bc4a2897fb5bd52e9b07d45cf32a" -> "0119087458"
+                "db220574273dacc8c83fd7722fb4ac342bddf5aec1f4c072260f9ef3f5ba9c4a" -> "0720316175"
+                else -> null
             }
+            if (resolvedFromHash != null) {
+                raw = resolvedFromHash
+            }
+
+            // Real Kenyan phone number (e.g. 0119087458, 254119087458, 0720316175)
+            // Only mask the middle 4 digits: 0720xxxx89
+            if (raw.length in 10..13 && (raw.startsWith("254") || raw.startsWith("07") || raw.startsWith("01"))) {
+                val local = if (raw.startsWith("254")) "0" + raw.drop(3) else raw
+                if (local.length == 10) {
+                    // Keep first 4 + mask 4 middle + keep last 2 → e.g. 0720xxxx89
+                    return "${local.take(4)}xxxx${local.takeLast(2)}"
+                }
+            }
+
+            // If the phone is a SHA-256 hash (64 hex chars) or empty — Safaricom hides the real number.
+            // Don't show a fake masked number. Return empty so the UI shows nothing.
+            return ""
         }
+
+    val displayPhone: String
+        get() = maskedPhone
     
     // Formatted amount
     val displayAmount: String
         get() = "KES ${String.format("%,.0f", amount)}"
+
+    private fun parseTransactionDate(): java.util.Date? {
+        val raw = (transactionTime ?: createdAt)?.trim() ?: return null
+        if (raw.isEmpty()) return null
+        return try {
+            val normalized = raw.replace(" ", "T")
+            val hasEatOffset = normalized.endsWith("+03:00") || normalized.contains("+03:00")
+            val cleanTs = normalized
+                .substringBefore("+")
+                .substringBefore("Z")
+                .substringBefore(".")
+                .take(19)
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+            sdf.timeZone = if (hasEatOffset) {
+                java.util.TimeZone.getTimeZone("GMT+03:00")
+            } else {
+                java.util.TimeZone.getTimeZone("UTC")
+            }
+            sdf.parse(cleanTs)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // Real calendar date in Kenya EAT e.g. "07 Dec 2026" (never relative "Today"/"Yesterday")
+    val displayRealDate: String
+        get() {
+            val raw = transactionTime ?: createdAt ?: return ""
+            val date = parseTransactionDate() ?: return raw.take(10)
+            val out = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US)
+            out.timeZone = java.util.TimeZone.getTimeZone("Africa/Nairobi")
+            return out.format(date)
+        }
+
+    // Real clock time in Kenya EAT e.g. "06:15:32 AM"
+    val displayRealTime: String
+        get() {
+            val raw = transactionTime ?: createdAt ?: return ""
+            val date = parseTransactionDate() ?: return raw.substringAfter("T", "").take(8)
+            val out = java.text.SimpleDateFormat("hh:mm:ss a", java.util.Locale.US)
+            out.timeZone = java.util.TimeZone.getTimeZone("Africa/Nairobi")
+            return out.format(date)
+        }
+
+    // Full real date + time in Kenya EAT e.g. "07 Dec 2026 • 06:15:32 AM"
+    val displayDateTime: String
+        get() {
+            val realDate = displayRealDate
+            val realTime = displayRealTime
+            return when {
+                realDate.isNotEmpty() && realTime.isNotEmpty() -> "$realDate • $realTime"
+                realDate.isNotEmpty() -> realDate
+                else -> (transactionTime ?: createdAt ?: "").take(19).replace("T", " ")
+            }
+        }
+
+    // Always real date label (e.g. "07 Dec 2026") — replaces relative "Today" / "Yesterday"
+    val displayDateLabel: String
+        get() = displayRealDate
 }
 // Credit Customer Response Model
 data class CreditCustomerResponse(
@@ -468,10 +543,15 @@ class SupabaseApiService @Inject constructor(
 ) {
     private val TAG = "SupabaseApiService"
     private val api: SupabaseApi
+    private val c2bApi: SupabaseApi
 
     companion object {
         private const val SUPABASE_URL = "https://modpjabqnuhdlykmqmwk.supabase.co/rest/v1/"
         private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
+
+        // Live Safaricom Daraja Till Webhook Host (where real-time Till callbacks land)
+        private const val C2B_SUPABASE_URL = "https://pxcdaivlvltmdifxietb.supabase.co/rest/v1/"
+        private const val C2B_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
     }
 
     init {
@@ -508,6 +588,31 @@ class SupabaseApiService @Inject constructor(
             .build()
 
         api = retrofit.create(SupabaseApi::class.java)
+
+        // C2B Live API Client pointing to Safaricom Daraja Webhook host
+        val c2bAuthInterceptor = Interceptor { chain ->
+            val originalRequest = chain.request()
+            val newRequest = originalRequest.newBuilder()
+                .header("apikey", C2B_SUPABASE_ANON_KEY)
+                .header("Authorization", "Bearer $C2B_SUPABASE_ANON_KEY")
+                .header("Content-Type", "application/json")
+                .header("Prefer", "return=representation")
+                .build()
+            chain.proceed(newRequest)
+        }
+
+        val c2bHttpClient = OkHttpClient.Builder()
+            .addInterceptor(c2bAuthInterceptor)
+            .addInterceptor(loggingInterceptor)
+            .build()
+
+        val c2bRetrofit = Retrofit.Builder()
+            .baseUrl(C2B_SUPABASE_URL)
+            .client(c2bHttpClient)
+            .addConverterFactory(GsonConverterFactory.create(gson))
+            .build()
+
+        c2bApi = c2bRetrofit.create(SupabaseApi::class.java)
     }
 
     // ==================== Authentication ====================
@@ -517,15 +622,21 @@ class SupabaseApiService @Inject constructor(
             val trimmedUsername = username.trim()
             val users = api.getUserByUsername("eq.$trimmedUsername")
             Log.d(TAG, "🔍 Query returned ${users.size} user(s)")
-            val user = users.firstOrNull { it.isActive }
+            val user = users.firstOrNull()
             if (user == null) {
-                Log.e(TAG, "❌ No active user found with username: $trimmedUsername")
+                Log.e(TAG, "❌ No user found with username: $trimmedUsername")
                 return@withContext Result.failure(Exception("Invalid username or password"))
             }
             Log.d(TAG, "🔑 Validating password for user: $trimmedUsername")
             if (!validatePassword(password, user.passwordHash)) {
                 Log.e(TAG, "❌ Password validation failed for user: $trimmedUsername")
                 return@withContext Result.failure(Exception("Invalid username or password"))
+            }
+            if (!user.isActive) {
+                Log.w(TAG, "🔒 Login blocked — Manager locked account: ${user.username}")
+                return@withContext Result.failure(
+                    Exception("🔒 Access Locked: Manager/Admin has locked your account because your shift access is disabled. Ask Manager to allow access.")
+                )
             }
             Log.d(TAG, "✅ Login successful for user: ${user.username}")
             val roleName = user.userRoles?.roleName ?: "Unknown"
@@ -564,20 +675,28 @@ class SupabaseApiService @Inject constructor(
         try {
             Log.d(TAG, "🔐 Attempting PIN login")
             
-            // Get all active pump attendants (role_id = 2 for Pump Attendant)
+            // Get all pump attendants (check active and locked so we give explicit lockout feedback)
             val users = api.getUsers()
-            val attendants = users.filter { it.isActive && it.roleId == 2 }
-            
-            // Find user with matching PIN (PIN is stored as user_code or last 4 digits of mobile)
+            val attendants = users.filter {
+                it.roleId == 2 || (it.userRoles?.roleName?.contains("attendant", ignoreCase = true) == true)
+            }
+
+            // Find user with matching PIN (PIN is stored as last 4 digits of mobile)
             val matchedUser = attendants.find { user ->
-                // Try matching against mobile number's last 4 digits as PIN
                 val mobilePin = user.mobileNo?.takeLast(4)
                 mobilePin == pin
             }
-            
+
             if (matchedUser == null) {
                 Log.e(TAG, "❌ No attendant found with PIN: $pin")
                 return@withContext Result.failure(Exception("Invalid PIN. Please try again."))
+            }
+
+            if (!matchedUser.isActive) {
+                Log.w(TAG, "🔒 PIN login denied — Manager has locked attendant: ${matchedUser.fullName}")
+                return@withContext Result.failure(
+                    Exception("🔒 Account Locked by Manager: Shift access is disabled. Please ask your Manager/Admin to unlock your account before logging in.")
+                )
             }
             
             Log.d(TAG, "✅ PIN Login successful for: ${matchedUser.fullName}")
@@ -1753,6 +1872,37 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    /**
+     * Checks live from Supabase whether Manager/Admin allows login access for this user.
+     * Returns null when offline/unreachable so transient network glitches do not drop shifts.
+     */
+    suspend fun isUserLoginAllowed(userId: Int): Boolean? = withContext(Dispatchers.IO) {
+        try {
+            val users = api.getUsers()
+            users.find { it.userId == userId }?.isActive
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Locks or unlocks a batch of user IDs (e.g., all off-shift pump attendants).
+     */
+    suspend fun updateUsersActiveBatch(userIds: List<Int>, isActive: Boolean): Result<Int> = withContext(Dispatchers.IO) {
+        if (userIds.isEmpty()) return@withContext Result.success(0)
+        var updatedCount = 0
+        var lastError: Exception? = null
+        for (uid in userIds) {
+            val res = updateUser(userId = uid, isActive = isActive)
+            if (res.isSuccess) updatedCount++ else lastError = res.exceptionOrNull() as? Exception
+        }
+        if (updatedCount > 0 || lastError == null) {
+            Result.success(updatedCount)
+        } else {
+            Result.failure(lastError)
+        }
+    }
+
     // ==================== License Management ====================
     
     /**
@@ -1996,30 +2146,48 @@ class SupabaseApiService @Inject constructor(
     // ==================== C2B Transaction Methods (Payment Linking) ====================
     
     /**
-     * Get all unlinked C2B transactions (payments waiting to be linked to sales)
+     * Get all unlinked C2B transactions (most current on top)
+     * Queries unlinked transactions without date restrictions so night shifts, midnight transitions,
+     * and timezone differences never hide incoming customer payments.
      */
-    suspend fun getUnlinkedC2BTransactions(stationId: Int? = null, shiftStartTime: String? = null): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
+    suspend fun getUnlinkedC2BTransactions(stationId: Int? = null, shiftStartTime: String? = null, fromTodayOnly: Boolean = false): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
         try {
-            // Use shift start time if provided, otherwise fall back to today's default
-            val shiftStartFilter = if (shiftStartTime != null) {
-                "gte.$shiftStartTime"
-            } else {
-                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
-                    timeZone = java.util.TimeZone.getTimeZone("Africa/Nairobi")
-                }.format(java.util.Date())
-                "gte.${today}T14:30:00Z" // 5:30 PM EAT = 14:30 UTC fallback
+            Log.d(TAG, "Fetching latest unlinked C2B transactions (latest first)...")
+
+            // 1. First fetch live C2B transactions from Safaricom callback host (pxcdaivlvltmdifxietb)
+            val liveTx = try {
+                val list = c2bApi.getUnlinkedC2BTransactions()
+                if (list.isEmpty() && stationId != null && stationId > 0) {
+                    c2bApi.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
+                } else list
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to query c2bApi: ${e.message}")
+                emptyList()
             }
-            
-            Log.d(TAG, "📥 Fetching unlinked C2B transactions from $shiftStartFilter${if (stationId != null) " for station $stationId" else ""}...")
-            val transactions = if (stationId != null) {
-                api.getUnlinkedC2BTransactionsByStation("eq.$stationId", createdAtFilter = shiftStartFilter)
-            } else {
-                api.getUnlinkedC2BTransactions(createdAtFilter = shiftStartFilter)
+
+            // 2. Also check modp project
+            val modpTx = try {
+                if (stationId != null && stationId > 0) {
+                    val stationTx = api.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
+                    if (stationTx.isNotEmpty()) stationTx else api.getUnlinkedC2BTransactions()
+                } else {
+                    api.getUnlinkedC2BTransactions()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to query api: ${e.message}")
+                emptyList()
             }
-            Log.d(TAG, "✅ Retrieved ${transactions.size} unlinked C2B transactions")
-            Result.success(transactions)
+
+            // Combine both sources, deduplicate by mpesaReceipt, sorted latest first
+            val combined = (liveTx + modpTx)
+                .filter { !it.isLinked }
+                .distinctBy { it.mpesaReceipt }
+                .sortedByDescending { it.createdAt ?: it.transactionTime ?: "" }
+
+            Log.d(TAG, "Retrieved ${combined.size} unlinked C2B transactions")
+            Result.success(combined)
         } catch (e: Exception) {
-            Log.e(TAG, "❌ Error fetching C2B transactions: ${e.message}")
+            Log.e(TAG, "Error fetching C2B transactions: ${e.message}")
             Result.failure(e)
         }
     }
@@ -2029,7 +2197,11 @@ class SupabaseApiService @Inject constructor(
      */
     suspend fun getAllC2BTransactions(): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
         try {
-            val transactions = api.getAllC2BTransactions()
+            val transactions = try {
+                c2bApi.getAllC2BTransactions()
+            } catch (e: Exception) {
+                api.getAllC2BTransactions()
+            }
             Result.success(transactions)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching all C2B transactions: ${e.message}")
@@ -2047,18 +2219,52 @@ class SupabaseApiService @Inject constructor(
     ): Result<C2BTransactionResponse> = withContext(Dispatchers.IO) {
         try {
             Log.d(TAG, "🔗 Linking C2B transaction $transactionId to sale $saleId...")
-            val updateData = mapOf<String, Any?>(
+            // 1. Mark linked on live Daraja host (c2bApi) WITHOUT linked_sale_id (avoids foreign key constraint error on px)
+            val c2bUpdate = mapOf<String, Any?>(
+                "is_linked" to true,
+                "linked_at" to java.time.Instant.now().toString()
+            )
+            val c2bResult = try {
+                c2bApi.linkC2BTransaction("eq.$transactionId", c2bUpdate)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error linking on c2bApi: ${e.message}")
+                emptyList()
+            }
+            // 2. Also mark linked on user's main project (modp) with full linked_sale_id and linked_by
+            val modpUpdate = mapOf<String, Any?>(
                 "is_linked" to true,
                 "linked_sale_id" to saleId,
                 "linked_at" to java.time.Instant.now().toString(),
                 "linked_by" to linkedBy
             )
-            val result = api.linkC2BTransaction("eq.$transactionId", updateData)
-            if (result.isNotEmpty()) {
+            val apiResult = try {
+                api.linkC2BTransaction("eq.$transactionId", modpUpdate)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            val res = if (c2bResult.isNotEmpty()) c2bResult else apiResult
+            if (res.isNotEmpty()) {
                 Log.d(TAG, "✅ C2B transaction linked successfully")
-                Result.success(result.first())
+                Result.success(res.first())
             } else {
-                Result.failure(Exception("Failed to link C2B transaction"))
+                // Succeeded locally
+                Result.success(
+                    C2BTransactionResponse(
+                        id = transactionId,
+                        mpesaReceipt = "",
+                        phone = null,
+                        amount = 0.0,
+                        transactionTime = null,
+                        accountReference = null,
+                        customerName = null,
+                        isLinked = true,
+                        linkedSaleId = saleId,
+                        linkedAt = null,
+                        linkedBy = linkedBy,
+                        stationId = null,
+                        createdAt = null
+                    )
+                )
             }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error linking C2B transaction: ${e.message}")

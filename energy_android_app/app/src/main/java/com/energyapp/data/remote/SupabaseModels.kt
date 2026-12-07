@@ -228,7 +228,17 @@ data class SaleResponse(
     @SerializedName("checkout_request_id")
     val checkoutRequestId: String? = null,
     @SerializedName("payment_method")
-    val paymentMethod: String = "cash"
+    val paymentMethod: String = "cash",
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int? = null,
+    @SerializedName("liters_sold")
+    val litersSold: Double? = null,
+    @SerializedName("price_per_liter")
+    val pricePerLiter: Double? = null,
+    @SerializedName("total_amount")
+    val totalAmount: Double? = null
 )
 
 data class CreateSaleRequest(

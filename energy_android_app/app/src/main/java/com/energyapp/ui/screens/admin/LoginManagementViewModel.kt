@@ -9,9 +9,17 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+enum class AccessFilter {
+    ALL, ATTENDANTS, OFF_SHIFT, LOCKED, ALLOWED
+}
+
 data class LoginManagementUiState(
     val users: List<UserResponse> = emptyList(),
+    val onActiveShiftUserIds: Set<Int> = emptySet(),
+    val searchQuery: String = "",
+    val selectedFilter: AccessFilter = AccessFilter.ALL,
     val isLoading: Boolean = false,
+    val isBulkUpdating: Boolean = false,
     val error: String? = null,
     val operationSuccess: String? = null
 )
@@ -28,13 +36,30 @@ class LoginManagementViewModel @Inject constructor(
         loadUsers()
     }
 
+    fun isAttendantUser(user: UserResponse): Boolean {
+        return user.roleId == 2 || user.roleName.contains("attendant", ignoreCase = true)
+    }
+
     fun loadUsers() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                val result = apiService.getAllUsers()
-                result.onSuccess { users ->
-                    _uiState.update { it.copy(users = users, isLoading = false) }
+                val usersResult = apiService.getAllUsers()
+                val openShiftsResult = apiService.getOpenShifts()
+                val onShiftIds = openShiftsResult.getOrNull()
+                    ?.filter { !it.isClosed }
+                    ?.map { it.attendantId }
+                    ?.toSet()
+                    ?: emptySet()
+
+                usersResult.onSuccess { users ->
+                    _uiState.update {
+                        it.copy(
+                            users = users,
+                            onActiveShiftUserIds = onShiftIds,
+                            isLoading = false
+                        )
+                    }
                 }.onFailure { e ->
                     _uiState.update { it.copy(error = e.message, isLoading = false) }
                 }
@@ -42,6 +67,14 @@ class LoginManagementViewModel @Inject constructor(
                 _uiState.update { it.copy(error = e.message, isLoading = false) }
             }
         }
+    }
+
+    fun onSearchChange(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun selectFilter(filter: AccessFilter) {
+        _uiState.update { it.copy(selectedFilter = filter) }
     }
 
     fun toggleUserActive(userId: Int, isActive: Boolean) {
@@ -58,10 +91,11 @@ class LoginManagementViewModel @Inject constructor(
                             users = state.users.map { user ->
                                 if (user.userId == userId) updatedUser else user
                             },
-                            operationSuccess = if (isActive) 
-                                "${updatedUser.fullName} can now login" 
-                            else 
-                                "${updatedUser.fullName} login disabled"
+                            operationSuccess = if (isActive) {
+                                "🔓 ${updatedUser.fullName} login UNLOCKED"
+                            } else {
+                                "🔒 ${updatedUser.fullName} login LOCKED OUT"
+                            }
                         )
                     }
                 }.onFailure { e ->
@@ -69,6 +103,81 @@ class LoginManagementViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    /**
+     * Automatically locks every Pump Attendant whose shift has ended (no active open shift)
+     * so they cannot log in or interfere with sales off-shift.
+     */
+    fun lockAllOffShiftAttendants() {
+        val state = _uiState.value
+        val targets = state.users.filter { user ->
+            isAttendantUser(user) && user.isActive && user.userId !in state.onActiveShiftUserIds
+        }
+        if (targets.isEmpty()) {
+            _uiState.update {
+                it.copy(operationSuccess = "All off-shift attendants are already locked.")
+            }
+            return
+        }
+        bulkUpdateUsers(
+            targets = targets,
+            isActive = false,
+            successMessage = "🔒 Locked ${targets.size} off-shift attendant account(s)"
+        )
+    }
+
+    fun lockAllAttendants() {
+        val targets = _uiState.value.users.filter { isAttendantUser(it) && it.isActive }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(operationSuccess = "All pump attendants are already locked.") }
+            return
+        }
+        bulkUpdateUsers(
+            targets = targets,
+            isActive = false,
+            successMessage = "🔒 Locked ALL ${targets.size} pump attendant(s)"
+        )
+    }
+
+    fun unlockAllAttendants() {
+        val targets = _uiState.value.users.filter { isAttendantUser(it) && !it.isActive }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(operationSuccess = "All pump attendants already have access.") }
+            return
+        }
+        bulkUpdateUsers(
+            targets = targets,
+            isActive = true,
+            successMessage = "🔓 Granted login access to ${targets.size} pump attendant(s)"
+        )
+    }
+
+    private fun bulkUpdateUsers(
+        targets: List<UserResponse>,
+        isActive: Boolean,
+        successMessage: String
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBulkUpdating = true, error = null) }
+            val result = apiService.updateUsersActiveBatch(targets.map { it.userId }, isActive)
+            result.onSuccess {
+                val targetIds = targets.map { it.userId }.toSet()
+                _uiState.update { state ->
+                    state.copy(
+                        isBulkUpdating = false,
+                        users = state.users.map { u ->
+                            if (u.userId in targetIds) u.copy(isActive = isActive) else u
+                        },
+                        operationSuccess = successMessage
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(isBulkUpdating = false, error = "Bulk update failed: ${e.message}")
+                }
             }
         }
     }

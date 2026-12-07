@@ -5,10 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.energyapp.data.remote.*
 import com.energyapp.data.remote.models.*
+import com.energyapp.util.PreferencesManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -79,7 +81,8 @@ data class AttendantDashboardUiState(
 
 @HiltViewModel
 class AttendantDashboardViewModel @Inject constructor(
-    private val apiService: SupabaseApiService
+    private val apiService: SupabaseApiService,
+    private val preferencesManager: PreferencesManager
 ) : ViewModel() {
 
     companion object {
@@ -95,6 +98,19 @@ class AttendantDashboardViewModel @Inject constructor(
         timeZone = TimeZone.getTimeZone("UTC")
     }
 
+    init {
+        // Automatically resolve logged-in attendant user ID from DataStore session
+        viewModelScope.launch {
+            preferencesManager.userId.collect { id ->
+                if (id != null && id > 0 && currentUserId != id) {
+                    Log.d(TAG, "Attendant user ID resolved from preferences: $id")
+                    currentUserId = id
+                    loadAllData()
+                }
+            }
+        }
+    }
+
     fun setUserId(userId: Int) {
         if (currentUserId != userId) {
             currentUserId = userId
@@ -105,6 +121,14 @@ class AttendantDashboardViewModel @Inject constructor(
     fun refresh() {
         if (currentUserId != null) {
             loadAllData()
+        } else {
+            viewModelScope.launch {
+                val id = preferencesManager.userId.firstOrNull()
+                if (id != null && id > 0) {
+                    currentUserId = id
+                    loadAllData()
+                }
+            }
         }
     }
 
@@ -374,7 +398,6 @@ class AttendantDashboardViewModel @Inject constructor(
     }
 
     fun startShift() {
-        val userId = currentUserId ?: return
         val state = _uiState.value
 
         if (state.selectedPumpId == 0) {
@@ -396,15 +419,31 @@ class AttendantDashboardViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            var userId = currentUserId
+            if (userId == null || userId <= 0) {
+                userId = preferencesManager.userId.firstOrNull()
+                if (userId != null && userId > 0) {
+                    currentUserId = userId
+                }
+            }
+
+            if (userId == null || userId <= 0) {
+                _uiState.update { it.copy(error = "User session expired. Please log out and sign in again.") }
+                return@launch
+            }
+
             _uiState.update { it.copy(isShiftLoading = true, error = null) }
             try {
+                val openTimeStr = buildCustomTime(state.customOpeningHour, state.customOpeningMinute)
+                Log.d(TAG, "Opening shift: pump=${state.selectedPumpId}, shift=${state.selectedShiftId}, attendant=$userId, station=$stationId, reading=$reading, time=$openTimeStr")
+
                 val request = OpenShiftRequest(
                     pumpId = state.selectedPumpId,
                     shiftId = state.selectedShiftId,
                     attendantId = userId,
                     stationId = stationId,
                     openingReading = reading,
-                    openingTime = buildCustomTime(state.customOpeningHour, state.customOpeningMinute)
+                    openingTime = openTimeStr
                 )
                 val result = apiService.openShift(request)
                 if (result.isSuccess) {
@@ -437,12 +476,15 @@ class AttendantDashboardViewModel @Inject constructor(
                     ) }
                     loadActiveShifts()
                 } else {
+                    val errorMsg = result.exceptionOrNull()?.message ?: "Failed to start shift"
+                    Log.e(TAG, "Failed to start shift: $errorMsg")
                     _uiState.update { it.copy(
                         isShiftLoading = false,
-                        error = result.exceptionOrNull()?.message ?: "Failed to start shift"
+                        error = errorMsg
                     ) }
                 }
             } catch (e: Exception) {
+                Log.e(TAG, "Exception opening shift: ${e.message}", e)
                 _uiState.update { it.copy(isShiftLoading = false, error = e.message ?: "Failed to start shift") }
             }
         }

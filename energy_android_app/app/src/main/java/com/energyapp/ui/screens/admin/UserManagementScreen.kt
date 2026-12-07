@@ -66,97 +66,33 @@ fun UserManagementScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LightBackground)
-    ) {
+    com.energyapp.ui.components.AuroraScreenCanvas {
         Scaffold(
             topBar = {
-                // Stunning Mesh Gradient Header
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    GradientPurple,
-                                    GradientCyan,
-                                    GradientPink
-                                )
-                            )
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "User Management",
+                    subtitle = "${uiState.users.size} staff & admin accounts",
+                    onNavigateBack = onNavigateBack,
+                    badgeText = "ROLES",
+                    badgeColor = AuroraMint,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.PersonAdd,
+                            contentDescription = "Add User",
+                            onClick = { showCreateDialog = true }
                         )
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.2f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                    .clickable { onNavigateBack() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    "User Management",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 22.sp,
-                                    color = Color.White
-                                )
-                                Text(
-                                    "Create & manage users",
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.8f)
-                                )
-                            }
-                        }
-                        // Add User Button
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.2f))
-                                .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                .clickable { showCreateDialog = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.PersonAdd,
-                                contentDescription = "Add User",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
                     }
-                }
+                )
             },
             floatingActionButton = {
                 FloatingActionButton(
                     onClick = { showCreateDialog = true },
-                    containerColor = GradientPurple,
+                    containerColor = AuroraNavy,
                     contentColor = Color.White,
                     modifier = Modifier.shadow(
-                        elevation = 12.dp,
+                        elevation = 10.dp,
                         shape = RoundedCornerShape(16.dp),
-                        spotColor = GradientPurple.copy(alpha = 0.4f)
+                        spotColor = AuroraBlue.copy(alpha = 0.35f)
                     )
                 ) {
                     Icon(
@@ -166,7 +102,7 @@ fun UserManagementScreen(
                     )
                 }
             },
-            containerColor = LightBackground
+            containerColor = Color.Transparent
         ) { paddingValues ->
             if (uiState.isLoading && uiState.users.isEmpty()) {
                 Box(

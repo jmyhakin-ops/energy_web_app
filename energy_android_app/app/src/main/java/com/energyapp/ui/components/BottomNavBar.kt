@@ -59,39 +59,45 @@ fun BottomNavBar(
         )
     )
 
-    NavigationBar(
-        modifier = modifier,
-        containerColor = CardBackground,
-        contentColor = OnSurface,
-        tonalElevation = 8.dp
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = AuroraCardWhite,
+        shadowElevation = 12.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, AuroraBorder)
     ) {
-        items.forEach { item ->
-            val isSelected = currentRoute == item.route
-            NavigationBarItem(
-                icon = {
-                    Icon(
-                        imageVector = if (isSelected) item.selectedIcon else item.icon,
-                        contentDescription = item.label,
-                        modifier = Modifier.size(24.dp)
+        NavigationBar(
+            containerColor = AuroraCardWhite,
+            contentColor = OnSurface,
+            tonalElevation = 0.dp
+        ) {
+            items.forEach { item ->
+                val isSelected = currentRoute == item.route
+                NavigationBarItem(
+                    icon = {
+                        Icon(
+                            imageVector = if (isSelected) item.selectedIcon else item.icon,
+                            contentDescription = item.label,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = item.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    selected = isSelected,
+                    onClick = { onNavigate(item.route) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = AuroraNavy,
+                        selectedTextColor = AuroraNavy,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = AuroraSoftBlue
                     )
-                },
-                label = {
-                    Text(
-                        text = item.label,
-                        fontSize = 10.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                },
-                selected = isSelected,
-                onClick = { onNavigate(item.route) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = LightPrimary,
-                    selectedTextColor = LightPrimary,
-                    unselectedIconColor = TextSecondary,
-                    unselectedTextColor = TextSecondary,
-                    indicatorColor = LightPrimary.copy(alpha = 0.1f)
                 )
-            )
+            }
         }
     }
 }
@@ -123,39 +129,45 @@ fun AttendantBottomNavBar(
         )
     )
 
-    NavigationBar(
-        modifier = modifier,
-        containerColor = CardBackground,
-        contentColor = OnSurface,
-        tonalElevation = 8.dp
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = AuroraCardWhite,
+        shadowElevation = 12.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, AuroraBorder)
     ) {
-        items.forEach { item ->
-            val isSelected = currentRoute == item.route
-            NavigationBarItem(
-                icon = {
-                    Icon(
-                        imageVector = if (isSelected) item.selectedIcon else item.icon,
-                        contentDescription = item.label,
-                        modifier = Modifier.size(24.dp)
+        NavigationBar(
+            containerColor = AuroraCardWhite,
+            contentColor = OnSurface,
+            tonalElevation = 0.dp
+        ) {
+            items.forEach { item ->
+                val isSelected = currentRoute == item.route
+                NavigationBarItem(
+                    icon = {
+                        Icon(
+                            imageVector = if (isSelected) item.selectedIcon else item.icon,
+                            contentDescription = item.label,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = item.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    selected = isSelected,
+                    onClick = { onNavigate(item.route) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = AuroraNavy,
+                        selectedTextColor = AuroraNavy,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = AuroraSoftBlue
                     )
-                },
-                label = {
-                    Text(
-                        text = item.label,
-                        fontSize = 10.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                },
-                selected = isSelected,
-                onClick = { onNavigate(item.route) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = LightPrimary,
-                    selectedTextColor = LightPrimary,
-                    unselectedIconColor = TextSecondary,
-                    unselectedTextColor = TextSecondary,
-                    indicatorColor = LightPrimary.copy(alpha = 0.1f)
                 )
-            )
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.energyapp.ui.screens.attendant
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,8 +13,12 @@ import com.energyapp.data.remote.TransactionStatusEvent
 import com.energyapp.data.remote.models.FuelTypeResponse
 import com.energyapp.data.remote.models.PumpShiftResponse
 import com.energyapp.data.remote.models.CreateSaleRequest
+import com.energyapp.util.C2BNotificationTracker
 import com.energyapp.util.MpesaConfig
+import com.energyapp.util.NotificationHelper
+import com.energyapp.util.PosSoundPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -111,6 +116,7 @@ data class SalesUiState(
     val selectedC2BTransaction: com.energyapp.data.remote.C2BTransactionResponse? = null,
     val isLoadingC2B: Boolean = false,
     val c2bError: String? = null,
+    val showOnlyTodayC2B: Boolean = true,
     // Credit Sale fields
     val creditCustomerName: String = "",
     val showCreditDialog: Boolean = false,
@@ -134,6 +140,7 @@ data class SalesUiState(
  */
 @HiltViewModel
 class SalesViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val supabaseApiService: SupabaseApiService,
     private val mpesaBackendService: MpesaBackendService,
     private val mpesaWebhookSupabaseService: MpesaWebhookSupabaseService,
@@ -156,11 +163,24 @@ class SalesViewModel @Inject constructor(
     // Background job to check pending transactions
     private var backgroundPollingJob: Job? = null
 
+    // Track known unlinked C2B IDs so new incoming Till payments trigger audio chime
+    private var hasLoadedC2BOnce: Boolean = false
+    private var knownUnlinkedC2BIds: Set<Int> = emptySet()
+
     init {
         loadData()
         startBackgroundPolling()
         loadC2BTransactions() // Load unlinked M-Pesa payments
         loadCreditCustomers() // Load credit customers for dropdown
+        observeExternalC2BSignals()
+    }
+
+    private fun observeExternalC2BSignals() {
+        viewModelScope.launch {
+            C2BNotificationTracker.c2bArrivedSignal.collect {
+                loadC2BTransactions(silent = true)
+            }
+        }
     }
 
     fun setUserId(id: Int) {
@@ -1315,39 +1335,58 @@ fun switchToFuelType(fuelTypeId: Int) {
         backgroundPollingJob?.cancel()
         backgroundPollingJob = viewModelScope.launch {
             while (true) {
-                delay(5000) // Check every 5 seconds
+                delay(4000) // Super auto-refresh every 4 seconds
                 
+                // 1. Process pending STK push if any
                 val pending = _uiState.value.pendingTransactions
-                if (pending.isEmpty()) continue
-                
-                Log.d(TAG, "🔄 Background checking ${pending.size} pending transactions...")
-                
-                pending.forEach { transaction ->
-                    if (transaction.status == PendingStatus.WAITING_FOR_PIN || 
-                        transaction.status == PendingStatus.PROCESSING) {
-                        checkPendingTransactionStatus(transaction)
-                    }
-                }
-                
-                // Clean up old completed/failed transactions (older than 5 minutes)
-                val fiveMinutesAgo = System.currentTimeMillis() - (5 * 60 * 1000)
-                val cleanedPending = _uiState.value.pendingTransactions.filter { tx ->
-                    when (tx.status) {
-                        PendingStatus.COMPLETED, PendingStatus.FAILED, 
-                        PendingStatus.CANCELLED, PendingStatus.TIMEOUT -> {
-                            tx.lastChecked > fiveMinutesAgo
+                if (pending.isNotEmpty()) {
+                    Log.d(TAG, "🔄 Background checking ${pending.size} pending transactions...")
+                    pending.forEach { transaction ->
+                        if (transaction.status == PendingStatus.WAITING_FOR_PIN || 
+                            transaction.status == PendingStatus.PROCESSING) {
+                            checkPendingTransactionStatus(transaction)
                         }
-                        else -> true
+                    }
+                    val fiveMinutesAgo = System.currentTimeMillis() - (5 * 60 * 1000)
+                    val cleanedPending = _uiState.value.pendingTransactions.filter { tx ->
+                        when (tx.status) {
+                            PendingStatus.COMPLETED, PendingStatus.FAILED, 
+                            PendingStatus.CANCELLED, PendingStatus.TIMEOUT -> tx.lastChecked > fiveMinutesAgo
+                            else -> true
+                        }
+                    }
+                    if (cleanedPending.size != _uiState.value.pendingTransactions.size) {
+                        _uiState.value = _uiState.value.copy(pendingTransactions = cleanedPending)
                     }
                 }
                 
-                if (cleanedPending.size != _uiState.value.pendingTransactions.size) {
-                    _uiState.value = _uiState.value.copy(pendingTransactions = cleanedPending)
+                // 2. Super Auto-Refresh unlinked C2B transactions in background
+                if (!_uiState.value.isProcessing) {
+                    try {
+                        val result = supabaseApiService.getUnlinkedC2BTransactions()
+                        if (result.isSuccess) {
+                            val freshTx = result.getOrThrow()
+                            processUnlinkedC2BTransactions(freshTx)
+                            val currentIds = _uiState.value.c2bTransactions.map { it.id }
+                            val freshIds = freshTx.map { it.id }
+                            if (currentIds != freshIds) {
+                                val currentSelectedId = _uiState.value.selectedC2BTransaction?.id
+                                val preserved = if (currentSelectedId != null) freshTx.find { it.id == currentSelectedId } else null
+                                _uiState.value = _uiState.value.copy(
+                                    c2bTransactions = freshTx,
+                                    selectedC2BTransaction = preserved
+                                )
+                                Log.d(TAG, "⚡ Super Auto-Refresh updated ${freshTx.size} unlinked C2B transactions")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        // Silent background refresh error ignored
+                    }
                 }
             }
         }
     }
-    
+
     /**
      * Check status of a single pending transaction
      */
@@ -1456,51 +1495,53 @@ fun switchToFuelType(fuelTypeId: Int) {
 
     // ==================== C2B TRANSACTION LINKING ====================
     
+    private fun processUnlinkedC2BTransactions(txs: List<com.energyapp.data.remote.C2BTransactionResponse>) {
+        val trackedNew = C2BNotificationTracker.filterNewlyArrived(appContext, txs)
+        val newIds = txs.map { it.id }.toSet()
+        val vmNew = if (hasLoadedC2BOnce) txs.filter { it.id !in knownUnlinkedC2BIds } else emptyList()
+        val newlyArrived = if (trackedNew.isNotEmpty()) trackedNew else vmNew
+
+        if (newlyArrived.isNotEmpty()) {
+            NotificationHelper.showNewUnlinkedTransactionNotification(appContext, newlyArrived)
+            PosSoundPlayer.playNewUnlinkedTransactionChime()
+        }
+        knownUnlinkedC2BIds = newIds
+        hasLoadedC2BOnce = true
+    }
+
     /**
      * Load unlinked C2B transactions (M-Pesa payments waiting to be linked)
      */
-    fun loadC2BTransactions() {
+    fun loadC2BTransactions(silent: Boolean = false) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoadingC2B = true, c2bError = null)
-            
+            if (!silent) _uiState.value = _uiState.value.copy(isLoadingC2B = true, c2bError = null)
             try {
-                // Get active shift time for this attendant
-                val shiftUserId = _uiState.value.loggedInUserId
-                var shiftStartTime: String? = null
-                if (shiftUserId > 0) {
-                    val shiftResult = supabaseApiService.getActiveShiftForAttendant(shiftUserId)
-                    if (shiftResult.isSuccess) {
-                        shiftStartTime = shiftResult.getOrNull()?.openingTime
-                        Log.d(TAG, "🕐 Active shift start: $shiftStartTime")
-                    }
-                }
-                
-                // Load C2B transactions filtered by shift start time
-                val result = supabaseApiService.getUnlinkedC2BTransactions(null, shiftStartTime)
-                
+                val result = supabaseApiService.getUnlinkedC2BTransactions()
                 if (result.isSuccess) {
-                    val transactions = result.getOrThrow()
-                    Log.d(TAG, "📥 Loaded ${transactions.size} unlinked C2B transactions")
+                    val txs = result.getOrThrow()
+                    Log.d(TAG, "📥 Loaded ${txs.size} unlinked C2B transactions (latest first)")
+                    processUnlinkedC2BTransactions(txs)
+                    val preservedSel = _uiState.value.selectedC2BTransaction?.id?.let { id -> txs.find { it.id == id } }
                     _uiState.value = _uiState.value.copy(
-                        c2bTransactions = transactions,
+                        c2bTransactions = txs,
+                        selectedC2BTransaction = preservedSel,
                         isLoadingC2B = false
                     )
-                } else {
+                } else if (!silent) {
                     _uiState.value = _uiState.value.copy(
                         isLoadingC2B = false,
                         c2bError = "Failed to load payments: ${result.exceptionOrNull()?.message}"
                     )
+                } else {
+                    _uiState.value = _uiState.value.copy(isLoadingC2B = false)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Error loading C2B transactions: ${e.message}")
-                _uiState.value = _uiState.value.copy(
-                    isLoadingC2B = false,
-                    c2bError = "Error: ${e.message}"
-                )
+                if (!silent) _uiState.value = _uiState.value.copy(isLoadingC2B = false, c2bError = "Error: ${e.message}")
+                else _uiState.value = _uiState.value.copy(isLoadingC2B = false)
             }
         }
     }
-    
     /**
      * Select a C2B transaction — auto-link immediately for speed!
      * One-tap flow: select → link → auto-dismiss
@@ -1550,13 +1591,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                 generateReceiptNumber(freshCount)
                 val saleIdNo = _uiState.value.receiptNumber
                 Log.d(TAG, "Fresh receipt for C2B link: $saleIdNo (count=$freshCount)")
+                val maskedMobileNo = c2bTransaction.maskedPhone
                 val saleRequest = com.energyapp.data.remote.models.CreateSaleRequest(
                     saleIdNo = saleIdNo,
                     pumpShiftId = shiftId,
                     pumpId = pump.pumpId,
                     attendantId = userId,
                     amount = c2bTransaction.amount,
-                    customerMobileNo = c2bTransaction.phone ?: "C2B",
+                    customerMobileNo = maskedMobileNo,
                     transactionStatus = "M-PESA",
                     stationId = _uiState.value.assignedStationId,
                     fuelTypeId = pump.fuelTypeId,
@@ -1587,7 +1629,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                             pumpId = pump.pumpId,
                             attendantId = userId,
                             amount = c2bTransaction.amount,
-                            customerMobileNo = c2bTransaction.phone ?: "C2B",
+                            customerMobileNo = maskedMobileNo,
                             transactionStatus = "M-PESA",
                             stationId = _uiState.value.assignedStationId,
                             fuelTypeId = pump.fuelTypeId,
@@ -1606,16 +1648,21 @@ fun switchToFuelType(fuelTypeId: Int) {
                     }
                 }
                 if (result.isSuccess) {
+                    PosSoundPlayer.playPaymentLinkedSuccessChime()
                     val newSalesCount = _uiState.value.salesCount + 1
                     val usedReceipt = _uiState.value.receiptNumber
                     Log.d(TAG, "C2B payment linked: $usedReceipt")
+                    val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                    knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
+                    C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
+                    C2BNotificationTracker.clearPendingOpenPos(appContext)
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
                         successMessage = "M-Pesa Payment Linked!\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.0f", c2bTransaction.amount)}\nM-Pesa: ${c2bTransaction.mpesaReceipt}",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
                         selectedC2BTransaction = null,
-                        c2bTransactions = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                        c2bTransactions = remaining
                     )
                     generateReceiptNumber(newSalesCount)
                     loadC2BTransactions()
@@ -1719,6 +1766,12 @@ fun switchToFuelType(fuelTypeId: Int) {
                 }
                 
                 // Update state
+                if (successCount > 0) {
+                    PosSoundPlayer.playPaymentLinkedSuccessChime()
+                    C2BNotificationTracker.markIdsRemoved(appContext, transactions.map { it.id })
+                    C2BNotificationTracker.clearPendingOpenPos(appContext)
+                    knownUnlinkedC2BIds = emptySet()
+                }
                 val message = if (failCount == 0) {
                     "✅ All $successCount payments linked!\nTotal: KES ${String.format("%,.0f", totalLinkedAmount)}"
                 } else {
@@ -1856,6 +1909,10 @@ fun switchToFuelType(fuelTypeId: Int) {
                 )
 
                 if (saleResult.isSuccess) {
+                    PosSoundPlayer.playPaymentLinkedSuccessChime()
+                    C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2b.id))
+                    C2BNotificationTracker.clearPendingOpenPos(appContext)
+                    knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2b.id
                     // 3. Update the past shift's mpesa_sales total
                     supabaseApiService.addMpesaSalesToShift(shift.pumpShiftId, c2b.amount)
 

@@ -66,36 +66,32 @@ fun FuelTypesScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("⛽ Fuel Types", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("${fuelTypes.size} configured", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Fuel Types",
+                    subtitle = "${fuelTypes.size} configured fuel grades",
+                    onNavigateBack = onBack,
+                    badgeText = "${fuelTypes.count { it.isActive }} ACTIVE",
+                    badgeColor = AuroraMint,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            onClick = { viewModel.loadData() }
+                        )
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Add Fuel Type",
+                            onClick = { isAddingNew = true; showAddEditDialog = FuelTypeResponse(0, "", "", "", 0.0, "#3B82F6", true) }
+                        )
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.loadData() }) {
-                        Icon(Icons.Rounded.Refresh, null, tint = Color.White)
-                    }
-                    IconButton(onClick = { isAddingNew = true; showAddEditDialog = FuelTypeResponse(0, "", "", "", 0.0, "#3B82F6", true) }) {
-                        Icon(Icons.Rounded.Add, null, tint = Color.White)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = GradientPurple,
-                    titleContentColor = Color.White
                 )
-            )
-        }
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding).background(LightBackground)) {
+            }
+        ) { padding ->
+            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             // Error / Success Messages
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 if (errorMessage != null) {
@@ -147,6 +143,7 @@ fun FuelTypesScreen(
                     }
                 }
             }
+        }
         }
     }
 

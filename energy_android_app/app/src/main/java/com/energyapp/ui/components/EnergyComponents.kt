@@ -1,18 +1,27 @@
 package com.energyapp.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.energyapp.ui.theme.*
 
 @Composable
 fun EnergyButton(
@@ -22,31 +31,14 @@ fun EnergyButton(
     enabled: Boolean = true,
     icon: ImageVector? = null
 ) {
-    Button(
+    AuroraPillButton(
+        text = text,
         onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp),
+        modifier = modifier.fillMaxWidth().height(52.dp),
+        icon = icon,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        elevation = ButtonDefaults.buttonElevation(
-            defaultElevation = 4.dp,
-            pressedElevation = 8.dp
-        )
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge
-        )
-    }
+        gradientColors = listOf(AuroraNavy, AuroraBlue)
+    )
 }
 
 @Composable
@@ -61,9 +53,14 @@ fun EnergyOutlinedButton(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(56.dp),
+            .height(52.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, AuroraBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = AuroraCardWhite,
+            contentColor = AuroraNavy
+        )
     ) {
         if (icon != null) {
             Icon(
@@ -114,7 +111,14 @@ fun EnergyTextField(
             singleLine = singleLine,
             maxLines = maxLines,
             visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color.White,
+                unfocusedContainerColor = Color(0xFFF5F8FD),
+                focusedBorderColor = AuroraBlue,
+                unfocusedBorderColor = AuroraBorder,
+                focusedLabelColor = AuroraBlue
+            )
         )
         if (isError && errorMessage != null) {
             Text(
@@ -132,12 +136,11 @@ fun LoadingDialog(
     message: String = "Loading..."
 ) {
     Dialog(onDismissRequest = {}) {
-        Card(
+        AuroraGlassCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+            cornerRadius = 22.dp
         ) {
             Row(
                 modifier = Modifier
@@ -147,12 +150,16 @@ fun LoadingDialog(
                 horizontalArrangement = Arrangement.Center
             ) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(36.dp),
+                    color = AuroraBlue,
+                    strokeWidth = 3.dp
                 )
                 Spacer(modifier = Modifier.width(16.dp))
                 Text(
                     text = message,
-                    style = MaterialTheme.typography.bodyLarge
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = OnSurface,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -165,17 +172,23 @@ fun ErrorDialog(
     message: String,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = title) },
-        text = { Text(text = message) },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("OK")
-            }
-        },
-        shape = RoundedCornerShape(16.dp)
-    )
+    AuroraModalShell(
+        title = title,
+        subtitle = "Please review details",
+        icon = Icons.Rounded.ErrorOutline,
+        onDismiss = onDismiss,
+        headerColors = listOf(Color(0xFF7F1D1D), Color(0xFFB91C1C), AuroraRose),
+        footer = {
+            AuroraPillButton(
+                text = "Dismiss",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+                gradientColors = listOf(Color(0xFFDC2626), AuroraRose)
+            )
+        }
+    ) {
+        Text(text = message, fontSize = 14.sp, color = OnBackground)
+    }
 }
 
 @Composable
@@ -184,17 +197,23 @@ fun SuccessDialog(
     message: String,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = title) },
-        text = { Text(text = message) },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("OK")
-            }
-        },
-        shape = RoundedCornerShape(16.dp)
-    )
+    AuroraModalShell(
+        title = title,
+        subtitle = "Completed cleanly",
+        icon = Icons.Rounded.CheckCircle,
+        onDismiss = onDismiss,
+        headerColors = listOf(AuroraNavyDark, Color(0xFF047857), AuroraMint),
+        footer = {
+            AuroraPillButton(
+                text = "OK",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+                gradientColors = listOf(AuroraEmerald, AuroraMint)
+            )
+        }
+    ) {
+        Text(text = message, fontSize = 14.sp, color = OnBackground)
+    }
 }
 
 @Composable
@@ -204,24 +223,32 @@ fun ConfirmationDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = title) },
-        text = { Text(text = message) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Yes")
+    AuroraModalShell(
+        title = title,
+        subtitle = "Confirm action",
+        icon = Icons.Rounded.HelpOutline,
+        onDismiss = onDismiss,
+        footer = {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AuroraBorder)
+            ) {
+                Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("No")
-            }
-        },
-        shape = RoundedCornerShape(16.dp)
-    )
+            AuroraPillButton(
+                text = "Confirm",
+                onClick = onConfirm,
+                modifier = Modifier.weight(1.3f).height(46.dp),
+                gradientColors = listOf(AuroraNavy, AuroraBlue)
+            )
+        }
+    ) {
+        Text(text = message, fontSize = 14.sp, color = OnBackground)
+    }
 }
-@OptIn(ExperimentalMaterial3Api::class)
+
 @Composable
 fun DashboardCard(
     title: String,
@@ -229,36 +256,14 @@ fun DashboardCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(120.dp),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        }
-    }
+    ChurchPastelActionTile(
+        label = title,
+        icon = icon,
+        tintColor = AuroraBlue,
+        bgTop = Color.White,
+        bgBottom = AuroraSoftBlue,
+        borderColor = AuroraBorderBlue,
+        modifier = modifier,
+        onClick = onClick
+    )
 }

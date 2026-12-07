@@ -3,14 +3,16 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- ==================== REQUIRED PERMISSIONS ==================== -->
-    <!-- Internet permission for M-Pesa API calls and backend communication -->
     <uses-permission android:name="android.permission.INTERNET" />
-
-    <!-- Camera permission for QR code scanning (optional) -->
     <uses-permission android:name="android.permission.CAMERA" />
-
-    <!-- Network state permission to check connection -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Android 13+ Loud Heads-Up Notification & Alert Permissions -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:name=".EnergyApplication"
@@ -24,21 +26,42 @@
         android:theme="@style/Theme.EnergyApp"
         tools:targetApi="31">
 
+        <!-- Default high-priority notification channel & icon for Firebase Cloud Messaging -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="energy_c2b_alerts_v2" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_mpesa_notify" />
+
         <!-- ==================== ACTIVITIES ==================== -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.energyapp.action.OPEN_POS_UNLINKED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- ==================== SERVICES ==================== -->
-        <!-- M-Pesa background services (if needed) -->
+        <service
+            android:name=".services.EnergyFcmService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
-        <!-- ==================== RECEIVERS ==================== -->
-        <!-- Network state receiver for connectivity monitoring -->
+        <service
+            android:name=".services.C2BAlertMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
     </application>
 

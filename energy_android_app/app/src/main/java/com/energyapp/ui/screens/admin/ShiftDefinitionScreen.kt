@@ -29,63 +29,44 @@ fun ShiftDefinitionScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "Shift Definitions",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = Color.White
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            Icons.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.loadShifts() }) {
-                        Icon(
-                            Icons.Rounded.Refresh,
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Shift Definitions",
+                    subtitle = "${uiState.shifts.size} shift schedules",
+                    onNavigateBack = onNavigateBack,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
                             contentDescription = "Refresh",
-                            tint = Color.White
+                            onClick = { viewModel.loadShifts() }
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LightPrimary
-                ),
-                modifier = Modifier.shadow(elevation = 4.dp)
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { viewModel.showAddDialog() },
-                containerColor = LightPrimary,
-                contentColor = Color.White
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add Shift")
-            }
-        },
-        containerColor = LightBackground
-    ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            if (uiState.isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = LightPrimary
                 )
-            } else if (uiState.shifts.isEmpty()) {
+            },
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = { viewModel.showAddDialog() },
+                    containerColor = AuroraNavy,
+                    contentColor = Color.White
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Add Shift")
+                }
+            },
+            containerColor = Color.Transparent
+        ) { paddingValues ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+            ) {
+                if (uiState.isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = AuroraBlue
+                    )
+                } else if (uiState.shifts.isEmpty()) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -128,6 +109,7 @@ fun ShiftDefinitionScreen(
                     }
                 }
             }
+        }
         }
     }
 

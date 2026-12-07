@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.energyapp.ui.components.*
 import com.energyapp.ui.theme.*
 
 /**
@@ -54,79 +55,50 @@ fun MultiStationDashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LightBackground)
-    ) {
+    AuroraScreenCanvas {
         Scaffold(
             topBar = {
-                // =============== STUNNING MULTI-STATION HEADER ===============
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color(0xFF1E3A5F),  // Deep Navy
-                                    Color(0xFF2E5984),  // Rich Blue
-                                    Color(0xFF1E88E5)   // Bright Blue
-                                )
-                            )
+                // EXACT AlphaChurch Floating Pearl-White Navbar Card crowned with Emerald/Navy Aurora Wave
+                AuroraTopBanner(
+                    title = "Multi-Station Command",
+                    subtitle = "${uiState.stations.size} Active Fuel Stations",
+                    badgeText = "NETWORK",
+                    badgeColor = AuroraEmerald,
+                    actions = {
+                        AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            onClick = { viewModel.refresh() },
+                            tint = AuroraBlue,
+                            containerColor = AuroraSoftBlue,
+                            borderColor = AuroraBorderBlue
                         )
-                        .statusBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    text = "🏢 Multi-Station Dashboard",
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "${uiState.stations.size} Active Stations",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    color = Color.White.copy(alpha = 0.85f)
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                // Refresh Button
-                                GlassmorphicButton(
-                                    icon = Icons.Rounded.Refresh,
-                                    onClick = { viewModel.refresh() }
-                                )
-                                // Settings Button
-                                GlassmorphicButton(
-                                    icon = Icons.Rounded.Settings,
-                                    onClick = onNavigateToSettings
-                                )
-                                // Logout Button
-                                GlassmorphicButton(
-                                    icon = Icons.Rounded.ExitToApp,
-                                    onClick = onLogout
-                                )
-                            }
-                        }
-                        
-                        Spacer(modifier = Modifier.height(16.dp))
-                        
-                        // =============== STATION FILTER CHIPS ===============
+                        AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            onClick = onNavigateToSettings,
+                            tint = AuroraNavy,
+                            containerColor = Color(0xFFF1F5F9),
+                            borderColor = AuroraBorder
+                        )
+                        AuroraHeaderIconButton(
+                            icon = Icons.Rounded.ExitToApp,
+                            contentDescription = "Logout",
+                            onClick = onLogout,
+                            tint = AuroraRose,
+                            containerColor = AuroraSoftRose,
+                            borderColor = Color(0xFFFECDD3)
+                        )
+                    },
+                    extraContent = {
                         StationFilterChips(
                             selectedFilter = uiState.selectedFilter,
                             onFilterSelected = { viewModel.setFilter(it) }
                         )
                     }
-                }
+                )
             },
-            containerColor = LightBackground
+            containerColor = Color.Transparent
         ) { paddingValues ->
             
             if (uiState.isLoading) {
@@ -280,14 +252,14 @@ fun StationFilterChips(
                     Text(text = filter.emoji, fontSize = 14.sp)
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = Color.White.copy(alpha = 0.3f),
+                    selectedContainerColor = AuroraNavy,
                     selectedLabelColor = Color.White,
-                    containerColor = Color.Transparent,
-                    labelColor = Color.White.copy(alpha = 0.8f)
+                    containerColor = Color(0xFFF5F8FD),
+                    labelColor = TextSecondary
                 ),
                 border = FilterChipDefaults.filterChipBorder(
-                    borderColor = Color.White.copy(alpha = 0.3f),
-                    selectedBorderColor = Color.White.copy(alpha = 0.5f),
+                    borderColor = AuroraBorder,
+                    selectedBorderColor = AuroraNavy,
                     enabled = true,
                     selected = selectedFilter == filter
                 )
@@ -319,52 +291,49 @@ fun AggregateSummarySection(
     dayShiftSales: Double,
     nightShiftSales: Double
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Main Stats Row
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // EXACT AlphaChurch 2x2 Grid of 3D Glossy Specular Orb + Sparkline Hero Cards
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Total Sales Card - Prominent
-            AggregateStatCard(
-                icon = Icons.Rounded.AttachMoney,
+            ChurchOrbHeroCard(
                 label = "Total Sales Today",
                 value = "KES ${String.format("%,.0f", totalSales)}",
-                gradientColors = listOf(Color(0xFF00C853), Color(0xFF1DE9B6)),
+                icon = Icons.Rounded.AttachMoney,
+                variant = ChurchOrbVariant.EMERALD,
+                badgeText = "LIVE",
                 modifier = Modifier.weight(1f)
             )
-            
-            // Stations Count
-            AggregateStatCard(
-                icon = Icons.Rounded.LocationCity,
+            ChurchOrbHeroCard(
                 label = "Active Stations",
                 value = totalStations.toString(),
-                gradientColors = listOf(Color(0xFF1E88E5), Color(0xFF64B5F6)),
+                icon = Icons.Rounded.LocationCity,
+                variant = ChurchOrbVariant.BLUE,
+                badgeText = "NETWORK",
                 modifier = Modifier.weight(1f)
             )
         }
-        
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Transactions
-            AggregateStatCard(
-                icon = Icons.Rounded.SwapHoriz,
+            ChurchOrbHeroCard(
                 label = "Transactions",
                 value = totalTransactions.toString(),
-                gradientColors = listOf(Color(0xFF7C4DFF), Color(0xFFB388FF)),
+                icon = Icons.Rounded.SwapHoriz,
+                variant = ChurchOrbVariant.PURPLE,
+                badgeText = "TODAY",
                 modifier = Modifier.weight(1f)
             )
-            
-            // M-Pesa Collections
-            AggregateStatCard(
-                icon = Icons.Rounded.PhoneAndroid,
-                label = "M-Pesa",
+            ChurchOrbHeroCard(
+                label = "M-Pesa Collections",
                 value = "KES ${String.format("%,.0f", totalMpesaSales)}",
-                gradientColors = listOf(Color(0xFF00E676), Color(0xFF69F0AE)),
-                modifier = Modifier.weight(1f),
-                isLive = true
+                icon = Icons.Rounded.PhoneAndroid,
+                variant = ChurchOrbVariant.CYAN,
+                badgeText = "TILL",
+                modifier = Modifier.weight(1f)
             )
         }
     }

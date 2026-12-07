@@ -31,8 +31,25 @@ import kotlinx.coroutines.launch
 fun NavGraph(
     navController: NavHostController,
     preferencesManager: PreferencesManager,
-    startDestination: String = Screen.Login.route
+    startDestination: String = Screen.Login.route,
+    pendingNavigationRoute: String? = null,
+    onPendingNavigationConsumed: () -> Unit = {}
 ) {
+    val isLoggedIn by preferencesManager.isLoggedIn.collectAsState(initial = false)
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    androidx.compose.runtime.LaunchedEffect(pendingNavigationRoute, isLoggedIn) {
+        if (!pendingNavigationRoute.isNullOrBlank() && isLoggedIn) {
+            val currentRoute = navController.currentBackStackEntry?.destination?.route
+            if (currentRoute != pendingNavigationRoute) {
+                navController.navigate(pendingNavigationRoute) {
+                    launchSingleTop = true
+                }
+            }
+            onPendingNavigationConsumed()
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = startDestination
@@ -205,6 +222,9 @@ fun NavGraph(
         composable(Screen.Sales.route) {
             val userId by preferencesManager.userId.collectAsState(initial = null)
             val fullName by preferencesManager.fullName.collectAsState(initial = "")
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                com.energyapp.util.C2BNotificationTracker.clearPendingOpenPos(context)
+            }
             if (userId != null) {
                 val viewModel: SalesViewModel = hiltViewModel()
                 // Pass both userId and fullName to the ViewModel

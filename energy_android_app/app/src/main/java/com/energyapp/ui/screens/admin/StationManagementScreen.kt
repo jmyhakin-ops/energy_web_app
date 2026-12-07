@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.energyapp.data.remote.models.StationResponse
+import com.energyapp.ui.components.*
 import com.energyapp.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,43 +58,38 @@ fun StationManagementScreen(
     LaunchedEffect(errorMessage) { errorMessage?.let { viewModel.clearMessages() } }
     LaunchedEffect(successMessage) { successMessage?.let { viewModel.clearMessages() } }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("🏢 Station Management", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("${stations.size} stations", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Station Management",
+                    subtitle = "${stations.size} configured stations",
+                    onNavigateBack = onBack,
+                    badgeText = "${stats["online"] ?: 0} ONLINE",
+                    badgeColor = AuroraMint,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            onClick = { viewModel.loadStations() }
+                        )
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Add",
+                            onClick = { showAddDialog = true }
+                        )
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.loadStations() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White)
-                    }
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Add", tint = Color.White)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = GradientPurple,
-                    titleContentColor = Color.White
                 )
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(LightBackground),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+            }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Stats Row
             item {
                 Row(
@@ -169,6 +165,7 @@ fun StationManagementScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+        }
     }
 
     // Add/Edit Dialog
@@ -222,25 +219,18 @@ private fun StationStatCard(
     label: String, value: Int, icon: androidx.compose.ui.graphics.vector.ImageVector,
     gradient: List<Color>, modifier: Modifier
 ) {
-    Card(
-        modifier = modifier.shadow(4.dp, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(brush = Brush.linearGradient(gradient))
-                .padding(14.dp)
-        ) {
-            Column {
-                Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
-                Spacer(Modifier.height(6.dp))
-                Text(value.toString(), fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color.White)
-                Text(label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
-            }
-        }
+    val variant = when (label.lowercase()) {
+        "online" -> ChurchOrbVariant.EMERALD
+        "active" -> ChurchOrbVariant.PURPLE
+        else -> ChurchOrbVariant.BLUE
     }
+    ChurchOrbHeroCard(
+        label = label,
+        value = value.toString(),
+        icon = icon,
+        variant = variant,
+        modifier = modifier
+    )
 }
 
 @Composable

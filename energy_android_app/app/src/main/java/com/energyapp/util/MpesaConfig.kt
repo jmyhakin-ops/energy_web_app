@@ -1,12 +1,12 @@
-package com.energyapp.util
+﻿package com.energyapp.util
 
 import java.text.SimpleDateFormat
 import java.util.*
 
 object MpesaConfig {
 
-    const val SUPABASE_URL = "https://pxcdaivlvltmdifxietb.supabase.co"
-    const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
+    const val SUPABASE_URL = "https://modpjabqnuhdlykmqmwk.supabase.co"
+    const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
 
     // *** SUPABASE EDGE FUNCTIONS ***
     const val SUPABASE_FUNCTIONS_URL = "${SUPABASE_URL}/functions/v1/"

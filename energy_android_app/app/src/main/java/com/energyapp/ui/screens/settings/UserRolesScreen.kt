@@ -44,120 +44,36 @@ fun UserRolesScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LightBackground)
-    ) {
+    com.energyapp.ui.components.AuroraScreenCanvas {
         Scaffold(
             topBar = {
-                // Stunning Mesh Gradient Header
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    GradientPurple,
-                                    GradientCyan,
-                                    GradientPink
-                                )
-                            )
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "User Roles & Rights",
+                    subtitle = "Access Control Management",
+                    onNavigateBack = onNavigateBack,
+                    badgeText = "${uiState.roles.size} ROLES",
+                    badgeColor = AuroraEmerald,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Add Role",
+                            onClick = { viewModel.showAddRoleDialog() },
+                            tint = AuroraBlue,
+                            containerColor = AuroraSoftBlue,
+                            borderColor = AuroraBorderBlue
                         )
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            // Back Button
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.2f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                    .clickable { onNavigateBack() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    "User Roles & Rights",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 22.sp,
-                                    color = Color.White
-                                )
-                                Text(
-                                    "Access Control Management",
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.8f)
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // Add Role Button
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.2f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                    .clickable { viewModel.showAddRoleDialog() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = "Add Role",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            // Save Button
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (uiState.isSaving) Color.White.copy(alpha = 0.4f)
-                                        else Color.White.copy(alpha = 0.2f)
-                                    )
-                                    .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                    .clickable { if (!uiState.isSaving) viewModel.saveRoles() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (uiState.isSaving) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Rounded.Save,
-                                        contentDescription = "Save",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = if (uiState.isSaving) Icons.Rounded.HourglassTop else Icons.Rounded.Save,
+                            contentDescription = "Save",
+                            onClick = { if (!uiState.isSaving) viewModel.saveRoles() },
+                            tint = AuroraEmerald,
+                            containerColor = AuroraSoftEmerald,
+                            borderColor = Color(0xFFA7F3D0)
+                        )
                     }
-                }
+                )
             },
-            containerColor = LightBackground,
+            containerColor = Color.Transparent,
             snackbarHost = {
                 if (uiState.successMessage != null) {
                     Snackbar(

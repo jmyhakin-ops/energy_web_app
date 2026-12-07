@@ -28,51 +28,34 @@ fun TransactionsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "Transactions",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = Color.White
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            Icons.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.refresh() }) {
-                        Icon(
-                            Icons.Rounded.Refresh,
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Transactions",
+                    subtitle = "${uiState.transactions.size} recorded sales",
+                    onNavigateBack = onNavigateBack,
+                    badgeText = "LIVE",
+                    badgeColor = AuroraMint,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
                             contentDescription = "Refresh",
-                            tint = Color.White
+                            onClick = { viewModel.refresh() }
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LightPrimary
-                ),
-                modifier = Modifier.shadow(elevation = 4.dp)
-            )
-        },
-        containerColor = LightBackground
-    ) { paddingValues ->
-        if (uiState.isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = LightPrimary)
-            }
-        } else {
+                )
+            },
+            containerColor = Color.Transparent
+        ) { paddingValues ->
+            if (uiState.isLoading) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = AuroraBlue)
+                }
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -155,6 +138,7 @@ fun TransactionsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

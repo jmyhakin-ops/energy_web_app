@@ -15,24 +15,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
-// Theme mode enum for user preference
 enum class ThemeMode {
     LIGHT,
     DARK,
     SYSTEM
 }
 
-// =============== STUNNING MODERN LIGHT THEME ===============
 private val LightColorScheme = lightColorScheme(
-    primary = GradientPurple,
+    primary = AuroraBlue,
     onPrimary = OnPrimary,
-    primaryContainer = LightSurfaceVariant,
-    onPrimaryContainer = OnSurface,
-    secondary = GradientCyan,
+    primaryContainer = AuroraSoftBlue,
+    onPrimaryContainer = AuroraNavy,
+    secondary = AuroraEmerald,
     onSecondary = OnSecondary,
-    secondaryContainer = CardHighlight,
-    onSecondaryContainer = OnSurface,
-    tertiary = GradientPink,
+    secondaryContainer = AuroraSoftEmerald,
+    onSecondaryContainer = AuroraNavyDark,
+    tertiary = AuroraIndigo,
     onTertiary = OnPrimary,
     background = LightBackground,
     onBackground = OnBackground,
@@ -43,20 +41,19 @@ private val LightColorScheme = lightColorScheme(
     error = Error,
     onError = OnPrimary,
     outline = CardBorder,
-    surfaceTint = GradientPurple
+    surfaceTint = AuroraBlue
 )
 
-// =============== STUNNING MODERN DARK THEME ===============
 private val DarkColorScheme = darkColorScheme(
-    primary = NeonPurple,
+    primary = DarkPrimary,
     onPrimary = DarkBackground,
     primaryContainer = DarkSurfaceVariant,
     onPrimaryContainer = DarkTextPrimary,
-    secondary = NeonCyan,
+    secondary = DarkSecondary,
     onSecondary = DarkBackground,
     secondaryContainer = DarkSurfaceVariant,
     onSecondaryContainer = DarkTextPrimary,
-    tertiary = NeonPink,
+    tertiary = AccentLight,
     onTertiary = DarkBackground,
     background = DarkBackground,
     onBackground = DarkTextPrimary,
@@ -67,12 +64,12 @@ private val DarkColorScheme = darkColorScheme(
     error = Error,
     onError = OnPrimary,
     outline = DarkSurfaceVariant,
-    surfaceTint = NeonPurple
+    surfaceTint = DarkPrimary
 )
 
 @Composable
 fun EnergyAppTheme(
-    themeMode: ThemeMode = ThemeMode.LIGHT, // Default to LIGHT for outdoor visibility
+    themeMode: ThemeMode = ThemeMode.LIGHT,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -81,7 +78,7 @@ fun EnergyAppTheme(
         ThemeMode.DARK -> true
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
-    
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
@@ -95,9 +92,14 @@ fun EnergyAppTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as Activity).window
-            // Use gradient purple for status bar
-            window.statusBarColor = GradientPurple.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
+            if (darkTheme) {
+                window.statusBarColor = AuroraNavyDeep.toArgb()
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
+            } else {
+                // Blend cleanly into the Pearl-Blue Aurora sky right above the Floating Wave Navbar
+                window.statusBarColor = AuroraBgTop.toArgb()
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = true
+            }
         }
     }
 

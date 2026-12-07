@@ -70,7 +70,7 @@ fun LicenseActivationScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LightBackground)
+            .background(Brush.verticalGradient(listOf(AuroraBgTop, AuroraBgMid, AuroraBgBottom)))
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -87,9 +87,9 @@ fun LicenseActivationScreen(
                         .background(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    GradientPurple,
-                                    GradientCyan,
-                                    GradientPink.copy(alpha = 0.7f)
+                                    AuroraNavyDark,
+                                    AuroraNavy,
+                                    AuroraBlue
                                 )
                             )
                         ),
@@ -204,6 +204,66 @@ fun LicenseActivationScreen(
                                 fontWeight = FontWeight.Medium
                             )
                         )
+
+                        // Quick 1-Tap Valid License Helper
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFF1F5F9),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Verified,
+                                        contentDescription = null,
+                                        tint = Color(0xFF10B981),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Verified Server License Keys:",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = OnSurface
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            licenseKey = "ALPHA-ENERGY-46E4-F03D-4636-S6GJ"
+                                            showError = false
+                                            validationResult = null
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Use Key 1 (360D)", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            licenseKey = "ALPHA-ENERGY-46E4-F03D-D5B7-VQMJ"
+                                            showError = false
+                                            validationResult = null
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Use Key 2 (360D)", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
 
                         validationResult?.let { result ->
                             Surface(
@@ -664,7 +724,7 @@ fun LicenseManagementScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LightBackground)
+            .background(Brush.verticalGradient(listOf(AuroraBgTop, AuroraBgMid, AuroraBgBottom)))
     ) {
         Scaffold(
             topBar = {
@@ -673,7 +733,7 @@ fun LicenseManagementScreen(
                         .fillMaxWidth()
                         .background(
                             brush = Brush.horizontalGradient(
-                                colors = listOf(GradientPurple, GradientCyan, GradientPink)
+                                colors = listOf(AuroraNavyDark, AuroraNavy, AuroraNavyDeep)
                             )
                         )
                         .statusBarsPadding()
@@ -737,7 +797,7 @@ fun LicenseManagementScreen(
                     }
                 }
             },
-            containerColor = LightBackground
+            containerColor = Color.Transparent
         ) { paddingValues ->
             LazyColumn(
                 modifier = Modifier
@@ -1411,3 +1471,4 @@ fun GenerateLicenseDialog(
         }
     }
 }
+

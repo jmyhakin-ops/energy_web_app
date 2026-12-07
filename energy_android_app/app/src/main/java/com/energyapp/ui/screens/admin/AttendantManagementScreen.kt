@@ -32,69 +32,52 @@ fun AttendantManagementScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "Attendant Management",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = Color.White
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            Icons.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.loadAttendants() }) {
-                        Icon(
-                            Icons.Rounded.Refresh,
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Attendant Management",
+                    subtitle = "${uiState.attendants.size} forecourt attendants",
+                    onNavigateBack = onNavigateBack,
+                    badgeText = "${uiState.attendants.count { it.isActive }} ACTIVE",
+                    badgeColor = AuroraMint,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
                             contentDescription = "Refresh",
-                            tint = Color.White
+                            onClick = { viewModel.loadAttendants() }
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LightPrimary
-                ),
-                modifier = Modifier.shadow(elevation = 4.dp)
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { viewModel.showAddDialog() },
-                containerColor = LightPrimary,
-                contentColor = Color.White
-            ) {
-                Icon(Icons.Filled.PersonAdd, contentDescription = "Add Attendant")
-            }
-        },
-        bottomBar = {
-            BottomNavBar(
-                currentRoute = "attendant_management",
-                onNavigate = onNavigate
-            )
-        },
-        containerColor = LightBackground
-    ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            if (uiState.isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = LightPrimary
                 )
-            } else if (uiState.attendants.isEmpty()) {
+            },
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = { viewModel.showAddDialog() },
+                    containerColor = AuroraNavy,
+                    contentColor = Color.White
+                ) {
+                    Icon(Icons.Filled.PersonAdd, contentDescription = "Add Attendant")
+                }
+            },
+            bottomBar = {
+                BottomNavBar(
+                    currentRoute = "attendant_management",
+                    onNavigate = onNavigate
+                )
+            },
+            containerColor = Color.Transparent
+        ) { paddingValues ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+            ) {
+                if (uiState.isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = AuroraBlue
+                    )
+                } else if (uiState.attendants.isEmpty()) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -136,6 +119,7 @@ fun AttendantManagementScreen(
                     }
                 }
             }
+        }
         }
     }
 

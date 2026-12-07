@@ -32,34 +32,17 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "Settings",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = Color.White
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LightPrimary
-                ),
-                modifier = Modifier.shadow(elevation = 4.dp)
-            )
-        },
-        containerColor = LightBackground
-    ) { paddingValues ->
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Settings",
+                    subtitle = "App appearance, theme & role permissions",
+                    onNavigateBack = onNavigateBack
+                )
+            },
+            containerColor = Color.Transparent
+        ) { paddingValues ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -108,6 +91,7 @@ fun SettingsScreen(
             item {
                 Spacer(modifier = Modifier.height(16.dp))
             }
+        }
         }
     }
 }

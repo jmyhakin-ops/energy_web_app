@@ -133,7 +133,18 @@ class LoginViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            preferencesManager.lockoutReason.collect { reason ->
+                if (!reason.isNullOrBlank()) {
+                    _uiState.value = _uiState.value.copy(error = reason)
+                }
+            }
+        }
+    }
+
     fun onUsernameChange(username: String) {
+        viewModelScope.launch { preferencesManager.clearLockoutReason() }
         _uiState.value = _uiState.value.copy(
             username = username.trim(),
             error = null
@@ -141,6 +152,7 @@ class LoginViewModel @Inject constructor(
     }
 
     fun onPasswordChange(password: String) {
+        viewModelScope.launch { preferencesManager.clearLockoutReason() }
         _uiState.value = _uiState.value.copy(
             password = password,
             error = null
@@ -155,6 +167,7 @@ class LoginViewModel @Inject constructor(
 
     fun onPinChange(pin: String) {
         if (pin.length <= 4 && pin.all { it.isDigit() }) {
+            viewModelScope.launch { preferencesManager.clearLockoutReason() }
             _uiState.value = _uiState.value.copy(
                 pin = pin,
                 error = null
@@ -203,6 +216,7 @@ class LoginViewModel @Inject constructor(
                     
                     println("✅ DEBUG: PIN Login successful - User: ${user.fullName}")
                     
+                    preferencesManager.clearLockoutReason()
                     preferencesManager.saveUserSession(
                         userId = user.userId,
                         username = user.username,
@@ -298,6 +312,7 @@ class LoginViewModel @Inject constructor(
                     println("🔐 DEBUG: Assigned ${permissions.size} permissions for role: ${user.roleName}")
                     
                     // Save user session with permissions
+                    preferencesManager.clearLockoutReason()
                     preferencesManager.saveUserSession(
                         userId = user.userId,
                         username = user.username,

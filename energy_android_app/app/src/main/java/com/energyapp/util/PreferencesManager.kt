@@ -28,6 +28,7 @@ class PreferencesManager @Inject constructor(
         private val IS_LOGGED_IN_KEY = booleanPreferencesKey("is_logged_in")
         private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         private val USER_PERMISSIONS_KEY = stringPreferencesKey("user_permissions")
+        private val LOCKOUT_REASON_KEY = stringPreferencesKey("lockout_reason")
         
         // License keys
         private val LICENSE_KEY = stringPreferencesKey("license_key")
@@ -126,6 +127,23 @@ class PreferencesManager @Inject constructor(
 
     val isLoggedIn: Flow<Boolean> = dataStore.data.map { preferences ->
         preferences[IS_LOGGED_IN_KEY] ?: false
+    }
+
+    val lockoutReason: Flow<String?> = dataStore.data.map { preferences ->
+        preferences[LOCKOUT_REASON_KEY]
+    }
+
+    suspend fun clearUserSessionWithLockout(reason: String) {
+        clearUserSession()
+        dataStore.edit { preferences ->
+            preferences[LOCKOUT_REASON_KEY] = reason
+        }
+    }
+
+    suspend fun clearLockoutReason() {
+        dataStore.edit { preferences ->
+            preferences.remove(LOCKOUT_REASON_KEY)
+        }
     }
 
     // User permissions as Flow

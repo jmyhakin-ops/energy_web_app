@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.energyapp.data.remote.models.ExpenseResponse
 import com.energyapp.data.remote.models.StationResponse
+import com.energyapp.ui.components.*
 import com.energyapp.ui.theme.*
 import java.text.NumberFormat
 import java.util.Locale
@@ -90,40 +91,34 @@ fun ExpensesScreen(
     val totalPaid = expenses.filter { it.status == "paid" }.sumOf { it.amount }
     val totalAll = expenses.sumOf { it.amount }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("📝 Expense Management", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("${expenses.size} records", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Expense Management",
+                    subtitle = "${expenses.size} station expense records",
+                    onNavigateBack = onBack,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            onClick = { viewModel.loadData() }
+                        )
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Add Expense",
+                            onClick = { showAddDialog = true }
+                        )
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.loadData() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White)
-                    }
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFFDC2626),
-                    titleContentColor = Color.White
                 )
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).background(LightBackground),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+            }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Stats
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,6 +189,7 @@ fun ExpensesScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+        }
     }
 
     if (showAddDialog) {
@@ -207,18 +203,25 @@ fun ExpensesScreen(
 
 @Composable
 private fun ExpenseStatCard(label: String, amount: Double, gradient: List<Color>, modifier: Modifier) {
-    Card(
-        modifier = modifier.shadow(4.dp, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-    ) {
-        Box(Modifier.fillMaxWidth().background(brush = Brush.linearGradient(gradient)).padding(14.dp)) {
-            Column {
-                Text(label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
-                Text(formatKES(amount), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-            }
-        }
+    val variant = when (label.lowercase()) {
+        "pending" -> ChurchOrbVariant.AMBER
+        "approved" -> ChurchOrbVariant.BLUE
+        "paid" -> ChurchOrbVariant.EMERALD
+        else -> ChurchOrbVariant.PURPLE
     }
+    val icon = when (label.lowercase()) {
+        "pending" -> Icons.Rounded.HourglassTop
+        "approved" -> Icons.Rounded.Verified
+        "paid" -> Icons.Rounded.CheckCircle
+        else -> Icons.Rounded.Receipt
+    }
+    ChurchOrbHeroCard(
+        label = label,
+        value = formatKES(amount),
+        icon = icon,
+        variant = variant,
+        modifier = modifier
+    )
 }
 
 @Composable

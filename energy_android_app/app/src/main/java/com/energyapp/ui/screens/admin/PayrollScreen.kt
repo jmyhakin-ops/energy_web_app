@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.energyapp.data.remote.models.PayrollResponse
 import com.energyapp.data.remote.models.UserResponse
+import com.energyapp.ui.components.*
 import com.energyapp.ui.theme.*
 import java.text.NumberFormat
 import java.util.Locale
@@ -49,40 +50,36 @@ fun PayrollScreen(
     val totalNet = payroll.sumOf { it.netSalary }
     val totalPending = payroll.filter { it.paymentStatus == "pending" }.sumOf { it.netSalary }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("💰 Payroll Management", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("${payroll.size} records", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+    com.energyapp.ui.components.AuroraScreenCanvas {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                com.energyapp.ui.components.AuroraTopBanner(
+                    title = "Payroll Management",
+                    subtitle = "${payroll.size} disbursement records",
+                    onNavigateBack = onBack,
+                    badgeText = "FINANCE",
+                    badgeColor = AuroraMint,
+                    actions = {
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            onClick = { viewModel.loadData() }
+                        )
+                        com.energyapp.ui.components.AuroraHeaderIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Add Payroll",
+                            onClick = { showAddDialog = true }
+                        )
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.loadData() }) {
-                        Icon(Icons.Rounded.Refresh, null, tint = Color.White)
-                    }
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Rounded.Add, null, tint = Color.White)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF059669),
-                    titleContentColor = Color.White
                 )
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).background(LightBackground),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+            }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Stats
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -150,6 +147,7 @@ fun PayrollScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+        }
     }
 
     if (showAddDialog) {
@@ -163,18 +161,25 @@ fun PayrollScreen(
 
 @Composable
 private fun PayrollStatCard(label: String, amount: Double, gradient: List<Color>, modifier: Modifier) {
-    Card(
-        modifier = modifier.shadow(4.dp, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-    ) {
-        Box(Modifier.fillMaxWidth().background(brush = Brush.linearGradient(gradient)).padding(14.dp)) {
-            Column {
-                Text(label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
-                Text(fmtKES(amount), fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
-            }
-        }
+    val variant = when (label.lowercase()) {
+        "deductions" -> ChurchOrbVariant.ROSE
+        "net pay" -> ChurchOrbVariant.EMERALD
+        "pending" -> ChurchOrbVariant.AMBER
+        else -> ChurchOrbVariant.BLUE
     }
+    val icon = when (label.lowercase()) {
+        "deductions" -> Icons.Rounded.RemoveCircleOutline
+        "net pay" -> Icons.Rounded.AccountBalanceWallet
+        "pending" -> Icons.Rounded.Schedule
+        else -> Icons.Rounded.Payments
+    }
+    ChurchOrbHeroCard(
+        label = label,
+        value = fmtKES(amount),
+        icon = icon,
+        variant = variant,
+        modifier = modifier
+    )
 }
 
 @Composable
