@@ -1,925 +1,1934 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import React, { useState, useEffect, useMemo, useCallback } from "react"
+import Link from "next/link"
 import {
-    Building2, Plus, MapPin, Phone, Users, Fuel, Edit, Trash2, Eye,
-    CheckCircle, XCircle, Loader2, RefreshCw, Save, X, Globe, Clock, Mail,
-    ChevronDown, ChevronUp, Droplet
+  Building2,
+  Plus,
+  MapPin,
+  Phone,
+  Fuel,
+  Edit,
+  Trash2,
+  Eye,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  RefreshCw,
+  Save,
+  Globe,
+  Clock,
+  Mail,
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Droplet,
+  Search,
+  Download,
+  Printer,
+  LayoutGrid,
+  Table2,
+  Layers,
+  ArrowUpDown,
+  TrendingUp,
+  AlertTriangle,
+  Wifi,
+  WifiOff,
+  UserCheck,
+  Gauge,
+  Activity,
+  ShieldCheck,
+  Sparkles,
+  Check,
+  ArrowRight,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
+import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
-// Station interface matching database schema
+// ==================== DOMAIN INTERFACES ====================
+
 interface Station {
-    station_id: number
-    station_code: string
-    station_name: string
-    station_type: string
-    physical_address: string | null
-    city: string | null
-    county: string | null
-    region: string | null
-    station_phone: string | null
-    station_email: string | null
-    manager_name: string | null
-    manager_phone: string | null
-    is_active: boolean
-    is_online: boolean
-    is_24_hours: boolean
-    created_at: string
-    pump_count?: number
-    attendant_count?: number
-    today_sales?: number
+  station_id: number
+  station_code: string
+  station_name: string
+  station_type: string
+  physical_address: string | null
+  city: string | null
+  county: string | null
+  region: string | null
+  station_phone: string | null
+  station_email: string | null
+  manager_name: string | null
+  manager_phone: string | null
+  is_active: boolean
+  is_online: boolean
+  is_24_hours: boolean
+  created_at: string
+  pump_count?: number
+  attendant_count?: number
+  today_sales?: number
 }
 
 interface StationPump {
-    pump_id: number
-    pump_name: string
-    station_id: number
-    fuel_type_id: number | null
-    is_active: boolean
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    fuel_type?: any
+  pump_id: number
+  pump_name: string
+  station_id: number
+  fuel_type_id: number | null
+  is_active: boolean
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  fuel_type?: any
+}
+
+interface PumpShiftItem {
+  pump_shift_id: number
+  station_id: number
+  is_closed: boolean
 }
 
 interface FuelRefill {
-    station_id: number
-    fuel_type_id: number
-    quantity_liters: number
+  station_id: number
+  fuel_type_id: number
+  quantity_liters: number
 }
 
 interface SaleRecord {
-    station_id: number
-    fuel_type_id: number | null
-    liters_sold: number | null
-    amount: number
-    total_amount: number
+  station_id: number
+  fuel_type_id: number | null
+  liters_sold: number | null
+  amount: number
+  total_amount: number
+  payment_method?: string
+  transaction_status?: string
+  created_at?: string
 }
 
 interface FuelTypeInfo {
-    fuel_type_id: number
-    fuel_name: string
-    color_code: string
-    price_per_liter?: number
+  fuel_type_id: number
+  fuel_name: string
+  color_code: string
+  price_per_liter?: number
 }
 
-// Fuel stock per fuel type per station
 interface FuelStockItem {
-    fuel_type_id: number
-    fuel_name: string
-    color_code: string
-    purchased: number
-    sold: number
-    available: number
+  fuel_type_id: number
+  fuel_name: string
+  color_code: string
+  purchased: number
+  sold: number
+  available: number
+  percent: number
+  isLow: boolean
 }
 
-// Generate station code like TP01, TP02, etc.
+interface StationTelemetry {
+  pumps: StationPump[]
+  activePumps: number
+  openShifts: number
+  totalSales: number
+  todaySales: number
+  mpesaSales: number
+  totalLiters: number
+  fuelStock: FuelStockItem[]
+  totalPurchasedLiters: number
+  totalAvailableLiters: number
+  stockPercent: number
+  hasLowStock: boolean
+}
+
+type StatusFilter = "all" | "online" | "offline" | "24h" | "low_stock"
+type ViewMode = "both" | "cards" | "grid"
+type SortKey = "station_name" | "pumps" | "open_shifts" | "stock" | "revenue" | "status"
+
 function generateStationCode(count: number): string {
-    const nextNum = count + 1
-    const paddedNum = nextNum.toString().padStart(2, "0")
-    return `TP${paddedNum}`
+  const nextNum = count + 1
+  return `TP${nextNum.toString().padStart(2, "0")}`
 }
 
-// Station Form Modal
+function fmtCompact(n: number): string {
+  if (n >= 1_000_000) return `KES ${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `KES ${(n / 1_000).toFixed(1)}K`
+  return `KES ${Math.round(n || 0)}`
+}
+
+// ==================== ADD / EDIT STATION MODAL (ULTRA MODAL SHELL) ====================
+
 function StationFormModal({
-    station,
-    nextStationNumber,
-    onSave,
-    onClose,
+  station,
+  nextStationNumber,
+  onSave,
+  onClose,
 }: {
-    station: Station | null
-    nextStationNumber: number
-    onSave: (data: Partial<Station>) => Promise<void>
-    onClose: () => void
+  station: Station | null
+  nextStationNumber: number
+  onSave: (data: Partial<Station>) => Promise<void>
+  onClose: () => void
 }) {
-    const isEditing = !!station
-    const [loading, setLoading] = useState(false)
-    const autoGeneratedCode = isEditing ? station.station_code : generateStationCode(nextStationNumber)
-    const [formData, setFormData] = useState({
-        station_code: autoGeneratedCode,
-        station_name: station?.station_name || "",
-        station_type: station?.station_type || "petrol_station",
-        physical_address: station?.physical_address || "",
-        city: station?.city || "",
-        county: station?.county || "",
-        region: station?.region || "",
-        station_phone: station?.station_phone || "",
-        station_email: station?.station_email || "",
-        manager_name: station?.manager_name || "",
-        manager_phone: station?.manager_phone || "",
-        is_active: station?.is_active ?? true,
-        is_online: station?.is_online ?? true,
-        is_24_hours: station?.is_24_hours ?? false,
+  const isEditing = !!station
+  const [loading, setLoading] = useState(false)
+  const autoGeneratedCode = isEditing ? station.station_code : generateStationCode(nextStationNumber)
+  const [formData, setFormData] = useState({
+    station_code: autoGeneratedCode,
+    station_name: station?.station_name || "",
+    station_type: station?.station_type || "petrol_station",
+    physical_address: station?.physical_address || "",
+    city: station?.city || "",
+    county: station?.county || "",
+    region: station?.region || "",
+    station_phone: station?.station_phone || "",
+    station_email: station?.station_email || "",
+    manager_name: station?.manager_name || "",
+    manager_phone: station?.manager_phone || "",
+    is_active: station?.is_active ?? true,
+    is_online: station?.is_online ?? true,
+    is_24_hours: station?.is_24_hours ?? false,
+  })
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!formData.station_name.trim()) {
+      toast.error("Validation Error", "Station name is required")
+      return
+    }
+    setLoading(true)
+    try {
+      await onSave(formData)
+      onClose()
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : "Failed to save"
+      toast.error("Error", errorMessage)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const inputCls =
+    "w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-medium text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none transition"
+
+  return (
+    <UltraModalShell
+      open={true}
+      onClose={onClose}
+      maxWidth="max-w-2xl"
+      gradient={
+        isEditing
+          ? "linear-gradient(135deg, #071b45 0%, #1d4ed8 55%, #0284c7 100%)"
+          : "linear-gradient(135deg, #041d29 0%, #059669 55%, #1d4ed8 100%)"
+      }
+      icon={<Building2 className="w-5 h-5 text-emerald-300" />}
+      title={isEditing ? `Edit ${station.station_name}` : "Register New Fuel Station"}
+      subtitle={
+        isEditing
+          ? "Update station metadata, contact manager & operational toggles"
+          : "Provision a new forecourt branch across the network"
+      }
+      badge={
+        <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[11px] font-bold tracking-wide">
+          {formData.station_code}
+        </span>
+      }
+      footer={
+        <>
+          <p className="text-xs text-slate-500 font-medium hidden sm:block">
+            Changes sync immediately to POS mobile &amp; reports
+          </p>
+          <div className="flex items-center gap-2 ml-auto">
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="station-form"
+              variant="aurora"
+              size="sm"
+              loading={loading}
+            >
+              <Save className="w-3.5 h-3.5" />
+              {isEditing ? "Save Changes" : "Create Station"}
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <form id="station-form" onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5">
+        {/* Identity Section */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-4 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-700">
+            <Sparkles className="w-3.5 h-3.5 text-emerald-500" /> Station Identity
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Code</label>
+              <div className="relative">
+                <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={formData.station_code}
+                  readOnly
+                  className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-sm font-bold text-slate-600 cursor-not-allowed"
+                />
+              </div>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Name *</label>
+              <div className="relative">
+                <Building2 className="w-4 h-4 text-blue-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={formData.station_name}
+                  onChange={(e) => setFormData({ ...formData, station_name: e.target.value })}
+                  placeholder="e.g., Westlands Flagship Station"
+                  className={inputCls}
+                  required
+                />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1.5">Physical Address</label>
+            <div className="relative">
+              <MapPin className="w-4 h-4 text-emerald-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={formData.physical_address}
+                onChange={(e) => setFormData({ ...formData, physical_address: e.target.value })}
+                placeholder="Highway / Road / Plot reference"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">City / Town</label>
+              <div className="relative">
+                <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={formData.city}
+                  onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+                  placeholder="e.g. Eldoret"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">County</label>
+              <div className="relative">
+                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={formData.county}
+                  onChange={(e) => setFormData({ ...formData, county: e.target.value })}
+                  placeholder="e.g. Uasin Gishu"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Region</label>
+              <div className="relative">
+                <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={formData.region}
+                  onChange={(e) => setFormData({ ...formData, region: e.target.value })}
+                  placeholder="e.g. Rift Valley"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Contact & Manager Section */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-4 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-700">
+            <UserCheck className="w-3.5 h-3.5 text-emerald-600" /> Operations Contact &amp; Manager
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Phone</label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="tel"
+                  value={formData.station_phone}
+                  onChange={(e) => setFormData({ ...formData, station_phone: e.target.value })}
+                  placeholder="+254 712 345 678"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Email</label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  value={formData.station_email}
+                  onChange={(e) => setFormData({ ...formData, station_email: e.target.value })}
+                  placeholder="station@alphaenergy.co.ke"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Manager Name</label>
+              <div className="relative">
+                <UserCheck className="w-4 h-4 text-blue-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={formData.manager_name}
+                  onChange={(e) => setFormData({ ...formData, manager_name: e.target.value })}
+                  placeholder="Assigned Station Manager"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Manager Phone</label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-blue-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="tel"
+                  value={formData.manager_phone}
+                  onChange={(e) => setFormData({ ...formData, manager_phone: e.target.value })}
+                  placeholder="+254 720 316 175"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Status Switches */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {[
+            {
+              key: "is_active" as const,
+              title: "Active Status",
+              desc: "Enable forecourt operations",
+              icon: CheckCircle2,
+              activeTone: "border-emerald-300 bg-emerald-50/70",
+              switchCls: "peer-checked:bg-emerald-500",
+              iconCls: "text-emerald-600 bg-emerald-100",
+            },
+            {
+              key: "is_online" as const,
+              title: "Cloud Online",
+              desc: "Accept live POS & M-Pesa",
+              icon: Wifi,
+              activeTone: "border-blue-300 bg-blue-50/70",
+              switchCls: "peer-checked:bg-blue-600",
+              iconCls: "text-blue-600 bg-blue-100",
+            },
+            {
+              key: "is_24_hours" as const,
+              title: "24/7 Service",
+              desc: "Continuous night shifts",
+              icon: Clock,
+              activeTone: "border-indigo-300 bg-indigo-50/70",
+              switchCls: "peer-checked:bg-indigo-600",
+              iconCls: "text-indigo-600 bg-indigo-100",
+            },
+          ].map((item) => {
+            const Icon = item.icon
+            const checked = formData[item.key]
+            return (
+              <div
+                key={item.key}
+                className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-2 ${
+                  checked ? item.activeTone : "bg-white border-slate-200/80"
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${item.iconCls}`}>
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
+                    <p className="text-[10px] text-slate-500 truncate">{item.desc}</p>
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => setFormData({ ...formData, [item.key]: e.target.checked })}
+                    className="sr-only peer"
+                  />
+                  <div
+                    className={`w-10 h-5 bg-slate-300 rounded-full peer ${item.switchCls} after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5`}
+                  />
+                </label>
+              </div>
+            )
+          })}
+        </div>
+      </form>
+    </UltraModalShell>
+  )
+}
+
+// ==================== VIEW STATION INSPECTOR MODAL (ULTRA MODAL SHELL) ====================
+
+function ViewStationModal({
+  station,
+  telemetry,
+  onEdit,
+  onClose,
+}: {
+  station: Station
+  telemetry: StationTelemetry
+  onEdit: () => void
+  onClose: () => void
+}) {
+  return (
+    <UltraModalShell
+      open={true}
+      onClose={onClose}
+      maxWidth="max-w-3xl"
+      gradient="linear-gradient(135deg, #041d29 0%, #071b45 50%, #1d4ed8 100%)"
+      icon={<Building2 className="w-5 h-5 text-emerald-300" />}
+      title={station.station_name}
+      subtitle={`${station.city || station.physical_address || "Forecourt Station"} · Code ${station.station_code}`}
+      badge={
+        <span
+          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+            station.is_online
+              ? "bg-emerald-400/20 text-emerald-200 border-emerald-300/40"
+              : "bg-rose-400/20 text-rose-200 border-rose-300/40"
+          }`}
+        >
+          {station.is_online ? "ONLINE" : "OFFLINE"}
+        </span>
+      }
+      footer={
+        <>
+          <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
+            <Clock className="w-3.5 h-3.5 text-blue-600" />
+            <span>{station.is_24_hours ? "24/7 Continuous Service" : "Day & Evening Schedule"}</span>
+          </div>
+          <div className="flex items-center gap-2 ml-auto">
+            <Button variant="outline" size="sm" onClick={() => window.print()}>
+              <Printer className="w-3.5 h-3.5" /> Print Sheet
+            </Button>
+            <Button variant="aurora" size="sm" onClick={onEdit}>
+              <Edit className="w-3.5 h-3.5" /> Edit Station
+            </Button>
+            <Button variant="outline" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <div className="p-5 sm:p-6 space-y-5">
+        {/* Top Live Telemetry Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[
+            { label: "Dispenser Pumps", value: `${telemetry.activePumps}/${telemetry.pumps.length}`, sub: "Active nozzles", tone: "bg-blue-50 border-blue-100 text-blue-700" },
+            { label: "Live Open Shifts", value: `${telemetry.openShifts}`, sub: telemetry.openShifts > 0 ? "Active now" : "Idle", tone: "bg-emerald-50 border-emerald-100 text-emerald-700" },
+            { label: "Total Revenue", value: fmtCompact(telemetry.totalSales), sub: `Today: ${fmtCompact(telemetry.todaySales)}`, tone: "bg-indigo-50 border-indigo-100 text-indigo-700" },
+            { label: "Available Tank Stock", value: `${telemetry.totalAvailableLiters.toLocaleString()} L`, sub: `${telemetry.stockPercent.toFixed(0)}% remaining`, tone: telemetry.hasLowStock ? "bg-rose-50 border-rose-200 text-rose-700" : "bg-cyan-50 border-cyan-100 text-cyan-700" },
+          ].map((kpi) => (
+            <div key={kpi.label} className={`p-3.5 rounded-2xl border ${kpi.tone}`}>
+              <p className="text-[10px] font-bold uppercase tracking-wider opacity-75">{kpi.label}</p>
+              <p className="text-lg font-black mt-0.5">{kpi.value}</p>
+              <p className="text-[11px] font-medium opacity-80">{kpi.sub}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Location & Contact Directory */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-sm">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-blue-600" /> Location Coordinates
+            </h4>
+            <div className="space-y-1.5 text-xs text-slate-700">
+              <p><span className="font-semibold text-slate-500">Address:</span> {station.physical_address || "—"}</p>
+              <p><span className="font-semibold text-slate-500">City / County:</span> {[station.city, station.county].filter(Boolean).join(", ") || "—"}</p>
+              <p><span className="font-semibold text-slate-500">Region:</span> {station.region || "—"}</p>
+            </div>
+          </div>
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-sm">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-emerald-600" /> Management Contact
+            </h4>
+            <div className="space-y-1.5 text-xs text-slate-700">
+              <p><span className="font-semibold text-slate-500">Manager:</span> {station.manager_name || "Unassigned"}</p>
+              <p><span className="font-semibold text-slate-500">Manager Phone:</span> {station.manager_phone || "—"}</p>
+              <p><span className="font-semibold text-slate-500">Station Desk:</span> {[station.station_phone, station.station_email].filter(Boolean).join(" · ") || "—"}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Pumps Assigned */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <Fuel className="w-3.5 h-3.5 text-blue-600" /> Assigned Dispensers ({telemetry.pumps.length})
+            </h4>
+            <Link
+              href="/dashboard/station-pumps"
+              className="text-xs font-bold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              Configure Pumps <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+          {telemetry.pumps.length === 0 ? (
+            <p className="text-xs text-slate-400 italic">No dispensers registered for this station yet.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {telemetry.pumps.map((pump) => {
+                const fc = pump.fuel_type?.color_code || "#3b82f6"
+                return (
+                  <div
+                    key={pump.pump_id}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                      pump.is_active ? "bg-[#f8faff] border-slate-200 text-slate-800" : "bg-slate-100 border-slate-200 opacity-60"
+                    }`}
+                  >
+                    <Fuel className="w-3.5 h-3.5" style={{ color: fc }} />
+                    <span>{pump.pump_name}</span>
+                    {pump.fuel_type && (
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                        style={{ backgroundColor: `${fc}20`, color: fc }}
+                      >
+                        {pump.fuel_type.fuel_name}
+                      </span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Fuel Stock Breakdown */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+            <Droplet className="w-3.5 h-3.5 text-emerald-600" /> Underground Tank Stock Breakdown
+          </h4>
+          {telemetry.fuelStock.length === 0 ? (
+            <p className="text-xs text-slate-400 italic">No refills or fuel sales recorded yet.</p>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {telemetry.fuelStock.map((fs) => (
+                <div key={fs.fuel_type_id} className="rounded-2xl border border-slate-200/80 bg-[#f8fbff] p-3.5">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="w-3 h-3 rounded-full" style={{ backgroundColor: fs.color_code }} />
+                      <span className="font-bold text-xs text-slate-900">{fs.fuel_name}</span>
+                    </div>
+                    {fs.isLow && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">LOW</span>
+                    )}
+                  </div>
+                  <div className="w-full h-2 bg-slate-200/80 rounded-full mb-2.5 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{
+                        width: `${Math.max(0, Math.min(100, fs.percent))}%`,
+                        backgroundColor: fs.isLow ? "#ef4444" : fs.color_code,
+                      }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+                    <div className="bg-emerald-50 border border-emerald-100 rounded-lg p-1.5">
+                      <p className="font-semibold text-emerald-700">Purchased</p>
+                      <p className="font-bold text-slate-900 mt-0.5">{fs.purchased.toLocaleString()} L</p>
+                    </div>
+                    <div className="bg-amber-50 border border-amber-100 rounded-lg p-1.5">
+                      <p className="font-semibold text-amber-700">Sold</p>
+                      <p className="font-bold text-slate-900 mt-0.5">{fs.sold.toLocaleString()} L</p>
+                    </div>
+                    <div className={`${fs.isLow ? "bg-rose-50 border-rose-200" : "bg-blue-50 border-blue-100"} border rounded-lg p-1.5`}>
+                      <p className={`font-semibold ${fs.isLow ? "text-rose-700" : "text-blue-700"}`}>Avail</p>
+                      <p className="font-bold text-slate-900 mt-0.5">{fs.available.toLocaleString()} L</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </UltraModalShell>
+  )
+}
+
+// ==================== ULTRA EXPANDABLE FUEL & PUMP PANEL ====================
+
+function StationTelemetryDrawer({
+  telemetry,
+}: {
+  telemetry: StationTelemetry
+}) {
+  return (
+    <div className="space-y-4">
+      {telemetry.pumps.length > 0 && (
+        <div>
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2 flex items-center gap-1.5">
+            <Fuel className="w-3.5 h-3.5 text-blue-600" /> Forecourt Dispensers ({telemetry.pumps.length})
+          </h4>
+          <div className="flex flex-wrap gap-2">
+            {telemetry.pumps.map((pump) => {
+              const fc = pump.fuel_type?.color_code || "#3B82F6"
+              return (
+                <div
+                  key={pump.pump_id}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                    pump.is_active ? "bg-white border-slate-200 text-slate-800 shadow-sm" : "bg-slate-100 border-slate-200 opacity-60"
+                  }`}
+                >
+                  <Fuel className="w-3.5 h-3.5" style={{ color: fc }} />
+                  <span>{pump.pump_name}</span>
+                  {pump.fuel_type && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                      style={{ backgroundColor: `${fc}20`, color: fc }}
+                    >
+                      {pump.fuel_type.fuel_name}
+                    </span>
+                  )}
+                  {!pump.is_active && <span className="text-rose-600 text-[10px]">Inactive</span>}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5 flex items-center gap-1.5">
+          <Droplet className="w-3.5 h-3.5 text-emerald-600" /> Underground Tank Stock Breakdown
+        </h4>
+        {telemetry.fuelStock.length === 0 ? (
+          <p className="text-xs text-slate-400 italic">No refills or fuel sales recorded for this station yet.</p>
+        ) : (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {telemetry.fuelStock.map((fs) => (
+              <div
+                key={fs.fuel_type_id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm hover:shadow-md transition-shadow"
+              >
+                <div className="flex items-center justify-between mb-2.5">
+                  <div className="flex items-center gap-2">
+                    <div className="w-3 h-3 rounded-full" style={{ backgroundColor: fs.color_code }} />
+                    <span className="font-bold text-sm text-slate-900">{fs.fuel_name}</span>
+                  </div>
+                  {fs.isLow ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 bg-rose-100 text-rose-700 rounded-full border border-rose-200">
+                      LOW STOCK
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold text-slate-500">{fs.percent.toFixed(0)}%</span>
+                  )}
+                </div>
+
+                <div className="w-full h-2 bg-slate-100 rounded-full mb-3 overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, fs.percent))}%`,
+                      backgroundColor: fs.isLow ? "#EF4444" : fs.color_code,
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-2">
+                    <p className="text-[10px] font-semibold text-emerald-700 uppercase">Purchased</p>
+                    <p className="text-xs sm:text-sm font-bold text-emerald-900 mt-0.5">{fs.purchased.toLocaleString()} L</p>
+                  </div>
+                  <div className="bg-amber-50 border border-amber-100 rounded-xl p-2">
+                    <p className="text-[10px] font-semibold text-amber-700 uppercase">Sold</p>
+                    <p className="text-xs sm:text-sm font-bold text-amber-900 mt-0.5">{fs.sold.toLocaleString()} L</p>
+                  </div>
+                  <div className={`rounded-xl p-2 border ${fs.isLow ? "bg-rose-50 border-rose-200" : "bg-blue-50 border-blue-100"}`}>
+                    <p className={`text-[10px] font-semibold uppercase ${fs.isLow ? "text-rose-700" : "text-blue-700"}`}>Available</p>
+                    <p className={`text-xs sm:text-sm font-bold mt-0.5 ${fs.isLow ? "text-rose-900" : "text-blue-900"}`}>{fs.available.toLocaleString()} L</p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ==================== ULTRA EXECUTIVE STATION CARD ====================
+
+function UltraStationCard({
+  station,
+  telemetry,
+  isExpanded,
+  onToggleExpand,
+  onToggleOnline,
+  onView,
+  onEdit,
+  onDelete,
+}: {
+  station: Station
+  telemetry: StationTelemetry
+  isExpanded: boolean
+  onToggleExpand: () => void
+  onToggleOnline: () => void
+  onView: () => void
+  onEdit: () => void
+  onDelete: () => void
+}) {
+  const accentGrad = station.is_online
+    ? "linear-gradient(90deg, #10b981 0%, #2563eb 100%)"
+    : "linear-gradient(90deg, #e11d48 0%, #f59e0b 100%)"
+
+  return (
+    <div className="group bg-white/95 backdrop-blur-xl rounded-[22px] border border-white shadow-[0_4px_24px_rgba(20,50,120,0.06),0_1px_3px_rgba(0,0,0,0.03)] hover:shadow-[0_14px_36px_rgba(20,50,120,0.13)] hover:-translate-y-0.5 transition-all duration-200 overflow-hidden relative flex flex-col justify-between">
+      <div className="h-1 w-full" style={{ background: accentGrad }} />
+
+      <div className="p-4 sm:p-5 space-y-3.5">
+        {/* Card Header */}
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shadow-md shrink-0"
+              style={{
+                background: station.is_online
+                  ? "linear-gradient(135deg, #059669 0%, #0d9488 52%, #071b45 100%)"
+                  : "linear-gradient(135deg, #475569 0%, #0f172a 100%)",
+              }}
+            >
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="font-bold text-sm sm:text-base text-slate-900 truncate">{station.station_name}</h3>
+                <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-bold">
+                  {station.station_code}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 flex items-center gap-1 truncate mt-0.5">
+                <MapPin className="w-3 h-3 text-blue-500 shrink-0" />
+                {station.city || station.physical_address || "Location not set"}
+                {station.region ? ` · ${station.region}` : ""}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleOnline}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition shrink-0 ${
+              station.is_online
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                : "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+            }`}
+            title="Click to toggle online status"
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${station.is_online ? "bg-emerald-500 animate-pulse" : "bg-rose-500"}`} />
+            {station.is_online ? "Online" : "Offline"}
+          </button>
+        </div>
+
+        {/* 4 Telemetry Tiles */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="p-2.5 rounded-xl bg-[#f8faff] border border-slate-100 text-center">
+            <p className="text-[10px] text-slate-400 font-semibold">Pumps</p>
+            <p className="text-xs font-bold text-slate-800 mt-0.5">
+              {telemetry.activePumps}/{telemetry.pumps.length}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[#f8faff] border border-slate-100 text-center">
+            <p className="text-[10px] text-slate-400 font-semibold">Open Shifts</p>
+            <p className="text-xs font-bold text-emerald-700 mt-0.5">{telemetry.openShifts} Live</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-100 text-center">
+            <p className="text-[10px] text-blue-600 font-semibold">Revenue</p>
+            <p className="text-xs font-bold text-blue-900 mt-0.5 truncate">{fmtCompact(telemetry.totalSales)}</p>
+          </div>
+          <div
+            className={`p-2.5 rounded-xl border text-center ${
+              telemetry.hasLowStock ? "bg-rose-50/80 border-rose-200" : "bg-emerald-50/60 border-emerald-100"
+            }`}
+          >
+            <p className={`text-[10px] font-semibold ${telemetry.hasLowStock ? "text-rose-600" : "text-emerald-700"}`}>
+              Stock Avail
+            </p>
+            <p className={`text-xs font-bold mt-0.5 truncate ${telemetry.hasLowStock ? "text-rose-900" : "text-emerald-900"}`}>
+              {telemetry.totalAvailableLiters.toLocaleString()} L
+            </p>
+          </div>
+        </div>
+
+        {/* Manager + Badges Strip */}
+        <div className="p-2.5 rounded-xl bg-slate-50/85 border border-slate-200/60 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <UserCheck className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span className="font-semibold text-slate-700 truncate">
+              {station.manager_name || "No Manager Assigned"}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {station.is_24_hours && (
+              <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold">24H</span>
+            )}
+            {telemetry.hasLowStock && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold inline-flex items-center gap-0.5">
+                <AlertTriangle className="w-2.5 h-2.5" /> Low
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Action Strip */}
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition inline-flex items-center gap-1 border ${
+              isExpanded
+                ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                : "bg-[#f4f8ff] text-blue-700 border-blue-200 hover:bg-blue-100"
+            }`}
+          >
+            <Droplet className="w-3.5 h-3.5" />
+            <span>{isExpanded ? "Hide Tanks" : "Fuel & Pumps"}</span>
+            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onView}
+              className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
+              title="Inspect Station"
+            >
+              <Eye className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onEdit}
+              className="p-2 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-600 transition"
+              title="Edit Station"
+            >
+              <Edit className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onDelete}
+              className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
+              title="Delete Station"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Fuel & Pumps Drawer inside card */}
+        {isExpanded && (
+          <div className="pt-3 border-t border-slate-200/70">
+            <StationTelemetryDrawer telemetry={telemetry} />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ==================== MAIN EXECUTIVE STATIONS PAGE ====================
+
+export default function StationsPage() {
+  const [stations, setStations] = useState<Station[]>([])
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
+  const [selectedRegion, setSelectedRegion] = useState<string>("all")
+  const [viewMode, setViewMode] = useState<ViewMode>("both")
+  const [sortKey, setSortKey] = useState<SortKey>("station_name")
+  const [sortAsc, setSortAsc] = useState(true)
+  const [currentPage, setCurrentPage] = useState(1)
+  const [rowsPerPage, setRowsPerPage] = useState(10)
+
+  const [showFormModal, setShowFormModal] = useState(false)
+  const [showViewModal, setShowViewModal] = useState(false)
+  const [selectedStation, setSelectedStation] = useState<Station | null>(null)
+
+  const [expandedStations, setExpandedStations] = useState<Set<number>>(new Set())
+  const [stationPumps, setStationPumps] = useState<StationPump[]>([])
+  const [pumpShifts, setPumpShifts] = useState<PumpShiftItem[]>([])
+  const [fuelRefills, setFuelRefills] = useState<FuelRefill[]>([])
+  const [salesRecords, setSalesRecords] = useState<SaleRecord[]>([])
+  const [fuelTypes, setFuelTypes] = useState<FuelTypeInfo[]>([])
+
+  const fetchStations = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true)
+    else setLoading(true)
+
+    try {
+      if (isSupabaseConfigured() && supabase) {
+        const [stationsRes, pumpsRes, shiftsRes, refillsRes, salesRes, fuelTypesRes] = await Promise.all([
+          supabase.from("stations").select("*").order("station_name"),
+          supabase
+            .from("pumps")
+            .select("pump_id, pump_name, station_id, fuel_type_id, is_active, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code)"),
+          supabase.from("pump_shifts").select("pump_shift_id, station_id, is_closed").eq("is_closed", false),
+          supabase.from("fuel_refills").select("station_id, fuel_type_id, quantity_liters"),
+          supabase.from("sales").select("station_id, fuel_type_id, liters_sold, amount, total_amount, payment_method, transaction_status, created_at"),
+          supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
+        ])
+
+        if (stationsRes.error) throw stationsRes.error
+        setStations(stationsRes.data || [])
+        const normalizedPumps = (pumpsRes.data || []).map((p: any) => ({
+          ...p,
+          fuel_type: Array.isArray(p.fuel_type) ? p.fuel_type[0] : p.fuel_type,
+        }))
+        setStationPumps(normalizedPumps)
+        setPumpShifts((shiftsRes.data || []) as PumpShiftItem[])
+        setFuelRefills((refillsRes.data || []) as FuelRefill[])
+        setSalesRecords((salesRes.data || []) as SaleRecord[])
+        setFuelTypes((fuelTypesRes.data || []) as FuelTypeInfo[])
+      } else {
+        toast.error("Database not configured", "Please configure Supabase")
+        setStations([])
+      }
+    } catch (error) {
+      console.error("Error fetching stations:", error)
+      toast.error("Error", "Failed to load stations")
+      setStations([])
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchStations(false)
+  }, [fetchStations])
+
+  const handleSaveStation = async (data: Partial<Station>) => {
+    if (!supabase) throw new Error("Database not configured")
+
+    if (selectedStation) {
+      const { error } = await supabase.from("stations").update(data).eq("station_id", selectedStation.station_id)
+      if (error) throw error
+      toast.success("Station Updated", `${data.station_name} has been updated`)
+    } else {
+      const { error } = await supabase.from("stations").insert([data])
+      if (error) throw error
+      toast.success("Station Created", `${data.station_name} has been added`)
+    }
+    fetchStations(true)
+  }
+
+  const handleDeleteStation = async (station: Station) => {
+    if (!confirm(`Are you sure you want to delete "${station.station_name}"?`)) return
+    try {
+      if (!supabase) throw new Error("Database not configured")
+      const { error } = await supabase.from("stations").delete().eq("station_id", station.station_id)
+      if (error) throw error
+      toast.success("Station Deleted", station.station_name)
+      fetchStations(true)
+    } catch (error: unknown) {
+      toast.error("Error", error instanceof Error ? error.message : "Failed to delete")
+    }
+  }
+
+  const handleToggleOnline = async (station: Station) => {
+    try {
+      if (!supabase) throw new Error("Database not configured")
+      const newStatus = !station.is_online
+      const { error } = await supabase
+        .from("stations")
+        .update({ is_online: newStatus })
+        .eq("station_id", station.station_id)
+      if (error) throw error
+      toast.success(newStatus ? "Station Online" : "Station Offline", station.station_name)
+      fetchStations(true)
+    } catch (error: unknown) {
+      toast.error("Error", error instanceof Error ? error.message : "Failed to update")
+    }
+  }
+
+  const toggleExpand = (stationId: number) => {
+    setExpandedStations((prev) => {
+      const next = new Set(prev)
+      if (next.has(stationId)) next.delete(stationId)
+      else next.add(stationId)
+      return next
+    })
+  }
+
+  // Compute complete real-time telemetry for every station cleanly
+  const telemetryByStation = useMemo(() => {
+    const todayStr = new Date().toISOString().split("T")[0]
+    const map: Record<number, StationTelemetry> = {}
+
+    for (const st of stations) {
+      const sid = st.station_id
+      const pumps = stationPumps.filter((p) => p.station_id === sid)
+      const activePumps = pumps.filter((p) => p.is_active).length
+      const openShifts = pumpShifts.filter((s) => s.station_id === sid && !s.is_closed).length
+      const stRefills = fuelRefills.filter((r) => r.station_id === sid)
+      const stSales = salesRecords.filter((s) => s.station_id === sid)
+
+      let totalSales = 0
+      let todaySales = 0
+      let mpesaSales = 0
+      let totalLiters = 0
+
+      for (const s of stSales) {
+        const amt = s.amount || s.total_amount || 0
+        totalSales += amt
+        totalLiters += s.liters_sold || 0
+        if (s.created_at && s.created_at.startsWith(todayStr)) todaySales += amt
+        if (s.payment_method === "mpesa" || s.transaction_status === "SUCCESS") mpesaSales += amt
+      }
+
+      const ftIds = new Set<number>()
+      stRefills.forEach((r) => ftIds.add(r.fuel_type_id))
+      stSales.forEach((s) => {
+        if (s.fuel_type_id) ftIds.add(s.fuel_type_id)
+      })
+      pumps.forEach((p) => {
+        if (p.fuel_type_id) ftIds.add(p.fuel_type_id)
+      })
+
+      const fuelStock: FuelStockItem[] = Array.from(ftIds)
+        .map((ftId) => {
+          const ft = fuelTypes.find((f) => f.fuel_type_id === ftId)
+          const purchased = stRefills
+            .filter((r) => r.fuel_type_id === ftId)
+            .reduce((sum, r) => sum + (r.quantity_liters || 0), 0)
+
+          let sold = 0
+          for (const s of stSales.filter((x) => x.fuel_type_id === ftId)) {
+            if (s.liters_sold && s.liters_sold > 0) sold += s.liters_sold
+            else if (ft?.price_per_liter && ft.price_per_liter > 0) {
+              sold += (s.amount || s.total_amount || 0) / ft.price_per_liter
+            }
+          }
+
+          const available = Math.round((purchased - sold) * 100) / 100
+          const percent = purchased > 0 ? Math.max(0, Math.min(100, (available / purchased) * 100)) : 0
+          const isLow = purchased > 0 && percent < 20
+
+          return {
+            fuel_type_id: ftId,
+            fuel_name: ft?.fuel_name || `Fuel #${ftId}`,
+            color_code: ft?.color_code || "#3B82F6",
+            purchased: Math.round(purchased * 100) / 100,
+            sold: Math.round(sold * 100) / 100,
+            available,
+            percent,
+            isLow,
+          }
+        })
+        .sort((a, b) => a.fuel_name.localeCompare(b.fuel_name))
+
+      const totalPurchasedLiters = fuelStock.reduce((acc, f) => acc + f.purchased, 0)
+      const totalAvailableLiters = Math.round(fuelStock.reduce((acc, f) => acc + f.available, 0))
+      const stockPercent =
+        totalPurchasedLiters > 0 ? Math.max(0, Math.min(100, (totalAvailableLiters / totalPurchasedLiters) * 100)) : 0
+
+      map[sid] = {
+        pumps,
+        activePumps,
+        openShifts,
+        totalSales,
+        todaySales,
+        mpesaSales,
+        totalLiters,
+        fuelStock,
+        totalPurchasedLiters,
+        totalAvailableLiters,
+        stockPercent,
+        hasLowStock: fuelStock.some((f) => f.isLow),
+      }
+    }
+
+    return map
+  }, [stations, stationPumps, pumpShifts, fuelRefills, salesRecords, fuelTypes])
+
+  // Network-wide Rollup Metrics
+  const networkMetrics = useMemo(() => {
+    const total = stations.length
+    const online = stations.filter((s) => s.is_online).length
+    const active = stations.filter((s) => s.is_active).length
+    const is24h = stations.filter((s) => s.is_24_hours).length
+    const lowStockStations = stations.filter((s) => telemetryByStation[s.station_id]?.hasLowStock).length
+    const totalPumps = stationPumps.length
+    const activePumps = stationPumps.filter((p) => p.is_active).length
+    const openShiftsCount = pumpShifts.length
+    const totalRevenue = Object.values(telemetryByStation).reduce((acc, t) => acc + t.totalSales, 0)
+    const todayRevenue = Object.values(telemetryByStation).reduce((acc, t) => acc + t.todaySales, 0)
+
+    return {
+      total,
+      online,
+      offline: total - online,
+      active,
+      is24h,
+      lowStockStations,
+      totalPumps,
+      activePumps,
+      openShiftsCount,
+      totalRevenue,
+      todayRevenue,
+    }
+  }, [stations, stationPumps, pumpShifts, telemetryByStation])
+
+  const regions = useMemo(() => {
+    const unique = Array.from(new Set(stations.map((s) => s.region).filter(Boolean) as string[]))
+    return unique.sort()
+  }, [stations])
+
+  // Filter + Sort
+  const filteredAndSorted = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    const filtered = stations.filter((st) => {
+      const tel = telemetryByStation[st.station_id]
+      const matchesQ =
+        !q ||
+        st.station_name.toLowerCase().includes(q) ||
+        st.station_code.toLowerCase().includes(q) ||
+        (st.city || "").toLowerCase().includes(q) ||
+        (st.county || "").toLowerCase().includes(q) ||
+        (st.region || "").toLowerCase().includes(q) ||
+        (st.manager_name || "").toLowerCase().includes(q)
+
+      const matchesRegion = selectedRegion === "all" || st.region === selectedRegion
+
+      const matchesStatus =
+        statusFilter === "all"
+          ? true
+          : statusFilter === "online"
+          ? st.is_online
+          : statusFilter === "offline"
+          ? !st.is_online
+          : statusFilter === "24h"
+          ? st.is_24_hours
+          : !!tel?.hasLowStock
+
+      return matchesQ && matchesRegion && matchesStatus
     })
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault()
-        if (!formData.station_name) {
-            toast.error("Error", "Station name is required")
-            return
-        }
-        setLoading(true)
-        try {
-            await onSave(formData)
-            onClose()
-        } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to save"
-            toast.error("Error", errorMessage)
-        }
-        setLoading(false)
+    return [...filtered].sort((a, b) => {
+      const ta = telemetryByStation[a.station_id]
+      const tb = telemetryByStation[b.station_id]
+      let cmp = 0
+      switch (sortKey) {
+        case "pumps":
+          cmp = (ta?.pumps.length || 0) - (tb?.pumps.length || 0)
+          break
+        case "open_shifts":
+          cmp = (ta?.openShifts || 0) - (tb?.openShifts || 0)
+          break
+        case "stock":
+          cmp = (ta?.totalAvailableLiters || 0) - (tb?.totalAvailableLiters || 0)
+          break
+        case "revenue":
+          cmp = (ta?.totalSales || 0) - (tb?.totalSales || 0)
+          break
+        case "status":
+          cmp = Number(a.is_online) - Number(b.is_online)
+          break
+        default:
+          cmp = a.station_name.localeCompare(b.station_name)
+      }
+      return sortAsc ? cmp : -cmp
+    })
+  }, [stations, searchQuery, selectedRegion, statusFilter, telemetryByStation, sortKey, sortAsc])
+
+  const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / rowsPerPage))
+  const paginatedStations = useMemo(() => {
+    const start = (currentPage - 1) * rowsPerPage
+    return filteredAndSorted.slice(start, start + rowsPerPage)
+  }, [filteredAndSorted, currentPage, rowsPerPage])
+
+  const handleSort = (key: SortKey) => {
+    if (sortKey === key) setSortAsc((v) => !v)
+    else {
+      setSortKey(key)
+      setSortAsc(key === "station_name")
     }
+  }
 
-    return (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-                <div className="p-6 border-b border-gray-100">
-                    <div className="flex items-center justify-between">
-                        <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                            {isEditing ? <Edit className="w-5 h-5 text-blue-600" /> : <Plus className="w-5 h-5 text-green-600" />}
-                            {isEditing ? "✏️ Edit Station" : "➕ Add New Station"}
-                        </h2>
-                        <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
-                            <X className="w-5 h-5 text-gray-500" />
-                        </button>
-                    </div>
+  const handleExportCsv = () => {
+    if (filteredAndSorted.length === 0) {
+      toast.error("No Data", "No stations match your active filters")
+      return
+    }
+    const headers = [
+      "Code",
+      "Station_Name",
+      "City",
+      "County",
+      "Region",
+      "Manager",
+      "Station_Phone",
+      "Online",
+      "24_Hours",
+      "Total_Pumps",
+      "Open_Shifts",
+      "Available_Stock_Liters",
+      "Total_Revenue_KES",
+    ]
+    const rows = [
+      headers.join(","),
+      ...filteredAndSorted.map((st) => {
+        const tel = telemetryByStation[st.station_id]
+        return [
+          `"${st.station_code}"`,
+          `"${st.station_name}"`,
+          `"${st.city || ""}"`,
+          `"${st.county || ""}"`,
+          `"${st.region || ""}"`,
+          `"${st.manager_name || ""}"`,
+          `"${st.station_phone || ""}"`,
+          st.is_online ? "ONLINE" : "OFFLINE",
+          st.is_24_hours ? "YES" : "NO",
+          tel?.pumps.length || 0,
+          tel?.openShifts || 0,
+          tel?.totalAvailableLiters || 0,
+          tel?.totalSales || 0,
+        ].join(",")
+      }),
+    ]
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = `alpha-energy-stations-${new Date().toISOString().split("T")[0]}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    toast.success("CSV Exported", `${filteredAndSorted.length} stations exported`)
+  }
+
+  const emptyTelemetry: StationTelemetry = {
+    pumps: [],
+    activePumps: 0,
+    openShifts: 0,
+    totalSales: 0,
+    todaySales: 0,
+    mpesaSales: 0,
+    totalLiters: 0,
+    fuelStock: [],
+    totalPurchasedLiters: 0,
+    totalAvailableLiters: 0,
+    stockPercent: 0,
+    hasLowStock: false,
+  }
+
+  return (
+    <DashboardLayout>
+      <div className="space-y-4 sm:space-y-5">
+        {/* 1. EXECUTIVE PEARL COMMAND HEADER BAR */}
+        <div className="bg-white/95 backdrop-blur-xl border border-white rounded-[24px] p-4 sm:p-5 shadow-[0_6px_28px_rgba(15,40,90,0.07)] space-y-3.5 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(16,185,129,0.28)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #041d29 0%, #071b45 48%, #059669 100%)" }}
+              >
+                <Building2 className="w-6 h-6 text-emerald-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+                    Station Network Command Center
+                  </h1>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    {networkMetrics.online}/{networkMetrics.total} Online
+                  </span>
                 </div>
-
-                <form onSubmit={handleSubmit} className="p-6 space-y-5">
-                    {/* Station Code & Name */}
-                    <div className="grid grid-cols-2 gap-4">
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">🏷️ Station Code (Auto)</label>
-                            <input
-                                type="text"
-                                value={formData.station_code}
-                                readOnly
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl bg-gray-100 text-gray-600 cursor-not-allowed"
-                            />
-                            <p className="text-xs text-gray-500 mt-1">Auto-generated</p>
-                        </div>
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">🏢 Station Name *</label>
-                            <input
-                                type="text"
-                                value={formData.station_name}
-                                onChange={(e) => setFormData({ ...formData, station_name: e.target.value })}
-                                placeholder="e.g., Westlands Station"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                                required
-                            />
-                        </div>
-                    </div>
-
-                    {/* Address */}
-                    <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-2">📍 Physical Address</label>
-                        <input
-                            type="text"
-                            value={formData.physical_address}
-                            onChange={(e) => setFormData({ ...formData, physical_address: e.target.value })}
-                            placeholder="Enter street address"
-                            className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                        />
-                    </div>
-
-                    {/* City, County, Region */}
-                    <div className="grid grid-cols-3 gap-4">
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">🏙️ City</label>
-                            <input
-                                type="text"
-                                value={formData.city}
-                                onChange={(e) => setFormData({ ...formData, city: e.target.value })}
-                                placeholder="City"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">📍 County</label>
-                            <input
-                                type="text"
-                                value={formData.county}
-                                onChange={(e) => setFormData({ ...formData, county: e.target.value })}
-                                placeholder="County"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">🗺️ Region</label>
-                            <input
-                                type="text"
-                                value={formData.region}
-                                onChange={(e) => setFormData({ ...formData, region: e.target.value })}
-                                placeholder="Region"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                    </div>
-
-                    {/* Contact */}
-                    <div className="grid grid-cols-2 gap-4">
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">📞 Station Phone</label>
-                            <input
-                                type="tel"
-                                value={formData.station_phone}
-                                onChange={(e) => setFormData({ ...formData, station_phone: e.target.value })}
-                                placeholder="+254712345678"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">📧 Station Email</label>
-                            <input
-                                type="email"
-                                value={formData.station_email}
-                                onChange={(e) => setFormData({ ...formData, station_email: e.target.value })}
-                                placeholder="station@example.com"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                    </div>
-
-                    {/* Manager */}
-                    <div className="grid grid-cols-2 gap-4">
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">👤 Manager Name</label>
-                            <input
-                                type="text"
-                                value={formData.manager_name}
-                                onChange={(e) => setFormData({ ...formData, manager_name: e.target.value })}
-                                placeholder="Manager name"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">📱 Manager Phone</label>
-                            <input
-                                type="tel"
-                                value={formData.manager_phone}
-                                onChange={(e) => setFormData({ ...formData, manager_phone: e.target.value })}
-                                placeholder="+254712345678"
-                                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                            />
-                        </div>
-                    </div>
-
-                    {/* Status Toggles */}
-                    <div className="grid grid-cols-3 gap-4">
-                        <div className="flex items-center justify-between p-4 bg-gray-50 rounded-xl">
-                            <div>
-                                <p className="font-semibold text-gray-900 text-sm">🟢 Active</p>
-                            </div>
-                            <label className="relative inline-flex items-center cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    checked={formData.is_active}
-                                    onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
-                                    className="sr-only peer"
-                                />
-                                <div className="w-11 h-6 bg-gray-300 peer-focus:ring-2 peer-focus:ring-blue-300 rounded-full peer peer-checked:bg-green-500 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full"></div>
-                            </label>
-                        </div>
-                        <div className="flex items-center justify-between p-4 bg-gray-50 rounded-xl">
-                            <div>
-                                <p className="font-semibold text-gray-900 text-sm">🌐 Online</p>
-                            </div>
-                            <label className="relative inline-flex items-center cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    checked={formData.is_online}
-                                    onChange={(e) => setFormData({ ...formData, is_online: e.target.checked })}
-                                    className="sr-only peer"
-                                />
-                                <div className="w-11 h-6 bg-gray-300 peer-focus:ring-2 peer-focus:ring-blue-300 rounded-full peer peer-checked:bg-blue-500 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full"></div>
-                            </label>
-                        </div>
-                        <div className="flex items-center justify-between p-4 bg-gray-50 rounded-xl">
-                            <div>
-                                <p className="font-semibold text-gray-900 text-sm">🕐 24 Hours</p>
-                            </div>
-                            <label className="relative inline-flex items-center cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    checked={formData.is_24_hours}
-                                    onChange={(e) => setFormData({ ...formData, is_24_hours: e.target.checked })}
-                                    className="sr-only peer"
-                                />
-                                <div className="w-11 h-6 bg-gray-300 peer-focus:ring-2 peer-focus:ring-blue-300 rounded-full peer peer-checked:bg-purple-500 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full"></div>
-                            </label>
-                        </div>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex gap-3 pt-4">
-                        <Button type="button" variant="outline" onClick={onClose} className="flex-1">
-                            <X className="w-4 h-4" /> Cancel
-                        </Button>
-                        <Button type="submit" loading={loading} className="flex-1">
-                            <Save className="w-4 h-4" /> {isEditing ? "Update Station" : "Create Station"}
-                        </Button>
-                    </div>
-                </form>
+                <p className="text-xs text-slate-500 truncate mt-0.5">
+                  Manage branch forecourts, live fuel tanks, dispenser nozzles, managers &amp; network revenue
+                </p>
+              </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* View Switcher Pill (Split / Cards / DataGrid) */}
+              <div className="bg-[#f1f6fd] p-1 rounded-2xl border border-slate-200/80 flex items-center gap-1">
+                {([
+                  { id: "both", label: "Split", icon: Layers },
+                  { id: "cards", label: "Cards", icon: LayoutGrid },
+                  { id: "grid", label: "DataGrid", icon: Table2 },
+                ] as const).map((opt) => {
+                  const VIcon = opt.icon
+                  const active = viewMode === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setViewMode(opt.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                        active
+                          ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                          : "text-slate-600 hover:text-slate-900 hover:bg-white/75"
+                      }`}
+                    >
+                      <VIcon className="w-3.5 h-3.5" />
+                      <span>{opt.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <Button variant="outline" size="sm" onClick={handleExportCsv}>
+                <Download className="w-3.5 h-3.5 text-slate-600" /> Export
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => window.print()} className="hidden sm:inline-flex">
+                <Printer className="w-3.5 h-3.5 text-slate-600" /> Print
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => fetchStations(true)} loading={refreshing}>
+                <RefreshCw className="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="aurora"
+                size="sm"
+                onClick={() => {
+                  setSelectedStation(null)
+                  setShowFormModal(true)
+                }}
+              >
+                <Plus className="w-4 h-4" /> Add Station
+              </Button>
+            </div>
+          </div>
+
+          {/* Quick Status Filter Pills + Region Filter + Search Pill */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 xl:pb-0">
+              {([
+                { id: "all", label: `All Stations (${networkMetrics.total})` },
+                { id: "online", label: `Online (${networkMetrics.online})` },
+                { id: "offline", label: `Offline (${networkMetrics.offline})` },
+                { id: "24h", label: `24/7 Active (${networkMetrics.is24h})` },
+                { id: "low_stock", label: `Low Tank Alert (${networkMetrics.lowStockStations})` },
+              ] as const).map((tab) => {
+                const active = statusFilter === tab.id
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter(tab.id)
+                      setCurrentPage(1)
+                    }}
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold transition flex-shrink-0 border ${
+                      active
+                        ? tab.id === "low_stock"
+                          ? "bg-rose-600 text-white border-rose-600 shadow-sm"
+                          : "bg-slate-900 text-white border-slate-900 shadow-sm"
+                        : "bg-[#f8faff] text-slate-600 border-slate-200 hover:border-blue-300"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                )
+              })}
+
+              {regions.length > 0 && (
+                <select
+                  value={selectedRegion}
+                  onChange={(e) => {
+                    setSelectedRegion(e.target.value)
+                    setCurrentPage(1)
+                  }}
+                  className="px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f5f8fd] text-slate-700 border border-slate-200 outline-none focus:border-blue-400 cursor-pointer"
+                >
+                  <option value="all">All Regions</option>
+                  {regions.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="relative w-full xl:w-72 flex-shrink-0">
+              <Search className="w-4 h-4 text-blue-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value)
+                  setCurrentPage(1)
+                }}
+                placeholder="Search station, code, city, manager..."
+                className="w-full pl-10 pr-4 py-2 rounded-full border border-slate-200/90 bg-[#f5f8fd] text-xs sm:text-sm font-medium text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-400 outline-none transition"
+              />
+            </div>
+          </div>
         </div>
-    )
-}
 
-// View Station Modal
-function ViewStationModal({ station, onClose }: { station: Station; onClose: () => void }) {
-    return (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg">
-                <div className="p-6 border-b border-gray-100">
-                    <div className="flex items-center justify-between">
-                        <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                            <Eye className="w-5 h-5 text-blue-600" />
-                            👁️ Station Details
-                        </h2>
-                        <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
-                            <X className="w-5 h-5 text-gray-500" />
-                        </button>
-                    </div>
-                </div>
-                <div className="p-6 space-y-4">
-                    <div className="flex items-center gap-4">
-                        <div className="w-16 h-16 bg-blue-100 rounded-2xl flex items-center justify-center">
-                            <Building2 className="w-8 h-8 text-blue-600" />
-                        </div>
-                        <div>
-                            <h3 className="text-xl font-bold text-gray-900">{station.station_name}</h3>
-                            <p className="text-sm text-gray-500">Code: {station.station_code}</p>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4 pt-4">
-                        <div className="p-3 bg-gray-50 rounded-xl">
-                            <p className="text-xs text-gray-500">📍 Location</p>
-                            <p className="font-medium">{station.city || station.physical_address || "N/A"}</p>
-                        </div>
-                        <div className="p-3 bg-gray-50 rounded-xl">
-                            <p className="text-xs text-gray-500">📞 Phone</p>
-                            <p className="font-medium">{station.station_phone || "N/A"}</p>
-                        </div>
-                        <div className="p-3 bg-gray-50 rounded-xl">
-                            <p className="text-xs text-gray-500">👤 Manager</p>
-                            <p className="font-medium">{station.manager_name || "N/A"}</p>
-                        </div>
-                        <div className="p-3 bg-gray-50 rounded-xl">
-                            <p className="text-xs text-gray-500">📧 Email</p>
-                            <p className="font-medium text-sm">{station.station_email || "N/A"}</p>
-                        </div>
-                    </div>
-
-                    <div className="flex gap-2 pt-4">
-                        <span className={`px-3 py-1 rounded-full text-xs font-medium ${station.is_active ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                            {station.is_active ? "✅ Active" : "❌ Inactive"}
-                        </span>
-                        <span className={`px-3 py-1 rounded-full text-xs font-medium ${station.is_online ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-700"}`}>
-                            {station.is_online ? "🌐 Online" : "⚫ Offline"}
-                        </span>
-                        {station.is_24_hours && (
-                            <span className="px-3 py-1 rounded-full text-xs font-medium bg-purple-100 text-purple-700">🕐 24 Hours</span>
-                        )}
-                    </div>
-                </div>
-                <div className="p-6 border-t border-gray-100">
-                    <Button onClick={onClose} variant="outline" className="w-full">
-                        Close
-                    </Button>
-                </div>
-            </div>
+        {/* 2. 4-COLUMN 3D GLOWING ORB KPI HERO CARDS */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <UltraHeroCard
+            variant="blue"
+            icon={<Building2 className="w-5 h-5" />}
+            value={networkMetrics.total}
+            label="Total Network Stations"
+            badge={`${networkMetrics.active} Active`}
+            sublabel={`${regions.length || 1} operating region(s)`}
+            onClick={() => setStatusFilter("all")}
+          />
+          <UltraHeroCard
+            variant="emerald"
+            icon={<Globe className="w-5 h-5" />}
+            value={`${networkMetrics.online} / ${networkMetrics.total}`}
+            label="Cloud Online Stations"
+            badge={`${networkMetrics.is24h} run 24/7`}
+            sublabel="Click to view online stations"
+            onClick={() => setStatusFilter("online")}
+          />
+          <UltraHeroCard
+            variant="amber"
+            icon={<Fuel className="w-5 h-5" />}
+            value={networkMetrics.totalPumps}
+            label="Registered Pumps"
+            badge={`${networkMetrics.openShiftsCount} Open Shifts`}
+            sublabel={`${networkMetrics.activePumps} hardware active`}
+          />
+          <UltraHeroCard
+            variant="purple"
+            icon={<TrendingUp className="w-5 h-5" />}
+            value={fmtCompact(networkMetrics.totalRevenue)}
+            label="Network Fuel Revenue"
+            badge={`Today ${fmtCompact(networkMetrics.todayRevenue)}`}
+            sublabel={
+              networkMetrics.lowStockStations > 0
+                ? `${networkMetrics.lowStockStations} station(s) low stock`
+                : "All tank levels healthy"
+            }
+          />
         </div>
-    )
-}
 
-// Main Stations Page
-export default function StationsPage() {
-    const [stations, setStations] = useState<Station[]>([])
-    const [loading, setLoading] = useState(true)
-    const [searchQuery, setSearchQuery] = useState("")
-    const [showFormModal, setShowFormModal] = useState(false)
-    const [showViewModal, setShowViewModal] = useState(false)
-    const [selectedStation, setSelectedStation] = useState<Station | null>(null)
-
-    // NEW: expandable pump/fuel details
-    const [expandedStations, setExpandedStations] = useState<Set<number>>(new Set())
-    const [stationPumps, setStationPumps] = useState<StationPump[]>([])
-    const [fuelRefills, setFuelRefills] = useState<FuelRefill[]>([])
-    const [salesRecords, setSalesRecords] = useState<SaleRecord[]>([])
-    const [fuelTypes, setFuelTypes] = useState<FuelTypeInfo[]>([])
-
-    useEffect(() => {
-        fetchStations()
-    }, [])
-
-    const fetchStations = async () => {
-        setLoading(true)
-        try {
-            if (isSupabaseConfigured() && supabase) {
-                // Fetch all data in parallel
-                const [stationsRes, pumpsRes, refillsRes, salesRes, fuelTypesRes] = await Promise.all([
-                    supabase.from("stations").select("*").order("station_name"),
-                    supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id, is_active, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code)"),
-                    supabase.from("fuel_refills").select("station_id, fuel_type_id, quantity_liters"),
-                    supabase.from("sales").select("station_id, fuel_type_id, liters_sold, amount, total_amount"),
-                    supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
-                ])
-
-                if (stationsRes.error) throw stationsRes.error
-                setStations(stationsRes.data || [])
-                // Normalize pump fuel_type (Supabase may return as array)
-                const normalizedPumps = (pumpsRes.data || []).map((p: any) => ({
-                    ...p,
-                    fuel_type: Array.isArray(p.fuel_type) ? p.fuel_type[0] : p.fuel_type
-                }))
-                setStationPumps(normalizedPumps)
-                setFuelRefills(refillsRes.data || [])
-                setSalesRecords(salesRes.data || [])
-                setFuelTypes(fuelTypesRes.data || [])
-            } else {
-                toast.error("Database not configured", "Please configure Supabase")
-                setStations([])
-            }
-        } catch (error) {
-            console.error("Error fetching stations:", error)
-            toast.error("Error", "Failed to load stations")
-            setStations([])
-        }
-        setLoading(false)
-    }
-
-    const handleSaveStation = async (data: Partial<Station>) => {
-        if (!supabase) throw new Error("Database not configured")
-
-        if (selectedStation) {
-            // Update existing
-            const { error } = await supabase
-                .from("stations")
-                .update(data)
-                .eq("station_id", selectedStation.station_id)
-
-            if (error) throw error
-            toast.success("✅ Station Updated!", `${data.station_name} has been updated`)
-        } else {
-            // Create new
-            const { error } = await supabase
-                .from("stations")
-                .insert([data])
-
-            if (error) throw error
-            toast.success("✅ Station Created!", `${data.station_name} has been added`)
-        }
-
-        fetchStations()
-    }
-
-    const handleDeleteStation = async (station: Station) => {
-        if (!confirm(`Are you sure you want to delete "${station.station_name}"?`)) return
-
-        try {
-            if (!supabase) throw new Error("Database not configured")
-
-            const { error } = await supabase
-                .from("stations")
-                .delete()
-                .eq("station_id", station.station_id)
-
-            if (error) throw error
-            toast.success("🗑️ Station Deleted", station.station_name)
-            fetchStations()
-        } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to delete"
-            toast.error("Error", errorMessage)
-        }
-    }
-
-    const handleToggleOnline = async (station: Station) => {
-        try {
-            if (!supabase) throw new Error("Database not configured")
-
-            const newStatus = !station.is_online
-            const { error } = await supabase
-                .from("stations")
-                .update({ is_online: newStatus })
-                .eq("station_id", station.station_id)
-
-            if (error) throw error
-            toast.success(newStatus ? "🌐 Station Online" : "⚫ Station Offline", station.station_name)
-            fetchStations()
-        } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : "Failed to update"
-            toast.error("Error", errorMessage)
-        }
-    }
-
-    // Toggle expand/collapse for a station
-    const toggleExpand = (stationId: number) => {
-        setExpandedStations(prev => {
-            const next = new Set(prev)
-            if (next.has(stationId)) {
-                next.delete(stationId)
-            } else {
-                next.add(stationId)
-            }
-            return next
-        })
-    }
-
-    // Get fuel stock breakdown for a station
-    const getStationFuelStock = (stationId: number): FuelStockItem[] => {
-        // Get all fuel types that have refills or pumps at this station
-        const stationRefills = fuelRefills.filter(r => r.station_id === stationId)
-        const stationSales = salesRecords.filter(s => s.station_id === stationId)
-        const stationPumpsList = stationPumps.filter(p => p.station_id === stationId)
-
-        // Collect all fuel type IDs relevant to this station
-        const fuelTypeIds = new Set<number>()
-        stationRefills.forEach(r => fuelTypeIds.add(r.fuel_type_id))
-        stationSales.forEach(s => { if (s.fuel_type_id) fuelTypeIds.add(s.fuel_type_id) })
-        stationPumpsList.forEach(p => { if (p.fuel_type_id) fuelTypeIds.add(p.fuel_type_id) })
-
-        return Array.from(fuelTypeIds).map(ftId => {
-            const ft = fuelTypes.find(f => f.fuel_type_id === ftId)
-            const purchased = stationRefills
-                .filter(r => r.fuel_type_id === ftId)
-                .reduce((sum, r) => sum + (r.quantity_liters || 0), 0)
-
-            // Calculate sold litres
-            let sold = 0
-            const ftSales = stationSales.filter(s => s.fuel_type_id === ftId)
-            ftSales.forEach(s => {
-                if (s.liters_sold && s.liters_sold > 0) {
-                    sold += s.liters_sold
-                } else if (ft?.price_per_liter && ft.price_per_liter > 0) {
-                    // Estimate from amount
-                    sold += (s.amount || s.total_amount || 0) / ft.price_per_liter
-                }
-            })
-
-            return {
-                fuel_type_id: ftId,
-                fuel_name: ft?.fuel_name || `Fuel #${ftId}`,
-                color_code: ft?.color_code || "#3B82F6",
-                purchased: Math.round(purchased * 100) / 100,
-                sold: Math.round(sold * 100) / 100,
-                available: Math.round((purchased - sold) * 100) / 100,
-            }
-        }).sort((a, b) => a.fuel_name.localeCompare(b.fuel_name))
-    }
-
-    // Get pumps for a station
-    const getStationPumps = (stationId: number) => {
-        return stationPumps.filter(p => p.station_id === stationId)
-    }
-
-    // Filter stations
-    const filteredStations = stations.filter((station) =>
-        station.station_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        station.station_code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        station.city?.toLowerCase().includes(searchQuery.toLowerCase())
-    )
-
-    // Stats
-    const stats = {
-        total: stations.length,
-        online: stations.filter((s) => s.is_online).length,
-        active: stations.filter((s) => s.is_active).length,
-    }
-
-    return (
-        <DashboardLayout>
-            <div className="space-y-6">
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                    <div>
-                        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                            🏢 Station Management
-                        </h1>
-                        <p className="text-gray-500">Manage all your fuel stations</p>
-                    </div>
-                    <div className="flex gap-2">
-                        <Button variant="outline" onClick={fetchStations}>
-                            <RefreshCw className="w-4 h-4" /> Refresh
-                        </Button>
-                        <Button onClick={() => { setSelectedStation(null); setShowFormModal(true) }}>
-                            <Plus className="w-4 h-4" /> Add Station
-                        </Button>
-                    </div>
+        {/* 3. SUPER-ULTRA EXECUTIVE STATION CARDS SECTION */}
+        {!loading && (viewMode === "both" || viewMode === "cards") && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
+                  <LayoutGrid className="w-4 h-4" />
                 </div>
-
-                {/* Stats */}
-                <div className="grid grid-cols-3 gap-4">
-                    <Card>
-                        <CardContent className="p-4">
-                            <div className="flex items-center gap-3">
-                                <div className="w-12 h-12 rounded-xl bg-blue-100 flex items-center justify-center">
-                                    <Building2 className="w-6 h-6 text-blue-600" />
-                                </div>
-                                <div>
-                                    <p className="text-2xl font-bold text-gray-900">{stats.total}</p>
-                                    <p className="text-sm text-gray-500">Total Stations</p>
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
-                    <Card>
-                        <CardContent className="p-4">
-                            <div className="flex items-center gap-3">
-                                <div className="w-12 h-12 rounded-xl bg-green-100 flex items-center justify-center">
-                                    <Globe className="w-6 h-6 text-green-600" />
-                                </div>
-                                <div>
-                                    <p className="text-2xl font-bold text-gray-900">{stats.online}</p>
-                                    <p className="text-sm text-gray-500">Online</p>
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
-                    <Card>
-                        <CardContent className="p-4">
-                            <div className="flex items-center gap-3">
-                                <div className="w-12 h-12 rounded-xl bg-purple-100 flex items-center justify-center">
-                                    <CheckCircle className="w-6 h-6 text-purple-600" />
-                                </div>
-                                <div>
-                                    <p className="text-2xl font-bold text-gray-900">{stats.active}</p>
-                                    <p className="text-sm text-gray-500">Active</p>
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    Forecourt Branch Cards ({filteredAndSorted.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">Live branch overview, tank levels &amp; instant online control</p>
                 </div>
-
-                {/* Search */}
-                <Card>
-                    <CardContent className="p-4">
-                        <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="🔍 Search stations by name, code, or city..."
-                            className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 outline-none"
-                        />
-                    </CardContent>
-                </Card>
-
-                {/* Stations List with Expandable Fuel Details */}
-                <Card>
-                    <CardHeader>
-                        <CardTitle>
-                            <Building2 className="w-5 h-5 text-blue-600" />
-                            📋 All Stations ({filteredStations.length})
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        {loading ? (
-                            <div className="flex items-center justify-center py-12">
-                                <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
-                            </div>
-                        ) : filteredStations.length === 0 ? (
-                            <div className="text-center py-12 text-gray-500">
-                                <Building2 className="w-12 h-12 mx-auto mb-4 text-gray-300" />
-                                <p>{stations.length === 0 ? "No stations found. Add your first station!" : "No stations match your search"}</p>
-                            </div>
-                        ) : (
-                            <div className="overflow-x-auto">
-                                <table className="w-full min-w-[800px]">
-                                    <thead>
-                                        <tr className="border-b border-gray-200">
-                                            <th className="text-left py-3 px-4 text-xs font-semibold text-gray-500 uppercase w-8"></th>
-                                            <th className="text-left py-3 px-4 text-xs font-semibold text-gray-500 uppercase">Station</th>
-                                            <th className="text-left py-3 px-4 text-xs font-semibold text-gray-500 uppercase">Contact</th>
-                                            <th className="text-left py-3 px-4 text-xs font-semibold text-gray-500 uppercase">Manager</th>
-                                            <th className="text-center py-3 px-4 text-xs font-semibold text-gray-500 uppercase">Status</th>
-                                            <th className="text-right py-3 px-4 text-xs font-semibold text-gray-500 uppercase">Actions</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {filteredStations.map((station) => {
-                                            const isExpanded = expandedStations.has(station.station_id)
-                                            const fuelStock = isExpanded ? getStationFuelStock(station.station_id) : []
-                                            const pumps = isExpanded ? getStationPumps(station.station_id) : []
-
-                                            return (
-                                                <>
-                                                    <tr key={station.station_id} className={`border-b ${isExpanded ? 'border-blue-200 bg-blue-50/30' : 'border-gray-100'} hover:bg-gray-50`}>
-                                                        {/* Expand/Collapse toggle */}
-                                                        <td className="py-4 px-4">
-                                                            <button
-                                                                onClick={() => toggleExpand(station.station_id)}
-                                                                className={`p-1.5 rounded-lg transition-all ${isExpanded ? 'bg-blue-100 text-blue-600' : 'hover:bg-gray-100 text-gray-400'}`}
-                                                                title={isExpanded ? "Collapse" : "Expand to see fuel details"}
-                                                            >
-                                                                {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                                                            </button>
-                                                        </td>
-                                                        <td className="py-4 px-4">
-                                                            <div className="flex items-center gap-3">
-                                                                <div className="w-10 h-10 rounded-xl bg-blue-100 flex items-center justify-center">
-                                                                    <Building2 className="w-5 h-5 text-blue-600" />
-                                                                </div>
-                                                                <div>
-                                                                    <p className="font-semibold text-gray-900">{station.station_name}</p>
-                                                                    <p className="text-xs text-gray-500 flex items-center gap-1">
-                                                                        <MapPin className="w-3 h-3" /> {station.city || station.physical_address || "No location"}
-                                                                    </p>
-                                                                </div>
-                                                            </div>
-                                                        </td>
-                                                        <td className="py-4 px-4">
-                                                            <div className="text-sm text-gray-600">
-                                                                {station.station_phone && (
-                                                                    <p className="flex items-center gap-1"><Phone className="w-3 h-3" /> {station.station_phone}</p>
-                                                                )}
-                                                                {station.station_email && (
-                                                                    <p className="flex items-center gap-1 text-xs"><Mail className="w-3 h-3" /> {station.station_email}</p>
-                                                                )}
-                                                            </div>
-                                                        </td>
-                                                        <td className="py-4 px-4">
-                                                            <p className="text-sm text-gray-900">{station.manager_name || "—"}</p>
-                                                            <p className="text-xs text-gray-500">{station.manager_phone || ""}</p>
-                                                        </td>
-                                                        <td className="py-4 px-4 text-center">
-                                                            <button
-                                                                onClick={() => handleToggleOnline(station)}
-                                                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${station.is_online
-                                                                    ? "bg-green-100 text-green-700 hover:bg-green-200"
-                                                                    : "bg-red-100 text-red-700 hover:bg-red-200"
-                                                                    }`}
-                                                            >
-                                                                {station.is_online ? (
-                                                                    <><CheckCircle className="w-3 h-3" /> Online</>
-                                                                ) : (
-                                                                    <><XCircle className="w-3 h-3" /> Offline</>
-                                                                )}
-                                                            </button>
-                                                        </td>
-                                                        <td className="py-4 px-4 text-right">
-                                                            <div className="flex items-center justify-end gap-2">
-                                                                <button
-                                                                    onClick={() => { setSelectedStation(station); setShowViewModal(true) }}
-                                                                    className="p-2 hover:bg-gray-100 rounded-lg text-gray-600 transition-colors"
-                                                                    title="View"
-                                                                >
-                                                                    <Eye className="w-4 h-4" />
-                                                                </button>
-                                                                <button
-                                                                    onClick={() => { setSelectedStation(station); setShowFormModal(true) }}
-                                                                    className="p-2 hover:bg-blue-100 rounded-lg text-blue-600 transition-colors"
-                                                                    title="Edit"
-                                                                >
-                                                                    <Edit className="w-4 h-4" />
-                                                                </button>
-                                                                <button
-                                                                    onClick={() => handleDeleteStation(station)}
-                                                                    className="p-2 hover:bg-red-100 rounded-lg text-red-600 transition-colors"
-                                                                    title="Delete"
-                                                                >
-                                                                    <Trash2 className="w-4 h-4" />
-                                                                </button>
-                                                            </div>
-                                                        </td>
-                                                    </tr>
-
-                                                    {/* Expanded Fuel Details Row */}
-                                                    {isExpanded && (
-                                                        <tr key={`${station.station_id}-details`} className="bg-gradient-to-r from-blue-50/50 to-indigo-50/30 border-b border-blue-200">
-                                                            <td colSpan={6} className="px-4 py-4">
-                                                                <div className="ml-8 space-y-4">
-                                                                    {/* Pumps Section */}
-                                                                    {pumps.length > 0 && (
-                                                                        <div>
-                                                                            <h4 className="text-sm font-semibold text-gray-700 mb-2 flex items-center gap-2">
-                                                                                <Fuel className="w-4 h-4 text-blue-600" /> Pumps ({pumps.length})
-                                                                            </h4>
-                                                                            <div className="flex flex-wrap gap-2">
-                                                                                {pumps.map(pump => (
-                                                                                    <div
-                                                                                        key={pump.pump_id}
-                                                                                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border ${pump.is_active
-                                                                                            ? 'bg-white border-gray-200'
-                                                                                            : 'bg-gray-100 border-gray-200 opacity-60'
-                                                                                            }`}
-                                                                                    >
-                                                                                        <Fuel className="w-3 h-3 text-gray-500" />
-                                                                                        <span className="font-semibold">{pump.pump_name}</span>
-                                                                                        {pump.fuel_type && (
-                                                                                            <span
-                                                                                                className="px-2 py-0.5 rounded-md text-[10px] font-bold"
-                                                                                                style={{
-                                                                                                    backgroundColor: (pump.fuel_type.color_code || "#3B82F6") + "20",
-                                                                                                    color: pump.fuel_type.color_code || "#3B82F6"
-                                                                                                }}
-                                                                                            >
-                                                                                                {pump.fuel_type.fuel_name}
-                                                                                            </span>
-                                                                                        )}
-                                                                                        {!pump.is_active && <span className="text-red-500 text-[10px]">Inactive</span>}
-                                                                                    </div>
-                                                                                ))}
-                                                                            </div>
-                                                                        </div>
-                                                                    )}
-
-                                                                    {/* Fuel Stock Breakdown */}
-                                                                    <div>
-                                                                        <h4 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
-                                                                            <Droplet className="w-4 h-4 text-emerald-600" /> Fuel Stock Breakdown
-                                                                        </h4>
-                                                                        {fuelStock.length === 0 ? (
-                                                                            <p className="text-xs text-gray-400 italic">No fuel data recorded for this station yet</p>
-                                                                        ) : (
-                                                                            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                                                                                {fuelStock.map(fs => {
-                                                                                    const stockPercent = fs.purchased > 0 ? (fs.available / fs.purchased * 100) : 0
-                                                                                    const isLow = stockPercent < 20 && fs.purchased > 0
-                                                                                    return (
-                                                                                        <div
-                                                                                            key={fs.fuel_type_id}
-                                                                                            className="bg-white rounded-xl border border-gray-200 p-3 shadow-sm hover:shadow-md transition-shadow"
-                                                                                        >
-                                                                                            {/* Header */}
-                                                                                            <div className="flex items-center justify-between mb-3">
-                                                                                                <div className="flex items-center gap-2">
-                                                                                                    <div
-                                                                                                        className="w-3 h-3 rounded-full"
-                                                                                                        style={{ backgroundColor: fs.color_code }}
-                                                                                                    />
-                                                                                                    <span className="font-bold text-sm text-gray-900">{fs.fuel_name}</span>
-                                                                                                </div>
-                                                                                                {isLow && (
-                                                                                                    <span className="text-[10px] font-bold px-2 py-0.5 bg-red-100 text-red-600 rounded-full">LOW</span>
-                                                                                                )}
-                                                                                            </div>
-
-                                                                                            {/* Progress bar */}
-                                                                                            <div className="w-full h-2 bg-gray-100 rounded-full mb-3 overflow-hidden">
-                                                                                                <div
-                                                                                                    className="h-full rounded-full transition-all duration-500"
-                                                                                                    style={{
-                                                                                                        width: `${Math.max(0, Math.min(100, stockPercent))}%`,
-                                                                                                        backgroundColor: isLow ? '#EF4444' : fs.color_code
-                                                                                                    }}
-                                                                                                />
-                                                                                            </div>
-
-                                                                                            {/* Stats Grid */}
-                                                                                            <div className="grid grid-cols-3 gap-2 text-center">
-                                                                                                <div className="bg-green-50 rounded-lg p-2">
-                                                                                                    <p className="text-[10px] font-medium text-green-600 uppercase">Purchased</p>
-                                                                                                    <p className="text-sm font-bold text-green-800">{fs.purchased.toLocaleString()} L</p>
-                                                                                                </div>
-                                                                                                <div className="bg-orange-50 rounded-lg p-2">
-                                                                                                    <p className="text-[10px] font-medium text-orange-600 uppercase">Sold</p>
-                                                                                                    <p className="text-sm font-bold text-orange-800">{fs.sold.toLocaleString()} L</p>
-                                                                                                </div>
-                                                                                                <div className={`rounded-lg p-2 ${isLow ? 'bg-red-50' : 'bg-blue-50'}`}>
-                                                                                                    <p className={`text-[10px] font-medium uppercase ${isLow ? 'text-red-600' : 'text-blue-600'}`}>Available</p>
-                                                                                                    <p className={`text-sm font-bold ${isLow ? 'text-red-800' : 'text-blue-800'}`}>{fs.available.toLocaleString()} L</p>
-                                                                                                </div>
-                                                                                            </div>
-                                                                                        </div>
-                                                                                    )
-                                                                                })}
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-                                                                </div>
-                                                            </td>
-                                                        </tr>
-                                                    )}
-                                                </>
-                                            )
-                                        })}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-                    </CardContent>
-                </Card>
+              </div>
+              {filteredAndSorted.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (expandedStations.size > 0) setExpandedStations(new Set())
+                    else setExpandedStations(new Set(filteredAndSorted.map((s) => s.station_id)))
+                  }}
+                  className="text-xs font-bold text-blue-600 hover:underline"
+                >
+                  {expandedStations.size > 0 ? "Collapse All Tanks" : "Expand All Tanks"}
+                </button>
+              )}
             </div>
 
-            {/* Modals */}
-            {showFormModal && (
-                <StationFormModal
-                    station={selectedStation}
-                    nextStationNumber={stations.length}
-                    onSave={handleSaveStation}
-                    onClose={() => { setShowFormModal(false); setSelectedStation(null) }}
-                />
+            {filteredAndSorted.length === 0 ? (
+              <div className="bg-white/90 rounded-[22px] border border-white p-10 text-center shadow-sm">
+                <Building2 className="w-10 h-10 mx-auto text-slate-300 mb-3" />
+                <p className="text-sm font-bold text-slate-700">No stations match your filter</p>
+                <p className="text-xs text-slate-500 mt-1">Clear filters or add a new branch station.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {paginatedStations.map((station) => (
+                  <UltraStationCard
+                    key={station.station_id}
+                    station={station}
+                    telemetry={telemetryByStation[station.station_id] || emptyTelemetry}
+                    isExpanded={expandedStations.has(station.station_id)}
+                    onToggleExpand={() => toggleExpand(station.station_id)}
+                    onToggleOnline={() => handleToggleOnline(station)}
+                    onView={() => {
+                      setSelectedStation(station)
+                      setShowViewModal(true)
+                    }}
+                    onEdit={() => {
+                      setSelectedStation(station)
+                      setShowFormModal(true)
+                    }}
+                    onDelete={() => handleDeleteStation(station)}
+                  />
+                ))}
+              </div>
             )}
-            {showViewModal && selectedStation && (
-                <ViewStationModal
-                    station={selectedStation}
-                    onClose={() => { setShowViewModal(false); setSelectedStation(null) }}
-                />
+          </div>
+        )}
+
+        {/* 4. SUPER-ULTRA INTERACTIVE NETWORK DATAGRID TABLE */}
+        {(viewMode === "both" || viewMode === "grid") && (
+          <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_28px_rgba(15,40,90,0.07)] overflow-hidden">
+            {/* DataGrid Toolbar */}
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="w-9 h-9 rounded-xl text-white flex items-center justify-center shadow-sm"
+                  style={{ background: "linear-gradient(135deg, #071b45 0%, #2563eb 100%)" }}
+                >
+                  <Table2 className="w-4 h-4 text-emerald-300" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Stations Telemetry DataGrid ({filteredAndSorted.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">Click column headers to sort or expand rows for dispenser &amp; tank stock</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                <span>Rows:</span>
+                <select
+                  value={rowsPerPage}
+                  onChange={(e) => {
+                    setRowsPerPage(Number(e.target.value))
+                    setCurrentPage(1)
+                  }}
+                  className="px-2.5 py-1 rounded-full border border-slate-200 bg-[#f8faff] font-bold text-slate-700 outline-none"
+                >
+                  <option value={5}>5</option>
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={100}>All</option>
+                </select>
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="flex flex-col items-center justify-center py-16 gap-3">
+                <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+                <p className="text-xs font-semibold text-slate-500">Loading real-time network telemetry...</p>
+              </div>
+            ) : paginatedStations.length === 0 ? (
+              <div className="text-center py-14 text-slate-500">
+                <Building2 className="w-12 h-12 mx-auto mb-3 text-slate-300" />
+                <p className="font-semibold text-sm">
+                  {stations.length === 0 ? "No stations found. Add your first station!" : "No stations match your active filters"}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[920px]">
+                  <thead
+                    className="text-white"
+                    style={{ background: "linear-gradient(90deg, #041d29 0%, #071b45 55%, #0f294a 100%)" }}
+                  >
+                    <tr>
+                      <th className="py-3 px-3.5 text-left text-[10px] font-bold uppercase tracking-wider text-sky-200 w-10">
+                        <span className="sr-only">Expand</span>
+                      </th>
+                      <th className="py-3 px-3.5 text-left text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        <button type="button" onClick={() => handleSort("station_name")} className="inline-flex items-center gap-1 hover:text-white">
+                          Station &amp; Code <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3.5 text-left text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        Manager &amp; Contact
+                      </th>
+                      <th className="py-3 px-3.5 text-center text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        <button type="button" onClick={() => handleSort("pumps")} className="inline-flex items-center gap-1 hover:text-white">
+                          Pumps &amp; Shifts <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3.5 text-left text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        <button type="button" onClick={() => handleSort("stock")} className="inline-flex items-center gap-1 hover:text-white">
+                          Fuel Stock Level <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3.5 text-right text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        <button type="button" onClick={() => handleSort("revenue")} className="inline-flex items-center gap-1 hover:text-white">
+                          Total Revenue <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-3.5 text-center text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        <button type="button" onClick={() => handleSort("status")} className="inline-flex items-center gap-1 hover:text-white">
+                          Network Status <ArrowUpDown className="w-3 h-3" />
+                        </button>
+                      </th>
+                      <th className="py-3 px-4 text-right text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                        Controls
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {paginatedStations.map((station, idx) => {
+                      const isExpanded = expandedStations.has(station.station_id)
+                      const tel = telemetryByStation[station.station_id] || emptyTelemetry
+                      return (
+                        <React.Fragment key={station.station_id}>
+                          <tr
+                            className={`transition-colors ${
+                              isExpanded
+                                ? "bg-blue-50/45"
+                                : idx % 2 === 1
+                                ? "bg-[#fafcff] hover:bg-blue-50/35"
+                                : "bg-white hover:bg-blue-50/35"
+                            }`}
+                          >
+                            <td className="py-3.5 px-3.5">
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand(station.station_id)}
+                                className={`p-1.5 rounded-full transition border ${
+                                  isExpanded
+                                    ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                                    : "bg-[#f5f8fd] border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-300"
+                                }`}
+                                title={isExpanded ? "Collapse fuel tanks & pumps" : "Expand fuel tanks & pumps"}
+                              >
+                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </td>
+
+                            <td className="py-3.5 px-3.5">
+                              <div className="flex items-center gap-3">
+                                <div
+                                  className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm"
+                                  style={{
+                                    background: station.is_online
+                                      ? "linear-gradient(135deg, #059669 0%, #2563eb 100%)"
+                                      : "linear-gradient(135deg, #64748b 0%, #334155 100%)",
+                                  }}
+                                >
+                                  <Building2 className="w-4 h-4" />
+                                </div>
+                                <div>
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="font-bold text-sm text-slate-900">{station.station_name}</p>
+                                    <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                                      {station.station_code}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                                    <MapPin className="w-3 h-3 text-blue-500" />
+                                    {[station.city || station.physical_address, station.region].filter(Boolean).join(" · ") || "No location"}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 px-3.5">
+                              <p className="text-xs font-bold text-slate-800">{station.manager_name || "Unassigned"}</p>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
+                                {station.station_phone && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Phone className="w-3 h-3 text-emerald-600" /> {station.station_phone}
+                                  </span>
+                                )}
+                                {station.station_email && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Mail className="w-3 h-3 text-blue-500" /> {station.station_email}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 px-3.5 text-center">
+                              <div className="inline-flex flex-col items-center gap-1">
+                                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 text-xs font-bold">
+                                  {tel.activePumps}/{tel.pumps.length} Pumps
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    tel.openShifts > 0
+                                      ? "bg-emerald-100 text-emerald-700"
+                                      : "bg-slate-50 text-slate-500 border border-slate-200"
+                                  }`}
+                                >
+                                  {tel.openShifts > 0 ? `${tel.openShifts} Live Shift(s)` : "No Active Shift"}
+                                </span>
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 px-3.5 min-w-[160px]">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className={`font-bold ${tel.hasLowStock ? "text-rose-700" : "text-slate-800"}`}>
+                                    {tel.totalAvailableLiters.toLocaleString()} L
+                                  </span>
+                                  {tel.hasLowStock ? (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-bold">LOW</span>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold text-slate-500">{tel.stockPercent.toFixed(0)}%</span>
+                                  )}
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full transition-all"
+                                    style={{
+                                      width: `${Math.max(4, Math.min(100, tel.stockPercent))}%`,
+                                      backgroundColor: tel.hasLowStock ? "#ef4444" : "#10b981",
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 px-3.5 text-right">
+                              <p className="text-xs sm:text-sm font-bold text-slate-900">{formatCurrency(tel.totalSales)}</p>
+                              <p className="text-[10px] font-semibold text-emerald-600">
+                                Today {fmtCompact(tel.todaySales)}
+                              </p>
+                            </td>
+
+                            <td className="py-3.5 px-3.5 text-center">
+                              <div className="inline-flex flex-col items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleOnline(station)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition ${
+                                    station.is_online
+                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                      : "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+                                  }`}
+                                >
+                                  {station.is_online ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                                  {station.is_online ? "Online" : "Offline"}
+                                </button>
+                                {station.is_24_hours && (
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold">
+                                    24 Hours
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedStation(station)
+                                    setShowViewModal(true)
+                                  }}
+                                  className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
+                                  title="Inspect Station Details"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedStation(station)
+                                    setShowFormModal(true)
+                                  }}
+                                  className="p-2 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-600 transition"
+                                  title="Edit Station"
+                                >
+                                  <Edit className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteStation(station)}
+                                  className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
+                                  title="Delete Station"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-gradient-to-r from-[#f4f8ff] via-white to-[#f0fdf4]">
+                              <td colSpan={8} className="px-5 py-4 border-b border-blue-200/70">
+                                <StationTelemetryDrawer telemetry={tel} />
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
-        </DashboardLayout>
-    )
+
+            {/* Pill Pagination Bar */}
+            {filteredAndSorted.length > 0 && (
+              <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-[#fbfdff] flex flex-wrap items-center justify-between gap-3 no-print">
+                <p className="text-xs font-semibold text-slate-500">
+                  Page <span className="text-slate-800 font-bold">{currentPage}</span> of{" "}
+                  <span className="text-slate-800 font-bold">{totalPages}</span> • Showing{" "}
+                  <span className="text-slate-800 font-bold">{paginatedStations.length}</span> of{" "}
+                  <span className="text-slate-800 font-bold">{filteredAndSorted.length}</span> stations
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage <= 1}
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    disabled={currentPage >= totalPages}
+                  >
+                    Next <ChevronRight className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Super-Ultra Modals */}
+      {showFormModal && (
+        <StationFormModal
+          station={selectedStation}
+          nextStationNumber={stations.length}
+          onSave={handleSaveStation}
+          onClose={() => {
+            setShowFormModal(false)
+            setSelectedStation(null)
+          }}
+        />
+      )}
+      {showViewModal && selectedStation && (
+        <ViewStationModal
+          station={selectedStation}
+          telemetry={telemetryByStation[selectedStation.station_id] || emptyTelemetry}
+          onEdit={() => {
+            setShowViewModal(false)
+            setShowFormModal(true)
+          }}
+          onClose={() => {
+            setShowViewModal(false)
+            setSelectedStation(null)
+          }}
+        />
+      )}
+    </DashboardLayout>
+  )
 }
