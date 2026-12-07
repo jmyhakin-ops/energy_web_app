@@ -11,6 +11,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { formatExactPrice } from "@/lib/utils"
 
 // ==================== INTERFACES ====================
 interface ShiftRecord {
@@ -130,7 +131,7 @@ function ShiftHistoryCard({ shift, isExpanded, onToggle }: { shift: ShiftRecord;
                             </div>
                             <div className="p-2.5 bg-indigo-50 rounded-xl text-center border border-indigo-100">
                                 <p className="text-[10px] text-gray-400 uppercase font-semibold">Fuel Price/L</p>
-                                <p className="text-sm font-bold text-indigo-800">{(shift.fuel_price_per_liter ?? 0) > 0 ? fmtCur(shift.fuel_price_per_liter!) : "—"}</p>
+                                <p className="text-sm font-bold text-indigo-800">{(shift.fuel_price_per_liter ?? 0) > 0 ? formatExactPrice(shift.fuel_price_per_liter!) : "—"}</p>
                             </div>
                             <div className="p-2.5 bg-cyan-50 rounded-xl text-center border border-cyan-100">
                                 <p className="text-[10px] text-gray-400 uppercase font-semibold">Sales Value</p>

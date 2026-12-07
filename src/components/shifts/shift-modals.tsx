@@ -28,7 +28,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
+import { formatCurrency, formatExactPrice, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase } from "@/lib/supabase"
 
 export interface Station {
@@ -717,7 +717,7 @@ export function EndShiftModal({
             </h3>
             {effectivePrice > 0 && (
               <span className="text-[10px] font-bold text-slate-500">
-                Rate: <strong className="text-slate-800">{formatCurrency(effectivePrice)}/L</strong>
+                Rate: <strong className="text-slate-800">{formatExactPrice(effectivePrice)}/L</strong>
               </span>
             )}
           </div>

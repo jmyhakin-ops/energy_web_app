@@ -38,7 +38,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, getErrorMessage } from "@/lib/utils"
+import { formatCurrency, formatExactPrice, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -388,7 +388,7 @@ function ViewPumpModal({
           <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-100">
             <p className="text-[10px] font-bold uppercase text-blue-600">Fuel Rate</p>
             <p className="text-base font-black text-blue-900 mt-0.5">
-              {pricePerL > 0 ? `KES ${pricePerL.toFixed(2)}/L` : "—"}
+              {pricePerL > 0 ? `${formatExactPrice(pricePerL)}/L` : "—"}
             </p>
           </div>
           <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-100">
@@ -525,7 +525,7 @@ function UltraPumpCard({
           <div className="p-2.5 rounded-xl bg-[#f8faff] border border-slate-100 text-center">
             <p className="text-[10px] text-slate-400 font-semibold">Rate / Litre</p>
             <p className="text-xs font-bold text-slate-800 mt-0.5">
-              {pricePerL > 0 ? `KES ${pricePerL.toFixed(2)}` : "—"}
+              {pricePerL > 0 ? formatExactPrice(pricePerL) : "—"}
             </p>
           </div>
           <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-100 text-center">
@@ -1274,7 +1274,7 @@ export default function PumpsPage() {
                                 </span>
                                 {pricePerL > 0 && (
                                   <span className="text-[10px] font-semibold text-slate-500 pl-1">
-                                    KES {pricePerL.toFixed(2)} / L
+                                    {formatExactPrice(pricePerL)} / L
                                   </span>
                                 )}
                               </div>

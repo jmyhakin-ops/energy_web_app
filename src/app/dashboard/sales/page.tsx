@@ -11,7 +11,7 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
+import { formatCurrency, formatExactPrice, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // Sale interface matching database schema (after migration)
@@ -361,7 +361,7 @@ function AddSaleModal({
                                         }`}
                                 >
                                     <p className="text-xs font-medium truncate">{ft.fuel_name}</p>
-                                    <p className="text-xs text-gray-500">{formatCurrency(ft.price_per_liter)}/L</p>
+                                    <p className="text-xs text-gray-500">{formatExactPrice(ft.price_per_liter)}/L</p>
                                 </button>
                             ))}
                         </div>
@@ -390,7 +390,7 @@ function AddSaleModal({
                             </div>
                         </div>
                         <p className="text-xs text-gray-500 mt-2 text-center">
-                            Price: {formatCurrency(pricePerLiter)}/L → {formData.total_amount > 0 ? `${formatCurrency(formData.total_amount)} ÷ ${formatCurrency(pricePerLiter)} = ${litersSold.toFixed(2)}L` : "Enter amount to calculate liters"}
+                            Price: {formatExactPrice(pricePerLiter)}/L → {formData.total_amount > 0 ? `${formatCurrency(formData.total_amount)} ÷ ${formatExactPrice(pricePerLiter)} = ${litersSold.toFixed(2)}L` : "Enter amount to calculate liters"}
                         </p>
                     </div>
 

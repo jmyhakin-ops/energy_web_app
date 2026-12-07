@@ -39,7 +39,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
+import { formatCurrency, formatExactPrice, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -288,7 +288,7 @@ function AddRefillModal({
               >
                 {fuelTypes.map((ft) => (
                   <option key={ft.fuel_type_id} value={ft.fuel_type_id}>
-                    {ft.fuel_name} ({formatCurrency(ft.price_per_liter)}/L)
+                    {ft.fuel_name} ({formatExactPrice(ft.price_per_liter)}/L)
                   </option>
                 ))}
               </select>
@@ -379,13 +379,13 @@ function AddRefillModal({
             <div className="text-center">
               <p className="text-[10px] font-semibold text-slate-500 uppercase">Current Retail/L</p>
               <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-0.5">
-                {liveSellPrice > 0 ? `KES ${liveSellPrice.toFixed(2)}` : "—"}
+                {liveSellPrice > 0 ? formatExactPrice(liveSellPrice) : "—"}
               </p>
             </div>
             <div className="text-center">
               <p className="text-[10px] font-semibold text-slate-500 uppercase">Margin / L</p>
               <p className={`text-sm sm:text-base font-extrabold mt-0.5 ${marginPerLiter >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
-                {formData.cost_per_liter > 0 && liveSellPrice > 0 ? `KES ${marginPerLiter.toFixed(2)}` : "—"}
+                {formData.cost_per_liter > 0 && liveSellPrice > 0 ? formatExactPrice(marginPerLiter) : "—"}
               </p>
             </div>
             <div className="text-center">
@@ -511,19 +511,19 @@ function ViewRefillModal({
             <div className="flex justify-between py-1 border-b border-slate-100">
               <span className="text-slate-500">Landing Cost / L</span>
               <span className="font-bold text-slate-800">
-                {refill.cost_per_liter ? `KES ${refill.cost_per_liter.toFixed(2)}` : "—"}
+                {refill.cost_per_liter ? formatExactPrice(refill.cost_per_liter) : "—"}
               </span>
             </div>
             <div className="flex justify-between py-1 border-b border-slate-100">
               <span className="text-slate-500">Retail Price / L</span>
               <span className="font-bold text-blue-700">
-                {refill.sellingPrice ? `KES ${refill.sellingPrice.toFixed(2)}` : "—"}
+                {refill.sellingPrice ? formatExactPrice(refill.sellingPrice) : "—"}
               </span>
             </div>
             <div className="flex justify-between py-1 border-b border-slate-100">
               <span className="text-slate-500">Margin / L</span>
               <span className={`font-bold ${refill.profitPerLiter >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
-                KES {refill.profitPerLiter.toFixed(2)}
+                {formatExactPrice(refill.profitPerLiter)}
               </span>
             </div>
             <div className="flex justify-between py-1 border-b border-slate-100">
@@ -621,11 +621,11 @@ function UltraRefillCard({
         <div className="space-y-1">
           <div className="flex justify-between text-[10.5px] font-semibold text-slate-500">
             <span>
-              Cost {refill.cost_per_liter ? `KES ${refill.cost_per_liter.toFixed(2)}` : "—"} → Sell{" "}
-              {refill.sellingPrice ? `KES ${refill.sellingPrice.toFixed(2)}` : "—"}
+              Cost {refill.cost_per_liter ? formatExactPrice(refill.cost_per_liter) : "—"} → Sell{" "}
+              {refill.sellingPrice ? formatExactPrice(refill.sellingPrice) : "—"}
             </span>
             <span className="text-emerald-700 font-bold">
-              {refill.profitPerLiter > 0 ? `+KES ${refill.profitPerLiter.toFixed(2)}/L` : "—"}
+              {refill.profitPerLiter > 0 ? `${formatExactPrice(refill.profitPerLiter, { signed: true })}/L` : "—"}
             </span>
           </div>
           <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -1438,10 +1438,10 @@ export default function RefillsPage() {
                           </td>
                           <td className="py-3.5 px-4 text-right">
                             <p className="text-slate-500">
-                              {r.cost_per_liter ? `KES ${r.cost_per_liter.toFixed(2)}` : "—"}
+                              {r.cost_per_liter ? formatExactPrice(r.cost_per_liter) : "—"}
                             </p>
                             <p className="text-[10.5px] font-bold text-blue-700">
-                              {r.sellingPrice ? `KES ${r.sellingPrice.toFixed(2)}` : "—"}
+                              {r.sellingPrice ? formatExactPrice(r.sellingPrice) : "—"}
                             </p>
                           </td>
                           <td className="py-3.5 px-4 text-right font-bold text-emerald-700">
