@@ -35,21 +35,66 @@ export interface C2BStationMeta {
   mpesa_till_number: string | null
 }
 
+export interface C2BPumpMeta {
+  pump_id: number
+  pump_name: string
+  station_id: number
+  fuel_type_id: number | null
+  is_active: boolean
+}
+
+export interface C2BFuelTypeMeta {
+  fuel_type_id: number
+  fuel_name: string
+  fuel_code?: string | null
+  price_per_liter: number
+  color_code?: string | null
+}
+
+export interface C2BShiftMeta {
+  pump_shift_id: number
+  pump_id: number
+  station_id: number | null
+  attendant_id: number
+  shift_id?: number | null
+  is_closed: boolean
+  opening_time: string
+  closing_time: string | null
+  mpesa_sales?: number | null
+  total_sales?: number | null
+  total_liters?: number | null
+}
+
+export interface C2BAttendantAssignmentMeta {
+  attendant_id: number
+  station_id: number
+  station_role?: string | null
+  is_active: boolean
+}
+
 export interface C2BSaleMeta {
   sale_id: number
   sale_id_no: string
   amount: number
   total_amount: number | null
   liters_sold: number | null
+  price_per_liter?: number | null
   station_id: number | null
+  pump_id?: number | null
+  pump_shift_id?: number | null
+  attendant_id?: number | null
+  fuel_type_id?: number | null
   mpesa_receipt_number?: string | null
   created_at: string
+  sale_time?: string | null
   transaction_status: string
 }
 
 export interface C2BUserMeta {
   user_id: number
   full_name: string
+  role_id?: number | null
+  is_active?: boolean
 }
 
 export interface EnrichedC2BTransaction {
@@ -61,7 +106,9 @@ export interface EnrichedC2BTransaction {
   isHashedPhone: boolean
   rawPhone: string
   amountKes: number
+  stationId: number | null
   stationName: string
+  callbackStationName: string | null
   tillNumber: string | null
   accountReference: string
   eventIso: string
@@ -71,6 +118,15 @@ export interface EnrichedC2BTransaction {
   isLinked: boolean
   linkedSaleId: number | null
   linkedSaleReceipt: string | null
+  pumpId: number | null
+  pumpName: string | null
+  fuelName: string | null
+  fuelColor: string | null
+  litersSold: number | null
+  pricePerLiter: number | null
+  shiftId: number | null
+  attendantId: number | null
+  attendantName: string | null
   linkedByName: string | null
   linkedAt: string | null
 }
@@ -95,6 +151,24 @@ export interface StationTillRollup {
   unlinkedCount: number
   totalKes: number
   linkedRatePct: number
+}
+
+export interface AttendantC2BRollup {
+  attendantId: number
+  attendantName: string
+  stationName: string
+  txCount: number
+  totalKes: number
+  totalLiters: number
+}
+
+export interface CreateSaleLinkPayload {
+  stationId: number
+  pumpId: number
+  shiftOption: number | "NEW_OPEN_SHIFT"
+  attendantId: number
+  fuelTypeId: number | null
+  pricePerLiter: number
 }
 
 /**
@@ -140,22 +214,38 @@ export function formatRelativeAge(dateStr: string | null): string {
 }
 
 /**
- * Enrich C2B callbacks (from live Safaricom Daraja host + local POS DB) with station till metadata,
- * linked POS sale receipts (matched by linked_sale_id OR mpesa_receipt_number), and Nairobi EAT date keys.
+ * Enrich C2B callbacks (from live Safaricom Daraja host + local POS DB) with Station, Pump, Fuel Type,
+ * Shift, Pump Attendant, linked POS sale receipts (matched by linked_sale_id OR mpesa_receipt_number),
+ * and Nairobi EAT date keys.
  */
 export function enrichC2BTransactions({
   transactions,
   stations,
+  pumps,
+  fuelTypes,
+  shifts,
   sales,
   users,
 }: {
   transactions: C2BTransactionRaw[]
   stations: C2BStationMeta[]
+  pumps: C2BPumpMeta[]
+  fuelTypes: C2BFuelTypeMeta[]
+  shifts: C2BShiftMeta[]
   sales: C2BSaleMeta[]
   users: C2BUserMeta[]
 }): EnrichedC2BTransaction[] {
   const stationMap = new Map<number, C2BStationMeta>()
   stations.forEach((s) => stationMap.set(s.station_id, s))
+
+  const pumpMap = new Map<number, C2BPumpMeta>()
+  pumps.forEach((p) => pumpMap.set(p.pump_id, p))
+
+  const fuelMap = new Map<number, C2BFuelTypeMeta>()
+  fuelTypes.forEach((f) => fuelMap.set(f.fuel_type_id, f))
+
+  const shiftMap = new Map<number, C2BShiftMeta>()
+  shifts.forEach((sh) => shiftMap.set(sh.pump_shift_id, sh))
 
   const saleById = new Map<number, C2BSaleMeta>()
   const saleByReceipt = new Map<string, C2BSaleMeta>()
@@ -171,16 +261,30 @@ export function enrichC2BTransactions({
 
   return transactions.map((t) => {
     const receiptNorm = (t.mpesa_receipt || "").trim().toUpperCase()
-    const st = t.station_id ? stationMap.get(t.station_id) : undefined
     const linkedSale =
       (t.linked_sale_id ? saleById.get(t.linked_sale_id) : undefined) ||
       (receiptNorm ? saleByReceipt.get(receiptNorm) : undefined)
 
+    const shift = linkedSale?.pump_shift_id ? shiftMap.get(linkedSale.pump_shift_id) : undefined
+    const resolvedPumpId = linkedSale?.pump_id ?? shift?.pump_id ?? null
+    const pump = resolvedPumpId ? pumpMap.get(resolvedPumpId) : undefined
+
+    const resolvedStationId = linkedSale?.station_id ?? shift?.station_id ?? pump?.station_id ?? t.station_id ?? null
+    const st = resolvedStationId ? stationMap.get(resolvedStationId) : undefined
+    const callbackSt = t.station_id ? stationMap.get(t.station_id) : undefined
+
+    const resolvedFuelId = linkedSale?.fuel_type_id ?? pump?.fuel_type_id ?? null
+    const fuel = resolvedFuelId ? fuelMap.get(resolvedFuelId) : undefined
+
+    const resolvedAttendantId = linkedSale?.attendant_id ?? shift?.attendant_id ?? t.linked_by ?? null
+    const attendantName = resolvedAttendantId ? userMap.get(resolvedAttendantId) || `Staff #${resolvedAttendantId}` : null
+
     const phoneInfo = formatPhoneOrHash(t.phone)
     const eventIso = t.transaction_time || t.created_at || ""
     const nairobiDateKey = toNairobiDateKey(eventIso)
+    const isLinked = Boolean(t.is_linked || linkedSale)
     const isStaleUnlinked =
-      !t.is_linked && Boolean(eventIso) && Date.now() - new Date(eventIso).getTime() > 86_400_000
+      !isLinked && Boolean(eventIso) && Date.now() - new Date(eventIso).getTime() > 86_400_000
 
     return {
       raw: t,
@@ -191,19 +295,33 @@ export function enrichC2BTransactions({
       isHashedPhone: phoneInfo.isHash,
       rawPhone: t.phone || "",
       amountKes: Number(t.amount || 0),
-      stationName: st?.station_name || (t.station_id ? `Station #${t.station_id}` : "Unassigned Till"),
-      tillNumber: st?.mpesa_till_number || null,
+      stationId: resolvedStationId,
+      stationName: st?.station_name || (resolvedStationId ? `Station #${resolvedStationId}` : "Unassigned Till"),
+      callbackStationName:
+        callbackSt && resolvedStationId && callbackSt.station_id !== resolvedStationId
+          ? callbackSt.station_name
+          : null,
+      tillNumber: st?.mpesa_till_number || callbackSt?.mpesa_till_number || null,
       accountReference: (t.account_reference || "").trim() || "—",
       eventIso,
       nairobiDateKey,
       ageLabel: formatRelativeAge(eventIso),
       isStaleUnlinked,
-      isLinked: Boolean(t.is_linked),
+      isLinked,
       linkedSaleId: linkedSale?.sale_id ?? t.linked_sale_id,
       linkedSaleReceipt:
         linkedSale?.sale_id_no ||
         (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : t.is_linked ? "Linked via APK" : null),
-      linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : null,
+      pumpId: resolvedPumpId,
+      pumpName: pump?.pump_name || (resolvedPumpId ? `Pump #${resolvedPumpId}` : null),
+      fuelName: fuel?.fuel_name || null,
+      fuelColor: fuel?.color_code || null,
+      litersSold: linkedSale?.liters_sold ?? null,
+      pricePerLiter: linkedSale?.price_per_liter ?? fuel?.price_per_liter ?? null,
+      shiftId: linkedSale?.pump_shift_id ?? null,
+      attendantId: resolvedAttendantId,
+      attendantName,
+      linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : attendantName,
       linkedAt: t.linked_at,
     }
   })
@@ -258,10 +376,10 @@ export function buildStationTillRollups(items: EnrichedC2BTransaction[]): Statio
   const map = new Map<string, StationTillRollup>()
 
   for (const item of items) {
-    const key = String(item.raw.station_id ?? "unassigned")
+    const key = String(item.stationId ?? "unassigned")
     if (!map.has(key)) {
       map.set(key, {
-        stationId: item.raw.station_id,
+        stationId: item.stationId,
         stationName: item.stationName,
         tillNumber: item.tillNumber,
         txCount: 0,
@@ -284,4 +402,31 @@ export function buildStationTillRollups(items: EnrichedC2BTransaction[]): Statio
       linkedRatePct: g.txCount > 0 ? Math.round((g.linkedCount / g.txCount) * 100) : 0,
     }))
     .sort((a, b) => b.totalKes - a.totalKes)
+}
+
+/**
+ * Aggregate linked C2B collections by Pump Attendant for manager accountability.
+ */
+export function buildAttendantC2BRollups(items: EnrichedC2BTransaction[]): AttendantC2BRollup[] {
+  const map = new Map<number, AttendantC2BRollup>()
+
+  for (const item of items) {
+    if (!item.isLinked || !item.attendantId || !item.attendantName) continue
+    if (!map.has(item.attendantId)) {
+      map.set(item.attendantId, {
+        attendantId: item.attendantId,
+        attendantName: item.attendantName,
+        stationName: item.stationName,
+        txCount: 0,
+        totalKes: 0,
+        totalLiters: 0,
+      })
+    }
+    const g = map.get(item.attendantId)!
+    g.txCount += 1
+    g.totalKes += item.amountKes
+    g.totalLiters += Number(item.litersSold || 0)
+  }
+
+  return Array.from(map.values()).sort((a, b) => b.totalKes - a.totalKes)
 }

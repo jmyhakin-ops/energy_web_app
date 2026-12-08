@@ -21,6 +21,7 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
+  UserCheck,
   Wallet,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
@@ -30,18 +31,26 @@ import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
+  buildAttendantC2BRollups,
   buildDailyC2BFlow,
   buildStationTillRollups,
   c2bHostClient,
   enrichC2BTransactions,
   nairobiDateDaysAgo,
+  type C2BAttendantAssignmentMeta,
+  type C2BFuelTypeMeta,
+  type C2BPumpMeta,
   type C2BSaleMeta,
+  type C2BShiftMeta,
   type C2BStationMeta,
   type C2BTransactionRaw,
   type C2BUserMeta,
+  type CreateSaleLinkPayload,
   type EnrichedC2BTransaction,
 } from "@/components/c2b-payments/c2b-intelligence"
 import {
+  AttendantC2BLeaderboardCard,
+  C2BBulkLinkModal,
   C2BFlowTrendChart,
   C2BInspectorModal,
   TillDistributionCard,
@@ -62,26 +71,31 @@ export default function C2BPaymentsPage() {
 
   const [rawTransactions, setRawTransactions] = useState<C2BTransactionRaw[]>([])
   const [stations, setStations] = useState<C2BStationMeta[]>([])
+  const [pumps, setPumps] = useState<C2BPumpMeta[]>([])
+  const [fuelTypes, setFuelTypes] = useState<C2BFuelTypeMeta[]>([])
+  const [shifts, setShifts] = useState<C2BShiftMeta[]>([])
+  const [attendantAssignments, setAttendantAssignments] = useState<C2BAttendantAssignmentMeta[]>([])
   const [sales, setSales] = useState<C2BSaleMeta[]>([])
   const [users, setUsers] = useState<C2BUserMeta[]>([])
 
   // Exact live DB totals from Safaricom C2B host
   const [dbTotals, setDbTotals] = useState({ totalUnlinked: 0, totalLinked: 0 })
 
-  // Filters — default to Since Yesterday in Kenya EAT (+03:00)
+  // Filters — default to Since Yesterday in Kenya EAT (+03:00), showing BOTH Linked + Unlinked ("all")
   const [datePreset, setDatePreset] = useState<DatePreset>("since_yesterday")
   const [filterDateFrom, setFilterDateFrom] = useState<string>(() => nairobiDateDaysAgo(1))
   const [filterDateTo, setFilterDateTo] = useState<string>(() => nairobiDateDaysAgo(0))
   const [searchQuery, setSearchQuery] = useState("")
   const [filterReceipt, setFilterReceipt] = useState("")
   const [filterTill, setFilterTill] = useState<number | "">("")
+  const [filterAttendant, setFilterAttendant] = useState<number | "">("")
   const [filterMinAmount, setFilterMinAmount] = useState("")
   const [filterMaxAmount, setFilterMaxAmount] = useState("")
 
-  const [statusTab, setStatusTab] = useState<C2BStatusTab>("unlinked")
-  const [tabInitialized, setTabInitialized] = useState(false)
+  const [statusTab, setStatusTab] = useState<C2BStatusTab>("all")
   const [viewSection, setViewSection] = useState<ViewSection>("all")
   const [inspectTxn, setInspectTxn] = useState<EnrichedC2BTransaction | null>(null)
+  const [bulkLinkTxns, setBulkLinkTxns] = useState<EnrichedC2BTransaction[]>([])
 
   const applyPreset = (preset: DatePreset) => {
     setDatePreset(preset)
@@ -105,8 +119,8 @@ export default function C2BPaymentsPage() {
   }
 
   /**
-   * Query BOTH live Safaricom Daraja C2B host (pxcdaivlvltmdifxietb) and primary POS Supabase (modp),
-   * applying active server-side date/receipt/till/amount filters cleanly so 71,864+ callbacks stay fast.
+   * Fetch BOTH live Safaricom Daraja C2B host (pxcdaivlvltmdifxietb) and primary POS Supabase (modp),
+   * along with stations, pumps, fuel prices, shifts, attendant assignments, sales & staff.
    */
   const fetchData = useCallback(
     async (silent = false) => {
@@ -119,7 +133,6 @@ export default function C2BPaymentsPage() {
       else if (silent) setRefreshing(true)
 
       try {
-        // Build live Safaricom host queries reflecting active server filters
         let pxUnlinkedQ = c2bHostClient
           .from("c2b_transactions")
           .select("*")
@@ -132,9 +145,9 @@ export default function C2BPaymentsPage() {
           .select("*")
           .eq("is_linked", true)
           .order("transaction_time", { ascending: false })
-          .limit(600)
+          .limit(1000)
 
-        // Apply Nairobi EAT (+03:00) date bounds directly on server
+        // Apply Nairobi EAT (+03:00) date, receipt & amount filters cleanly server-side
         if (filterDateFrom) {
           const fromIso = `${filterDateFrom}T00:00:00+03:00`
           pxUnlinkedQ = pxUnlinkedQ.gte("transaction_time", fromIso)
@@ -144,10 +157,6 @@ export default function C2BPaymentsPage() {
           const toIso = `${filterDateTo}T23:59:59+03:00`
           pxUnlinkedQ = pxUnlinkedQ.lte("transaction_time", toIso)
           pxLinkedQ = pxLinkedQ.lte("transaction_time", toIso)
-        }
-        if (filterTill !== "") {
-          pxUnlinkedQ = pxUnlinkedQ.eq("station_id", Number(filterTill))
-          pxLinkedQ = pxLinkedQ.eq("station_id", Number(filterTill))
         }
         if (filterReceipt.trim()) {
           const code = `%${filterReceipt.trim()}%`
@@ -176,6 +185,10 @@ export default function C2BPaymentsPage() {
           pxLinkedCountRes,
           modpTxnRes,
           stRes,
+          pumpRes,
+          fuelRes,
+          shiftRes,
+          attAssignRes,
           saleRes,
           usrRes,
         ] = await Promise.all([
@@ -190,13 +203,36 @@ export default function C2BPaymentsPage() {
             .eq("is_active", true)
             .order("station_name"),
           supabase
+            .from("pumps")
+            .select("pump_id, pump_name, station_id, fuel_type_id, is_active")
+            .order("pump_id"),
+          supabase
+            .from("fuel_types")
+            .select("fuel_type_id, fuel_name, fuel_code, price_per_liter, color_code")
+            .order("fuel_type_id"),
+          supabase
+            .from("pump_shifts")
+            .select(
+              "pump_shift_id, pump_id, station_id, attendant_id, shift_id, is_closed, opening_time, closing_time, mpesa_sales, total_sales, total_liters"
+            )
+            .order("opening_time", { ascending: false })
+            .limit(350),
+          supabase
+            .from("attendant_stations")
+            .select("attendant_id, station_id, station_role, is_active")
+            .eq("is_active", true),
+          supabase
             .from("sales")
             .select(
-              "sale_id, sale_id_no, amount, total_amount, liters_sold, station_id, mpesa_receipt_number, created_at, transaction_status"
+              "sale_id, sale_id_no, amount, total_amount, liters_sold, price_per_liter, station_id, pump_id, pump_shift_id, attendant_id, fuel_type_id, mpesa_receipt_number, created_at, sale_time, transaction_status"
             )
-            .order("created_at", { ascending: false })
-            .limit(1200),
-          supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
+            .order("sale_id", { ascending: false })
+            .limit(1500),
+          supabase
+            .from("users_new")
+            .select("user_id, full_name, role_id, is_active")
+            .eq("is_active", true)
+            .order("full_name"),
         ])
 
         const liveRows: C2BTransactionRaw[] = [
@@ -209,7 +245,6 @@ export default function C2BPaymentsPage() {
           sourceHost: "modp" as const,
         }))
 
-        // Deduplicate by mpesa_receipt, prioritizing live_px host
         const byReceipt = new Map<string, C2BTransactionRaw>()
         for (const r of [...liveRows, ...modpRows]) {
           const key = (r.mpesa_receipt || String(r.id)).trim().toUpperCase()
@@ -228,13 +263,11 @@ export default function C2BPaymentsPage() {
           totalUnlinked: pxUnlinkedCountRes.count || 0,
           totalLinked: pxLinkedCountRes.count || 0,
         })
-
-        if (!tabInitialized) {
-          setStatusTab(liveRows.some((r) => !r.is_linked) ? "unlinked" : "all")
-          setTabInitialized(true)
-        }
-
         setStations((stRes.data as C2BStationMeta[]) || [])
+        setPumps((pumpRes.data as C2BPumpMeta[]) || [])
+        setFuelTypes((fuelRes.data as C2BFuelTypeMeta[]) || [])
+        setShifts((shiftRes.data as C2BShiftMeta[]) || [])
+        setAttendantAssignments((attAssignRes.data as C2BAttendantAssignmentMeta[]) || [])
         setSales((saleRes.data as C2BSaleMeta[]) || [])
         setUsers((usrRes.data as C2BUserMeta[]) || [])
         setLastSyncedAt(
@@ -252,16 +285,7 @@ export default function C2BPaymentsPage() {
         setRefreshing(false)
       }
     },
-    [
-      filterDateFrom,
-      filterDateTo,
-      filterTill,
-      filterReceipt,
-      filterMinAmount,
-      filterMaxAmount,
-      rawTransactions.length,
-      tabInitialized,
-    ]
+    [filterDateFrom, filterDateTo, filterReceipt, filterMinAmount, filterMaxAmount, rawTransactions.length]
   )
 
   useEffect(() => {
@@ -277,25 +301,33 @@ export default function C2BPaymentsPage() {
     return () => clearInterval(interval)
   }, [livePoll, fetchData])
 
-  // Enrichment
+  // Enrich callbacks with Station, Pump, Fuel, Shift & Pump Attendant metadata
   const enrichedAll = useMemo(
     () =>
       enrichC2BTransactions({
         transactions: rawTransactions,
         stations,
+        pumps,
+        fuelTypes,
+        shifts,
         sales,
         users,
       }),
-    [rawTransactions, stations, sales, users]
+    [rawTransactions, stations, pumps, fuelTypes, shifts, sales, users]
   )
 
-  // Accurate client filtering using Africa/Nairobi EAT date keys
+  // Client filtering using Nairobi EAT date keys + Station + Attendant + Amount + Receipt + Search
   const filteredBase = useMemo(() => {
     return enrichedAll.filter((t) => {
       const dk = t.nairobiDateKey
       if (filterDateFrom && (!dk || dk < filterDateFrom)) return false
       if (filterDateTo && (!dk || dk > filterDateTo)) return false
-      if (filterTill !== "" && t.raw.station_id !== Number(filterTill)) return false
+      if (filterTill !== "" && t.stationId !== Number(filterTill) && t.raw.station_id !== Number(filterTill)) {
+        return false
+      }
+      if (filterAttendant !== "" && t.attendantId !== Number(filterAttendant)) {
+        return false
+      }
       if (filterReceipt.trim()) {
         if (!t.receipt.toLowerCase().includes(filterReceipt.trim().toLowerCase())) return false
       }
@@ -309,7 +341,7 @@ export default function C2BPaymentsPage() {
       }
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase()
-        const hay = `${t.receipt} ${t.customerName} ${t.phoneDisplay} ${t.rawPhone} ${t.stationName} ${t.linkedSaleReceipt || ""} ${t.accountReference}`.toLowerCase()
+        const hay = `${t.receipt} ${t.customerName} ${t.phoneDisplay} ${t.rawPhone} ${t.stationName} ${t.pumpName || ""} ${t.attendantName || ""} ${t.linkedSaleReceipt || ""} ${t.accountReference}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -319,6 +351,7 @@ export default function C2BPaymentsPage() {
     filterDateFrom,
     filterDateTo,
     filterTill,
+    filterAttendant,
     filterReceipt,
     filterMinAmount,
     filterMaxAmount,
@@ -327,6 +360,13 @@ export default function C2BPaymentsPage() {
 
   const dailyFlow = useMemo(() => buildDailyC2BFlow(filteredBase), [filteredBase])
   const tillRollups = useMemo(() => buildStationTillRollups(filteredBase), [filteredBase])
+  const attendantRollups = useMemo(() => buildAttendantC2BRollups(filteredBase), [filteredBase])
+
+  const nextReceiptPreview = useMemo(() => {
+    const latest = sales[0]?.sale_id_no || ""
+    const num = parseInt(latest.replace(/[^0-9]/g, ""), 10) || sales.length || 0
+    return `RCP-${String(num + 1).padStart(5, "0")}`
+  }, [sales])
 
   const stats = useMemo(() => {
     const unlinked = filteredBase.filter((t) => !t.isLinked)
@@ -336,7 +376,7 @@ export default function C2BPaymentsPage() {
     const linkedKes = linked.reduce((s, t) => s + t.amountKes, 0)
     const avgKes = filteredBase.length > 0 ? totalKes / filteredBase.length : 0
     const maxKes = filteredBase.reduce((m, t) => Math.max(m, t.amountKes), 0)
-    const activeTills = new Set(filteredBase.filter((t) => t.raw.station_id).map((t) => t.raw.station_id)).size
+    const activeTills = new Set(filteredBase.filter((t) => t.stationId).map((t) => t.stationId)).size
     const linkRatePct = filteredBase.length > 0 ? Math.round((linked.length / filteredBase.length) * 100) : 100
     const latestAge = filteredBase[0]?.ageLabel || "—"
 
@@ -371,12 +411,200 @@ export default function C2BPaymentsPage() {
     [dailyFlow, filteredBase, tillRollups]
   )
 
-  // Reconcile Link / Unlink against BOTH pxcdaivlvltmdifxietb live host and modp DB cleanly
-  const handleLinkToSale = async (txn: EnrichedC2BTransaction, saleId: number) => {
+  // ===== SHARED APK-EXACT DATABASE SAVE: CREATE POS SALE + MARK C2B LINKED =====
+  const createPosSaleAndMarkLinked = async (
+    txn: EnrichedC2BTransaction,
+    payload: CreateSaleLinkPayload,
+    resolvedShiftId: number,
+    isTargetShiftClosed: boolean,
+    receiptNumStart: number
+  ): Promise<{ saleId: number; saleIdNo: string }> => {
+    if (!supabase) throw new Error("Database not configured")
+
+    const nowIso = new Date().toISOString()
+    const litersSold = payload.pricePerLiter > 0 ? txn.amountKes / payload.pricePerLiter : 0
+    const customerMobile = (txn.rawPhone || txn.phoneDisplay || "C2B").slice(0, 20)
+
+    let createdSale: { sale_id: number; sale_id_no: string } | null = null
+    let currentNum = receiptNumStart
+    let lastError: unknown = null
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const candidateReceipt = `RCP-${String(currentNum + attempt).padStart(5, "0")}`
+      const { data: inserted, error: insertErr } = await supabase
+        .from("sales")
+        .insert({
+          sale_id_no: candidateReceipt,
+          pump_shift_id: resolvedShiftId,
+          pump_id: payload.pumpId,
+          attendant_id: payload.attendantId,
+          amount: txn.amountKes,
+          customer_mobile_no: customerMobile,
+          transaction_status: "M-PESA",
+          station_id: payload.stationId,
+          fuel_type_id: payload.fuelTypeId,
+          liters_sold: litersSold,
+          price_per_liter: payload.pricePerLiter,
+          total_amount: txn.amountKes,
+          payment_method: "mpesa",
+          sale_time: nowIso,
+          mpesa_receipt_number: txn.receipt.slice(0, 20),
+        })
+        .select("sale_id, sale_id_no")
+        .single()
+
+      if (!insertErr && inserted) {
+        createdSale = inserted as { sale_id: number; sale_id_no: string }
+        break
+      }
+
+      lastError = insertErr
+      const msg = (insertErr?.message || "").toLowerCase()
+      if (msg.includes("duplicate") || msg.includes("23505") || insertErr?.code === "23505") {
+        continue
+      }
+      throw insertErr
+    }
+
+    if (!createdSale) {
+      throw lastError || new Error("Failed to insert POS sale record")
+    }
+
+    // Update closed shift mpesa_sales/total_sales safely if reconciling onto a past closed shift
+    if (isTargetShiftClosed) {
+      const { data: shiftNow } = await supabase
+        .from("pump_shifts")
+        .select("mpesa_sales, total_sales, total_liters")
+        .eq("pump_shift_id", resolvedShiftId)
+        .single()
+
+      if (shiftNow) {
+        await supabase
+          .from("pump_shifts")
+          .update({
+            mpesa_sales: Number(shiftNow.mpesa_sales || 0) + txn.amountKes,
+            total_sales: Number(shiftNow.total_sales || 0) + txn.amountKes,
+            total_liters: Number(shiftNow.total_liters || 0) + litersSold,
+          })
+          .eq("pump_shift_id", resolvedShiftId)
+      }
+    }
+
+    // 1. Mark linked on live Daraja host WITHOUT linked_sale_id (exact APK SupabaseApiService.kt line 2583 pattern)
+    const { error: pxErr } = await c2bHostClient
+      .from("c2b_transactions")
+      .update({ is_linked: true, linked_at: nowIso })
+      .eq("mpesa_receipt", txn.receipt)
+    if (pxErr) throw pxErr
+
+    // 2. Also update primary Supabase project c2b_transactions if row exists there
+    await supabase
+      .from("c2b_transactions")
+      .update({
+        is_linked: true,
+        linked_sale_id: createdSale.sale_id,
+        linked_at: nowIso,
+        linked_by: payload.attendantId,
+      })
+      .eq("mpesa_receipt", txn.receipt)
+
+    return { saleId: createdSale.sale_id, saleIdNo: createdSale.sale_id_no }
+  }
+
+  const resolveOrOpenShift = async (
+    payload: CreateSaleLinkPayload
+  ): Promise<{ shiftId: number; isClosed: boolean }> => {
+    if (!supabase) throw new Error("Database not configured")
+    if (typeof payload.shiftOption === "number" && payload.shiftOption > 0) {
+      const found = shifts.find((s) => s.pump_shift_id === payload.shiftOption)
+      return { shiftId: payload.shiftOption, isClosed: Boolean(found?.is_closed) }
+    }
+
+    // Determine Nairobi hour for Day Shift (4) vs Night Shift (5)
+    const nairobiHour = Number(
+      new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Nairobi", hour: "2-digit", hour12: false }).format(new Date())
+    )
+    const shiftDefId = nairobiHour >= 6 && nairobiHour < 18 ? 4 : 5
+
+    const { data: opened, error: openErr } = await supabase
+      .from("pump_shifts")
+      .insert({
+        pump_id: payload.pumpId,
+        shift_id: shiftDefId,
+        attendant_id: payload.attendantId,
+        station_id: payload.stationId,
+        opening_reading: 0,
+        opening_time: new Date().toISOString(),
+        is_closed: false,
+        fuel_price_per_liter: payload.pricePerLiter,
+      })
+      .select("pump_shift_id")
+      .single()
+
+    if (openErr || !opened) {
+      throw openErr || new Error("Could not auto-open shift for selected pump")
+    }
+    return { shiftId: opened.pump_shift_id, isClosed: false }
+  }
+
+  const getLatestReceiptCount = async (): Promise<number> => {
+    if (!supabase) return 0
+    const { data } = await supabase
+      .from("sales")
+      .select("sale_id_no")
+      .order("sale_id", { ascending: false })
+      .limit(1)
+    const latest = data?.[0]?.sale_id_no || ""
+    return parseInt(latest.replace(/[^0-9]/g, ""), 10) || 0
+  }
+
+  const handleCreateSaleAndLink = async (txn: EnrichedC2BTransaction, payload: CreateSaleLinkPayload) => {
+    const [{ shiftId, isClosed }, latestCount] = await Promise.all([
+      resolveOrOpenShift(payload),
+      getLatestReceiptCount(),
+    ])
+    const saved = await createPosSaleAndMarkLinked(txn, payload, shiftId, isClosed, latestCount + 1)
+
+    const stationLabel = stations.find((s) => s.station_id === payload.stationId)?.station_name || "Station"
+    const pumpLabel = pumps.find((p) => p.pump_id === payload.pumpId)?.pump_name || "Pump"
+    const attLabel = users.find((u) => u.user_id === payload.attendantId)?.full_name || "Attendant"
+
+    toast.success(
+      "POS Sale Created & C2B Linked",
+      `${saved.saleIdNo} (${txn.receipt}) saved → ${stationLabel} · ${pumpLabel} · ${attLabel}`
+    )
+    await fetchData(true)
+  }
+
+  const handleBulkCreateAndLink = async (txns: EnrichedC2BTransaction[], payload: CreateSaleLinkPayload) => {
+    const [{ shiftId, isClosed }, latestCount] = await Promise.all([
+      resolveOrOpenShift(payload),
+      getLatestReceiptCount(),
+    ])
+
+    let nextNum = latestCount + 1
+    let okCount = 0
+    for (const txn of txns) {
+      await createPosSaleAndMarkLinked(txn, payload, shiftId, isClosed, nextNum)
+      nextNum += 1
+      okCount += 1
+    }
+
+    const stationLabel = stations.find((s) => s.station_id === payload.stationId)?.station_name || "Station"
+    const pumpLabel = pumps.find((p) => p.pump_id === payload.pumpId)?.pump_name || "Pump"
+    const attLabel = users.find((u) => u.user_id === payload.attendantId)?.full_name || "Attendant"
+
+    toast.success(
+      `Batch Reconciled ${okCount} Callbacks`,
+      `Created ${okCount} POS sales on ${stationLabel} · ${pumpLabel} · ${attLabel}`
+    )
+    await fetchData(true)
+  }
+
+  const handleLinkToExistingSale = async (txn: EnrichedC2BTransaction, saleId: number) => {
     if (!supabase) throw new Error("Database not configured")
     const nowIso = new Date().toISOString()
 
-    // 1. Update live Daraja host WITHOUT linked_sale_id to avoid foreign key errors across projects
     if (txn.raw.sourceHost === "live_px") {
       const { error: pxErr } = await c2bHostClient
         .from("c2b_transactions")
@@ -385,19 +613,17 @@ export default function C2BPaymentsPage() {
       if (pxErr) throw pxErr
     }
 
-    // 2. Also update modp if present
     await supabase
       .from("c2b_transactions")
       .update({ is_linked: true, linked_sale_id: saleId, linked_at: nowIso })
       .eq("mpesa_receipt", txn.receipt)
 
-    // 3. Attach M-Pesa receipt reference to the selected sale
     await supabase
       .from("sales")
       .update({ mpesa_receipt_number: txn.receipt })
       .eq("sale_id", saleId)
 
-    toast.success("C2B Reconciled Live", `${txn.receipt} marked linked & matched to sale #${saleId}`)
+    toast.success("C2B Matched to Existing Sale", `${txn.receipt} linked to sale #${saleId}`)
     await fetchData(true)
   }
 
@@ -414,7 +640,7 @@ export default function C2BPaymentsPage() {
         .update({ is_linked: false, linked_sale_id: null, linked_at: null })
         .eq("mpesa_receipt", txn.receipt)
 
-      toast.success("C2B Unlinked", `${txn.receipt} moved back to Unlinked Queue`)
+      toast.success("C2B Unlinked", `${txn.receipt} returned to Unlinked Queue for pump/attendant reassignment`)
       await fetchData(true)
     } catch (err) {
       toast.error("Unlink Failed", getErrorMessage(err, "Could not unlink callback"))
@@ -431,10 +657,10 @@ export default function C2BPaymentsPage() {
       td{padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px}
       tr:nth-child(even){background:#f8fafc}
     </style></head><body>
-    <div class="header"><h1>ALPHA ENERGY · LIVE M-PESA C2B TILL CALLBACKS</h1><p>Window: ${filterDateFrom || "All"} to ${filterDateTo || "Present"} · Generated ${new Date().toLocaleString()}</p></div>
+    <div class="header"><h1>ALPHA ENERGY · MANAGER M-PESA C2B RECONCILIATION</h1><p>Window: ${filterDateFrom || "All"} to ${filterDateTo || "Present"} · Generated ${new Date().toLocaleString()}</p></div>
     <table><thead><tr>
       <th>Receipt</th><th>Customer</th><th>Phone/ID</th><th>Amount</th>
-      <th>Station/Till</th><th>Linked Sale</th><th>Time</th><th>Status</th>
+      <th>Station</th><th>Pump</th><th>Fuel &amp; Liters</th><th>Attendant</th><th>Linked Sale</th><th>Time</th><th>Status</th>
     </tr></thead><tbody>`
 
     filteredBase.forEach((t) => {
@@ -443,7 +669,10 @@ export default function C2BPaymentsPage() {
         <td>${t.customerName}</td>
         <td>${t.phoneDisplay}</td>
         <td><b>${formatCurrency(t.amountKes)}</b></td>
-        <td>${t.stationName} ${t.tillNumber ? `(${t.tillNumber})` : ""}</td>
+        <td>${t.stationName}</td>
+        <td>${t.pumpName || "—"}</td>
+        <td>${t.fuelName || "—"} ${t.litersSold ? `(${Number(t.litersSold).toFixed(2)}L)` : ""}</td>
+        <td>${t.attendantName || "—"}</td>
         <td>${t.linkedSaleReceipt || "Unlinked"}</td>
         <td>${t.eventIso ? new Date(t.eventIso).toLocaleString() : "—"}</td>
         <td>${t.isLinked ? "LINKED" : "UNLINKED"}</td>
@@ -455,7 +684,7 @@ export default function C2BPaymentsPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
-    a.download = `Alpha_Energy_C2B_Payments_${new Date().toISOString().slice(0, 10)}.xls`
+    a.download = `Alpha_Energy_C2B_Manager_${new Date().toISOString().slice(0, 10)}.xls`
     a.click()
     URL.revokeObjectURL(url)
     toast.success("Excel Exported", `${filteredBase.length} C2B callbacks exported`)
@@ -472,7 +701,11 @@ export default function C2BPaymentsPage() {
       "Phone_Or_MSISDN",
       "Amount_KES",
       "Station",
-      "Till_Number",
+      "Pump",
+      "Fuel_Type",
+      "Liters_Sold",
+      "Pump_Attendant",
+      "Shift_ID",
       "Status",
       "Linked_Sale_Receipt",
       "Transaction_Time",
@@ -486,7 +719,11 @@ export default function C2BPaymentsPage() {
           `"${t.phoneDisplay}"`,
           t.amountKes,
           `"${t.stationName}"`,
-          `"${t.tillNumber || ""}"`,
+          `"${t.pumpName || ""}"`,
+          `"${t.fuelName || ""}"`,
+          t.litersSold ? Number(t.litersSold).toFixed(2) : "",
+          `"${t.attendantName || ""}"`,
+          t.shiftId || "",
           t.isLinked ? "LINKED" : "UNLINKED",
           `"${t.linkedSaleReceipt || ""}"`,
           `"${t.eventIso}"`,
@@ -497,7 +734,7 @@ export default function C2BPaymentsPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
-    a.download = `alpha-c2b-payments-${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = `alpha-c2b-manager-${new Date().toISOString().slice(0, 10)}.csv`
     a.click()
     URL.revokeObjectURL(url)
     toast.success("CSV Exported", `${filteredBase.length} callbacks exported`)
@@ -510,6 +747,7 @@ export default function C2BPaymentsPage() {
     searchQuery !== "" ||
     filterReceipt !== "" ||
     filterTill !== "" ||
+    filterAttendant !== "" ||
     filterMinAmount !== "" ||
     filterMaxAmount !== ""
 
@@ -518,36 +756,38 @@ export default function C2BPaymentsPage() {
     setSearchQuery("")
     setFilterReceipt("")
     setFilterTill("")
+    setFilterAttendant("")
     setFilterMinAmount("")
     setFilterMaxAmount("")
+    setStatusTab("all")
   }
 
   return (
     <DashboardLayout>
       <div className="space-y-5">
-        {/* 1. EXECUTIVE PEARL COMMAND HEADER */}
+        {/* 1. EXECUTIVE PEARL MANAGER COMMAND HEADER */}
         <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
             <div className="flex items-center gap-3.5 min-w-0">
               <div
                 className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(16,185,129,0.28)] ring-1 ring-white/40"
-                style={{ background: "linear-gradient(135deg, #071b45 0%, #059669 55%, #0284c7 100%)" }}
+                style={{ background: "linear-gradient(135deg, #059669 0%, #0284c7 55%, #4f46e5 100%)" }}
               >
-                <Smartphone className="w-6 h-6 text-emerald-200" />
+                <Smartphone className="w-6 h-6 text-white" />
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
-                    Live M-Pesa C2B &amp; Unlinked Float Command Center
+                    Manager M-Pesa C2B &amp; Station Reconciliation Center
                   </h1>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200 text-[10.5px] font-extrabold">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-extrabold">
                     <ShieldCheck className="w-3 h-3" />
-                    Window: {stats.unlinkedCount} Unlinked · {stats.linkedCount} Linked (DB Total:{" "}
-                    {dbTotals.totalUnlinked.toLocaleString()} Unlinked)
+                    Window: {stats.linkedCount} Linked · {stats.unlinkedCount} Unlinked (DB:{" "}
+                    {dbTotals.totalLinked.toLocaleString()} Linked / {dbTotals.totalUnlinked.toLocaleString()} Unlinked)
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
-                  Connected directly to live Safaricom C2B host (`pxcdaivlvltmdifxietb`) · Default view shows unlinked callbacks from yesterday &amp; today
+                  Shows BOTH Linked &amp; Unlinked live Safaricom Till callbacks · Link directly to Station, Pump, Shift &amp; Pump Attendant just like the mobile APK
                   {lastSyncedAt ? ` · Synced ${lastSyncedAt} EAT` : ""}
                 </p>
               </div>
@@ -560,12 +800,6 @@ export default function C2BPaymentsPage() {
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
                 >
                   <Smartphone className="w-3.5 h-3.5" /> M-Pesa STK
-                </Link>
-                <Link
-                  href="/dashboard/mpesa-statement"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
-                >
-                  <Receipt className="w-3.5 h-3.5" /> Statement
                 </Link>
                 <Link
                   href="/dashboard/sales"
@@ -620,7 +854,7 @@ export default function C2BPaymentsPage() {
             </div>
           </div>
 
-          {/* Window & Filter Bar */}
+          {/* Window, Status & Multi-Filter Bar */}
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -642,7 +876,7 @@ export default function C2BPaymentsPage() {
                     onClick={() => applyPreset(p.id)}
                     className={`px-3 py-1 rounded-full text-xs font-bold transition ${
                       datePreset === p.id
-                        ? "bg-slate-900 text-white shadow-sm"
+                        ? "bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-sm"
                         : "bg-[#f4f7fc] text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
                     }`}
                   >
@@ -651,34 +885,58 @@ export default function C2BPaymentsPage() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
-                {[
-                  { id: "all" as const, label: "All Views" },
-                  { id: "charts" as const, label: "Trends Only" },
-                  { id: "grid" as const, label: "Grid Only" },
-                ].map((v) => (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => setViewSection(v.id)}
-                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
-                      viewSection === v.id ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-900"
-                    }`}
-                  >
-                    {v.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Status Mode Selector right in top bar */}
+                <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
+                  {[
+                    { id: "all" as const, label: "Both Linked & Unlinked" },
+                    { id: "unlinked" as const, label: "Unlinked" },
+                    { id: "linked" as const, label: "Linked" },
+                  ].map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStatusTab(st.id)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                        statusTab === st.id
+                          ? "bg-white text-emerald-700 shadow-sm"
+                          : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
+                  {[
+                    { id: "all" as const, label: "All Views" },
+                    { id: "charts" as const, label: "Trends Only" },
+                    { id: "grid" as const, label: "Grid Only" },
+                  ].map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => setViewSection(v.id)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                        viewSection === v.id ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2.5">
               <div className="relative xl:col-span-2">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search customer, receipt, sale, till..."
+                  placeholder="Search receipt, customer, pump, attendant..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none focus:bg-white focus:border-emerald-500"
                 />
               </div>
@@ -689,7 +947,7 @@ export default function C2BPaymentsPage() {
                   type="text"
                   value={filterReceipt}
                   onChange={(e) => setFilterReceipt(e.target.value)}
-                  placeholder="Receipt (server lookup)..."
+                  placeholder="Receipt (server)..."
                   className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none focus:bg-white focus:border-emerald-500"
                 />
               </div>
@@ -699,11 +957,24 @@ export default function C2BPaymentsPage() {
                 onChange={(e) => setFilterTill(e.target.value === "" ? "" : Number(e.target.value))}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 outline-none focus:bg-white"
               >
-                <option value="">All Tills / Stations</option>
+                <option value="">All Stations / Tills</option>
                 {stations.map((s) => (
                   <option key={s.station_id} value={s.station_id}>
                     {s.station_name}
                     {s.mpesa_till_number ? ` (${s.mpesa_till_number})` : ""}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={filterAttendant}
+                onChange={(e) => setFilterAttendant(e.target.value === "" ? "" : Number(e.target.value))}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 outline-none focus:bg-white"
+              >
+                <option value="">All Pump Attendants</option>
+                {users.map((u) => (
+                  <option key={u.user_id} value={u.user_id}>
+                    {u.full_name}
                   </option>
                 ))}
               </select>
@@ -734,14 +1005,14 @@ export default function C2BPaymentsPage() {
                   type="number"
                   value={filterMinAmount}
                   onChange={(e) => setFilterMinAmount(e.target.value)}
-                  placeholder="Min KES"
+                  placeholder="Min"
                   className="w-1/2 px-2 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
                 />
                 <input
                   type="number"
                   value={filterMaxAmount}
                   onChange={(e) => setFilterMaxAmount(e.target.value)}
-                  placeholder="Max KES"
+                  placeholder="Max"
                   className="w-1/2 px-2 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none"
                 />
                 {hasFilters && (
@@ -767,7 +1038,7 @@ export default function C2BPaymentsPage() {
             label="Window C2B Volume"
             value={formatCurrency(stats.totalKes)}
             badge={`${stats.totalCount} Tx`}
-            sublabel="Live Safaricom Till callbacks"
+            sublabel="Both Linked + Unlinked Till feed"
             trendSeries={kpiSeries.total}
             onClick={() => setStatusTab("all")}
           />
@@ -784,7 +1055,7 @@ export default function C2BPaymentsPage() {
           <UltraHeroCard
             variant="emerald"
             icon={<CheckCircle2 className="w-4 h-4" />}
-            label="Linked Settled"
+            label="Linked & Settled"
             value={formatCurrency(stats.linkedKes)}
             badge={`${stats.linkRatePct}% Rate`}
             sublabel={`${stats.linkedCount} linked in period`}
@@ -793,11 +1064,11 @@ export default function C2BPaymentsPage() {
           />
           <UltraHeroCard
             variant="purple"
-            icon={<BarChart3 className="w-4 h-4" />}
-            label="Avg Ticket Size"
-            value={formatCurrency(stats.avgKes)}
-            badge={`Max ${formatCurrency(stats.maxKes)}`}
-            sublabel="Mean callback amount"
+            icon={<UserCheck className="w-4 h-4" />}
+            label="Linked Attendants"
+            value={attendantRollups.length}
+            badge={`Avg ${formatCurrency(stats.avgKes)}`}
+            sublabel={`Max ticket ${formatCurrency(stats.maxKes)}`}
             trendSeries={kpiSeries.tickets}
           />
           <UltraHeroCard
@@ -820,23 +1091,30 @@ export default function C2BPaymentsPage() {
           />
         </div>
 
-        {/* 3. LIVE FLOW CHART & TILL BREAKDOWN */}
+        {/* 3. LIVE FLOW CHART, STATION HEALTH & ATTENDANT LEADERBOARD */}
         {(viewSection === "all" || viewSection === "charts") && (
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            <div className="xl:col-span-7">
-              <C2BFlowTrendChart data={dailyFlow} />
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+              <div className="xl:col-span-7">
+                <C2BFlowTrendChart data={dailyFlow} />
+              </div>
+              <div className="xl:col-span-5">
+                <TillDistributionCard
+                  rollups={tillRollups}
+                  totalKes={stats.totalKes}
+                  onSelectStation={(stId) => setFilterTill(stId ?? "")}
+                />
+              </div>
             </div>
-            <div className="xl:col-span-5">
-              <TillDistributionCard
-                rollups={tillRollups}
-                totalKes={stats.totalKes}
-                onSelectStation={(stId) => setFilterTill(stId ?? "")}
-              />
-            </div>
+            <AttendantC2BLeaderboardCard
+              rollups={attendantRollups}
+              activeAttendantId={filterAttendant}
+              onSelectAttendant={setFilterAttendant}
+            />
           </div>
         )}
 
-        {/* 4. MASSIVE C2B ENTERPRISE DATAGRID */}
+        {/* 4. MASSIVE C2B ENTERPRISE DATAGRID (BOTH LINKED & UNLINKED WITH PUMP/STATION/ATTENDANT) */}
         {(viewSection === "all" || viewSection === "grid") && (
           <C2BMassiveDataGrid
             loading={loading}
@@ -846,19 +1124,42 @@ export default function C2BPaymentsPage() {
             unlinkedCount={stats.unlinkedCount}
             linkedCount={stats.linkedCount}
             onInspectTxn={setInspectTxn}
+            onOpenBulkLink={(selected) => setBulkLinkTxns(selected)}
             onExportExcel={exportToExcel}
             onExportCsv={exportToCsv}
           />
         )}
       </div>
 
-      {/* 5. C2B CALLBACK INSPECTOR & LINK MODAL */}
+      {/* 5. C2B CALLBACK INSPECTOR & APK-EXACT PUMP / STATION / ATTENDANT LINK MODAL */}
       <C2BInspectorModal
         txn={inspectTxn}
         candidateSales={sales}
-        onLinkToSale={handleLinkToSale}
+        stations={stations}
+        pumps={pumps}
+        fuelTypes={fuelTypes}
+        shifts={shifts}
+        users={users}
+        attendantAssignments={attendantAssignments}
+        nextReceiptPreview={nextReceiptPreview}
+        onCreateSaleAndLink={handleCreateSaleAndLink}
+        onLinkToExistingSale={handleLinkToExistingSale}
         onUnlink={handleUnlink}
         onClose={() => setInspectTxn(null)}
+      />
+
+      {/* 6. MANAGER BULK LINK MODAL */}
+      <C2BBulkLinkModal
+        txns={bulkLinkTxns}
+        stations={stations}
+        pumps={pumps}
+        fuelTypes={fuelTypes}
+        shifts={shifts}
+        users={users}
+        attendantAssignments={attendantAssignments}
+        nextReceiptPreview={nextReceiptPreview}
+        onBulkCreateAndLink={handleBulkCreateAndLink}
+        onClose={() => setBulkLinkTxns([])}
       />
     </DashboardLayout>
   )

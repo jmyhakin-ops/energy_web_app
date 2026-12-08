@@ -13,18 +13,21 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  Fuel,
+  Link2,
   Link2Off,
   Loader2,
   Receipt,
   Search,
   Smartphone,
+  UserCheck,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime } from "@/lib/utils"
 import type { EnrichedC2BTransaction } from "./c2b-intelligence"
 
 export type C2BStatusTab = "all" | "unlinked" | "linked"
-type SortField = "time" | "receipt" | "customer" | "amount" | "station" | "status"
+type SortField = "time" | "receipt" | "customer" | "amount" | "station" | "attendant" | "status"
 
 export function C2BMassiveDataGrid({
   loading,
@@ -34,6 +37,7 @@ export function C2BMassiveDataGrid({
   unlinkedCount,
   linkedCount,
   onInspectTxn,
+  onOpenBulkLink,
   onExportExcel,
   onExportCsv,
 }: {
@@ -44,6 +48,7 @@ export function C2BMassiveDataGrid({
   unlinkedCount: number
   linkedCount: number
   onInspectTxn: (txn: EnrichedC2BTransaction) => void
+  onOpenBulkLink: (txns: EnrichedC2BTransaction[]) => void
   onExportExcel: () => void
   onExportCsv: () => void
 }) {
@@ -53,12 +58,13 @@ export function C2BMassiveDataGrid({
   const [sortAsc, setSortAsc] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
 
   const handleSort = (field: SortField) => {
     if (sortField === field) setSortAsc((v) => !v)
     else {
       setSortField(field)
-      setSortAsc(field === "customer" || field === "receipt" || field === "station")
+      setSortAsc(field === "customer" || field === "receipt" || field === "station" || field === "attendant")
     }
     setPage(1)
   }
@@ -74,6 +80,8 @@ export function C2BMassiveDataGrid({
           t.customerName.toLowerCase().includes(q) ||
           t.phoneDisplay.toLowerCase().includes(q) ||
           t.stationName.toLowerCase().includes(q) ||
+          (t.pumpName || "").toLowerCase().includes(q) ||
+          (t.attendantName || "").toLowerCase().includes(q) ||
           (t.linkedSaleReceipt || "").toLowerCase().includes(q)
         )
       }
@@ -91,6 +99,8 @@ export function C2BMassiveDataGrid({
           return (a.amountKes - b.amountKes) * mul
         case "station":
           return a.stationName.localeCompare(b.stationName) * mul
+        case "attendant":
+          return (a.attendantName || "zzz").localeCompare(b.attendantName || "zzz") * mul
         case "status":
           return (Number(a.isLinked) - Number(b.isLinked)) * mul
         default:
@@ -103,6 +113,32 @@ export function C2BMassiveDataGrid({
   const totalPages = Math.max(1, Math.ceil(rows.length / effectiveSize))
   const safePage = Math.min(page, totalPages)
   const pagedRows = rows.slice((safePage - 1) * effectiveSize, safePage * effectiveSize)
+
+  const pageUnlinkedRows = pagedRows.filter((r) => !r.isLinked)
+  const selectedUnlinkedTxns = useMemo(
+    () => items.filter((t) => !t.isLinked && selectedIds.has(t.id)),
+    [items, selectedIds]
+  )
+
+  const toggleSelectId = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleSelectPageUnlinked = () => {
+    const allChecked =
+      pageUnlinkedRows.length > 0 && pageUnlinkedRows.every((r) => selectedIds.has(r.id))
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (allChecked) pageUnlinkedRows.forEach((r) => next.delete(r.id))
+      else pageUnlinkedRows.forEach((r) => next.add(r.id))
+      return next
+    })
+  }
 
   const totals = useMemo(
     () => ({
@@ -126,15 +162,15 @@ export function C2BMassiveDataGrid({
       <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 via-teal-600 to-slate-900 text-white flex items-center justify-center shadow-sm">
-              <Smartphone className="w-5 h-5 text-emerald-200" />
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 via-teal-500 to-blue-600 text-white flex items-center justify-center shadow-sm">
+              <Smartphone className="w-5 h-5 text-white" />
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black text-slate-900">
-                M-Pesa C2B Callbacks &amp; Reconciliation Ledger
+                M-Pesa C2B Callbacks &amp; Pump / Attendant Reconciliation Ledger
               </h3>
               <p className="text-xs text-slate-500">
-                {rows.length} callbacks · Smart Daraja hash badges, linked POS receipt traceability &amp; 1-click inspection
+                Showing Linked &amp; Unlinked callbacks · Station, Pump, Fuel, Shift &amp; Pump Attendant traceability
               </p>
             </div>
           </div>
@@ -149,8 +185,8 @@ export function C2BMassiveDataGrid({
                   setQuickFilter(e.target.value)
                   setPage(1)
                 }}
-                placeholder="Quick receipt, name, sale..."
-                className="pl-8 pr-3 py-1.5 rounded-full bg-[#f8fbff] border border-slate-200 text-xs font-medium outline-none focus:border-emerald-500 w-48"
+                placeholder="Quick receipt, attendant, pump..."
+                className="pl-8 pr-3 py-1.5 rounded-full bg-[#f8fbff] border border-slate-200 text-xs font-medium outline-none focus:border-emerald-500 w-52"
               />
             </div>
 
@@ -180,13 +216,13 @@ export function C2BMassiveDataGrid({
           </div>
         </div>
 
-        {/* Status Tabs + Page Size */}
+        {/* Status Tabs + Bulk Action Bar + Page Size */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
-              { id: "all" as const, label: `All Callbacks (${linkedCount + unlinkedCount})` },
-              { id: "unlinked" as const, label: `Unlinked Queue (${unlinkedCount})` },
-              { id: "linked" as const, label: `Linked to Sales (${linkedCount})` },
+              { id: "all" as const, label: `All Linked + Unlinked (${linkedCount + unlinkedCount})`, activeClass: "bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-md" },
+              { id: "unlinked" as const, label: `Unlinked Queue (${unlinkedCount})`, activeClass: "bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md" },
+              { id: "linked" as const, label: `Linked & Settled (${linkedCount})`, activeClass: "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md" },
             ].map((t) => (
               <button
                 key={t.id}
@@ -197,7 +233,7 @@ export function C2BMassiveDataGrid({
                 }}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
                   statusTab === t.id
-                    ? "bg-slate-900 text-white shadow-sm"
+                    ? t.activeClass
                     : "bg-[#f4f7fc] text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
                 }`}
               >
@@ -224,63 +260,110 @@ export function C2BMassiveDataGrid({
             </select>
           </div>
         </div>
+
+        {/* Floating Bulk Selection Bar for Managers */}
+        {selectedUnlinkedTxns.length > 0 && (
+          <div className="p-3 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+              <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white font-black">
+                {selectedUnlinkedTxns.length} Selected
+              </span>
+              <span>
+                Batch Total:{" "}
+                <strong className="font-mono text-emerald-700">
+                  {formatCurrency(selectedUnlinkedTxns.reduce((s, t) => s + t.amountKes, 0))}
+                </strong>
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenBulkLink(selectedUnlinkedTxns)}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-blue-600 text-white text-xs font-black shadow-sm hover:opacity-95"
+              >
+                <Link2 className="w-3.5 h-3.5" /> Bulk Link to Station, Pump &amp; Attendant
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Table */}
       {loading ? (
         <div className="py-20 flex flex-col items-center justify-center gap-2 text-slate-500">
           <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
-          <span className="text-xs font-bold">Loading M-Pesa C2B callbacks...</span>
+          <span className="text-xs font-bold">Loading live Linked &amp; Unlinked C2B callbacks...</span>
         </div>
       ) : (
         <>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse min-w-[980px]">
+            <table className="w-full text-xs border-collapse min-w-[1160px]">
               <thead className="bg-[#f4f7fc] text-slate-600 font-extrabold uppercase text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
-                  <th className="sticky left-0 z-20 bg-[#f4f7fc] px-4 py-3 text-left border-r border-slate-200/70">
+                  <th className="px-3 py-3 text-center w-9">
+                    <input
+                      type="checkbox"
+                      checked={pageUnlinkedRows.length > 0 && pageUnlinkedRows.every((r) => selectedIds.has(r.id))}
+                      onChange={toggleSelectPageUnlinked}
+                      title="Select all unlinked callbacks on page"
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                  </th>
+                  <th className="sticky left-0 z-20 bg-[#f4f7fc] px-3.5 py-3 text-left border-r border-slate-200/70">
                     <button type="button" onClick={() => handleSort("receipt")} className="inline-flex items-center gap-1">
                       M-Pesa Receipt {sortIcon("receipt")}
                     </button>
                   </th>
-                  <th className="px-3.5 py-3 text-left">
+                  <th className="px-3 py-3 text-left">
                     <button type="button" onClick={() => handleSort("customer")} className="inline-flex items-center gap-1">
                       Customer {sortIcon("customer")}
                     </button>
                   </th>
-                  <th className="px-3.5 py-3 text-left">Phone / Daraja ID</th>
-                  <th className="px-3.5 py-3 text-right bg-emerald-50/40">
+                  <th className="px-3 py-3 text-right bg-emerald-50/40">
                     <button type="button" onClick={() => handleSort("amount")} className="inline-flex items-center gap-1 ml-auto">
                       Amount {sortIcon("amount")}
                     </button>
                   </th>
-                  <th className="px-3.5 py-3 text-left">
+                  <th className="px-3 py-3 text-left">
                     <button type="button" onClick={() => handleSort("station")} className="inline-flex items-center gap-1">
                       Station / Till {sortIcon("station")}
                     </button>
                   </th>
-                  <th className="px-3.5 py-3 text-left">Linked POS Sale</th>
-                  <th className="px-3.5 py-3 text-left">
+                  <th className="px-3 py-3 text-left">Pump &amp; Fuel</th>
+                  <th className="px-3 py-3 text-left">
+                    <button type="button" onClick={() => handleSort("attendant")} className="inline-flex items-center gap-1">
+                      Pump Attendant {sortIcon("attendant")}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-left">POS Sale</th>
+                  <th className="px-3 py-3 text-left">
                     <button type="button" onClick={() => handleSort("time")} className="inline-flex items-center gap-1">
                       Timestamp &amp; Age {sortIcon("time")}
                     </button>
                   </th>
-                  <th className="px-3.5 py-3 text-center">
+                  <th className="px-3 py-3 text-center">
                     <button type="button" onClick={() => handleSort("status")} className="inline-flex items-center gap-1 mx-auto">
                       Status {sortIcon("status")}
                     </button>
                   </th>
-                  <th className="px-3.5 py-3 text-center">Inspect</th>
+                  <th className="px-3 py-3 text-center">Action</th>
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-slate-100">
                 {pagedRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-4 py-14 text-center text-slate-400">
+                    <td colSpan={11} className="px-4 py-14 text-center text-slate-400">
                       <CheckCircle2 className="w-10 h-10 mx-auto mb-2 text-emerald-400 opacity-75" />
                       <p className="font-bold text-slate-600">No C2B transactions in this view</p>
-                      <p className="text-[11px] mt-1">Switch to All Callbacks or clear active filters</p>
+                      <p className="text-[11px] mt-1">Switch status tab or clear active filters</p>
                     </td>
                   </tr>
                 ) : (
@@ -290,9 +373,22 @@ export function C2BMassiveDataGrid({
                       onClick={() => onInspectTxn(row)}
                       className="group cursor-pointer hover:bg-emerald-50/35 transition-colors"
                     >
+                      <td className="px-3 py-2 text-center" onClick={(e) => e.stopPropagation()}>
+                        {!row.isLinked ? (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(row.id)}
+                            onChange={() => toggleSelectId(row.id)}
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mx-auto" />
+                        )}
+                      </td>
+
                       <td className={`sticky left-0 z-10 bg-white group-hover:bg-[#f2fdf8] ${pad} border-r border-slate-100`}>
-                        <div className="flex items-center gap-2">
-                          <span className="inline-flex items-center gap-1 font-mono font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 font-mono font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
                             <Receipt className="w-3 h-3" />
                             {row.receipt}
                           </span>
@@ -313,22 +409,7 @@ export function C2BMassiveDataGrid({
 
                       <td className={pad}>
                         <p className="font-bold text-slate-900">{row.customerName}</p>
-                        {row.accountReference !== "—" && (
-                          <p className="text-[10px] font-mono text-slate-400">Ref: {row.accountReference}</p>
-                        )}
-                      </td>
-
-                      <td className={pad}>
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-mono font-semibold ${
-                            row.isHashedPhone
-                              ? "bg-slate-100 text-slate-600 border border-slate-200"
-                              : "bg-blue-50 text-blue-700 border border-blue-100"
-                          }`}
-                          title={row.rawPhone}
-                        >
-                          {row.phoneDisplay}
-                        </span>
+                        <p className="text-[10px] font-mono text-slate-500">{row.phoneDisplay}</p>
                       </td>
 
                       <td className={`${pad} text-right font-mono bg-emerald-50/15`}>
@@ -347,28 +428,62 @@ export function C2BMassiveDataGrid({
 
                       <td className={pad}>
                         <div className="flex items-center gap-1.5">
-                          <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <Building2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                           <div>
                             <p className="font-bold text-slate-800">{row.stationName}</p>
-                            {row.tillNumber && (
-                              <p className="text-[10px] font-mono text-slate-400">Till {row.tillNumber}</p>
-                            )}
+                            {row.callbackStationName ? (
+                              <p className="text-[9.5px] font-mono text-slate-400">
+                                Till: {row.callbackStationName}
+                              </p>
+                            ) : row.tillNumber ? (
+                              <p className="text-[9.5px] font-mono text-slate-400">Till {row.tillNumber}</p>
+                            ) : null}
                           </div>
                         </div>
                       </td>
 
                       <td className={pad}>
-                        {row.isLinked && row.linkedSaleReceipt ? (
+                        {row.pumpName ? (
                           <div>
-                            <span className="inline-block px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-bold text-[10.5px]">
-                              {row.linkedSaleReceipt}
+                            <span className="inline-flex items-center gap-1 font-bold text-slate-800">
+                              <Fuel className="w-3 h-3 text-emerald-600" />
+                              {row.pumpName}
                             </span>
-                            {row.linkedByName && (
-                              <p className="text-[10px] text-slate-400 mt-0.5">by {row.linkedByName}</p>
+                            <p className="text-[10px] text-slate-500">
+                              {row.fuelName || "Fuel"}
+                              {row.litersSold ? ` · ${Number(row.litersSold).toFixed(2)} L` : ""}
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-[10.5px] text-orange-600 font-bold">Assign Pump</span>
+                        )}
+                      </td>
+
+                      <td className={pad}>
+                        {row.attendantName ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[10.5px]">
+                              <UserCheck className="w-3 h-3" />
+                              {row.attendantName}
+                            </span>
+                            {row.shiftId && (
+                              <p className="text-[9.5px] font-mono text-slate-400 mt-0.5">
+                                Shift #{row.shiftId}
+                              </p>
                             )}
                           </div>
                         ) : (
-                          <span className="text-[11px] text-orange-600 font-bold">Awaiting Sale Link</span>
+                          <span className="text-[10.5px] text-slate-400 font-semibold">— Assign Staff</span>
+                        )}
+                      </td>
+
+                      <td className={pad}>
+                        {row.isLinked && row.linkedSaleReceipt ? (
+                          <span className="inline-block px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-bold text-[10.5px]">
+                            {row.linkedSaleReceipt}
+                          </span>
+                        ) : (
+                          <span className="text-[10.5px] text-orange-600 font-bold">Needs POS Sale</span>
                         )}
                       </td>
 
@@ -401,9 +516,14 @@ export function C2BMassiveDataGrid({
                         <button
                           type="button"
                           onClick={() => onInspectTxn(row)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white text-[10.5px] font-bold transition"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[10.5px] font-bold transition ${
+                            row.isLinked
+                              ? "bg-indigo-600 hover:bg-indigo-700"
+                              : "bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 shadow-sm"
+                          }`}
                         >
-                          <Eye className="w-3 h-3" /> {row.isLinked ? "Inspect" : "Link"}
+                          {row.isLinked ? <Eye className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
+                          {row.isLinked ? "Audit" : "Link Pump"}
                         </button>
                       </td>
                     </tr>
@@ -414,16 +534,16 @@ export function C2BMassiveDataGrid({
               {rows.length > 0 && (
                 <tfoot className="bg-[#f4f8ff] border-t-2 border-slate-200 font-black text-xs text-slate-900">
                   <tr>
-                    <td className="sticky left-0 z-10 bg-[#f4f8ff] px-4 py-3 border-r border-slate-200/70">
+                    <td colSpan={2} className="sticky left-0 z-10 bg-[#f4f8ff] px-4 py-3 border-r border-slate-200/70">
                       TOTAL ({rows.length} C2B)
                     </td>
-                    <td colSpan={2} className="px-3.5 py-3 text-slate-500 font-semibold">
+                    <td colSpan={2} className="px-3.5 py-3 text-slate-600 font-semibold">
                       Linked: {formatCurrency(totals.linkedKes)} · Unlinked: {formatCurrency(totals.unlinkedKes)}
                     </td>
                     <td className="px-3.5 py-3 text-right font-mono text-emerald-800">
                       {formatCurrency(totals.amount)}
                     </td>
-                    <td colSpan={5} className="px-3.5 py-3 text-right text-[11px] font-semibold text-slate-500">
+                    <td colSpan={6} className="px-3.5 py-3 text-right text-[11px] font-semibold text-slate-500">
                       Page {safePage} of {totalPages}
                     </td>
                   </tr>
