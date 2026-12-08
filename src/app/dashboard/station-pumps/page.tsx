@@ -1,471 +1,775 @@
 "use client"
 
-import { useState, useEffect, useMemo } from "react"
+import React, { useState, useEffect, useMemo, useCallback } from "react"
+import Link from "next/link"
 import {
-    Building2, Fuel, Search, RefreshCw, Filter, X,
-    Droplet, TrendingUp, TrendingDown, Activity, BarChart3,
-    Loader2, Calendar, ChevronDown
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  Download,
+  Droplets,
+  FileSpreadsheet,
+  Filter,
+  Fuel,
+  Gauge,
+  LayoutGrid,
+  Loader2,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Table2,
+  TrendingUp,
+  Truck,
+  Wallet,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
-import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { formatCurrency } from "@/lib/utils"
+import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
+import { toast } from "@/components/ui/toast"
+import { formatCurrency, formatExactPrice, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import {
+  buildStationPumpIntelligence,
+  groupPumpsByStation,
+  type DipReadingRecord,
+  type EnrichedPump,
+  type FuelTypeRecord,
+  type PumpHealthStatus,
+  type PumpRecord,
+  type PumpShiftRecord,
+  type RefillRecord,
+  type SaleRecord,
+  type StationRecord,
+} from "@/components/station-pumps/pump-intelligence"
+import {
+  FuelGradeAndTenderCard,
+  PumpDeepInspectorModal,
+  PumpThroughputChart,
+  StationPumpCardsBoard,
+} from "@/components/station-pumps/pump-visuals"
+import { StationPumpsMassiveDataGrid } from "@/components/station-pumps/pump-datagrid"
 
-interface Station {
-    station_id: number
-    station_name: string
-    station_code: string
-    city: string | null
-    is_online: boolean
-    is_active: boolean
+type ViewSection = "all" | "cards" | "grid" | "charts"
+type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
+type StatusFilter = "all" | "open_shift" | PumpHealthStatus
+
+function isoDateDaysAgo(days: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() - days)
+  return d.toISOString().slice(0, 10)
 }
 
-interface FuelType {
-    fuel_type_id: number
-    fuel_name: string
-    color_code: string
-}
-
-interface PumpWithStats {
-    pump_id: number
-    pump_name: string
-    pump_code: string
-    station_id: number
-    fuel_type_id: number | null
-    is_active: boolean
-    fuel_type?: FuelType
-    purchased: number   // total liters from refills
-    sold: number        // total liters sold
-    available: number   // purchased - sold
-    revenue: number     // total revenue from sales
-}
-
-interface RefillRow {
-    pump_id: number | null
-    station_id: number
-    fuel_type_id: number
-    quantity_liters: number
-    delivery_date: string
-}
-
-interface SaleRow {
-    pump_id: number
-    liters_sold: number | null
-    amount: number
-    total_amount: number | null
-    transaction_status: string
-    created_at: string
-}
-
-function StatBadge({ label, value, color }: { label: string; value: string; color: string }) {
-    return (
-        <div className={`flex flex-col items-center px-3 py-2 rounded-xl ${color} min-w-[80px]`}>
-            <span className="text-xs font-medium opacity-70">{label}</span>
-            <span className="text-sm font-bold mt-0.5">{value}</span>
-        </div>
-    )
-}
-
-function PumpCard({ pump }: { pump: PumpWithStats }) {
-    const availablePct = pump.purchased > 0 ? Math.max(0, Math.min(100, (pump.available / pump.purchased) * 100)) : 0
-    const soldPct = pump.purchased > 0 ? Math.max(0, Math.min(100, (pump.sold / pump.purchased) * 100)) : 0
-    const fuelColor = pump.fuel_type?.color_code || "#3B82F6"
-
-    return (
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm hover:shadow-lg transition-all duration-300 p-4 group hover:border-blue-200">
-            {/* Pump Header */}
-            <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                    <div
-                        className="w-10 h-10 rounded-xl flex items-center justify-center shadow-inner"
-                        style={{ backgroundColor: fuelColor + "20" }}
-                    >
-                        <Fuel className="w-5 h-5" style={{ color: fuelColor }} />
-                    </div>
-                    <div>
-                        <p className="font-bold text-gray-900 text-sm">{pump.pump_name}</p>
-                        <p className="text-xs text-gray-400">{pump.pump_code}</p>
-                    </div>
-                </div>
-                {pump.fuel_type && (
-                    <span
-                        className="text-xs font-semibold px-2.5 py-1 rounded-full"
-                        style={{ backgroundColor: fuelColor + "15", color: fuelColor }}
-                    >
-                        {pump.fuel_type.fuel_name}
-                    </span>
-                )}
-            </div>
-
-            {/* Progress Bar */}
-            <div className="mb-3">
-                <div className="flex justify-between text-xs text-gray-400 mb-1">
-                    <span>Fuel Level</span>
-                    <span>{availablePct.toFixed(0)}% available</span>
-                </div>
-                <div className="h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                    <div
-                        className="h-full rounded-full transition-all duration-700"
-                        style={{
-                            width: `${availablePct}%`,
-                            background: availablePct > 50
-                                ? `linear-gradient(90deg, ${fuelColor}80, ${fuelColor})`
-                                : availablePct > 20
-                                    ? "linear-gradient(90deg, #F59E0B80, #F59E0B)"
-                                    : "linear-gradient(90deg, #EF444480, #EF4444)"
-                        }}
-                    />
-                </div>
-            </div>
-
-            {/* Stats Row */}
-            <div className="grid grid-cols-3 gap-2">
-                <StatBadge
-                    label="Purchased"
-                    value={pump.purchased > 0 ? `${pump.purchased.toLocaleString()}L` : "—"}
-                    color="bg-blue-50 text-blue-700"
-                />
-                <StatBadge
-                    label="Sold"
-                    value={pump.sold > 0 ? `${pump.sold.toFixed(0)}L` : "—"}
-                    color="bg-orange-50 text-orange-700"
-                />
-                <StatBadge
-                    label="Available"
-                    value={pump.available > 0 ? `${pump.available.toFixed(0)}L` : "—"}
-                    color={availablePct > 20 ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}
-                />
-            </div>
-
-            {/* Revenue */}
-            {pump.revenue > 0 && (
-                <div className="mt-3 pt-3 border-t border-gray-50 flex items-center justify-between">
-                    <span className="text-xs text-gray-400">Revenue</span>
-                    <span className="text-sm font-bold text-emerald-600">{formatCurrency(pump.revenue)}</span>
-                </div>
-            )}
-        </div>
-    )
-}
-
-function StationBlock({ station, pumps }: { station: Station; pumps: PumpWithStats[] }) {
-    const totalPurchased = pumps.reduce((s, p) => s + p.purchased, 0)
-    const totalSold = pumps.reduce((s, p) => s + p.sold, 0)
-    const totalAvailable = pumps.reduce((s, p) => s + p.available, 0)
-    const totalRevenue = pumps.reduce((s, p) => s + p.revenue, 0)
-
-    return (
-        <div className="mb-8">
-            {/* Station Header */}
-            <div className="flex items-center gap-4 mb-4">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-cyan-600 flex items-center justify-center shadow-lg shadow-blue-300/30 flex-shrink-0">
-                    <Building2 className="w-6 h-6 text-white" />
-                </div>
-                <div className="flex-1">
-                    <div className="flex items-center gap-3">
-                        <h2 className="text-lg font-bold text-gray-900">{station.station_name}</h2>
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${station.is_online ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${station.is_online ? "bg-green-500 animate-pulse" : "bg-gray-400"}`} />
-                            {station.is_online ? "Online" : "Offline"}
-                        </span>
-                    </div>
-                    <p className="text-sm text-gray-400">{station.station_code}{station.city ? ` · ${station.city}` : ""}</p>
-                </div>
-                {/* Station Totals */}
-                <div className="hidden sm:flex gap-3 items-center">
-                    <div className="text-right">
-                        <p className="text-xs text-gray-400">Total Sold</p>
-                        <p className="text-sm font-bold text-orange-600">{totalSold.toFixed(0)} L</p>
-                    </div>
-                    <div className="text-right">
-                        <p className="text-xs text-gray-400">Available</p>
-                        <p className="text-sm font-bold text-green-600">{totalAvailable.toFixed(0)} L</p>
-                    </div>
-                    <div className="text-right">
-                        <p className="text-xs text-gray-400">Revenue</p>
-                        <p className="text-sm font-bold text-blue-600">{formatCurrency(totalRevenue)}</p>
-                    </div>
-                </div>
-            </div>
-
-            {/* Pumps Grid */}
-            {pumps.length === 0 ? (
-                <div className="flex items-center justify-center py-8 bg-gray-50 rounded-2xl border-2 border-dashed border-gray-200">
-                    <p className="text-gray-400 text-sm">No pumps assigned to this station</p>
-                </div>
-            ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 ml-16">
-                    {pumps.map(pump => <PumpCard key={pump.pump_id} pump={pump} />)}
-                </div>
-            )}
-        </div>
-    )
+function fmtL(v: number): string {
+  if (!Number.isFinite(v)) return "0 L"
+  if (Math.abs(v) >= 1000) return `${Math.round(v).toLocaleString()} L`
+  return `${v.toFixed(1)} L`
 }
 
 export default function StationPumpsPage() {
-    const [loading, setLoading] = useState(true)
-    const [stations, setStations] = useState<Station[]>([])
-    const [pumps, setPumps] = useState<PumpWithStats[]>([])
-    const [fuelTypes, setFuelTypes] = useState<FuelType[]>([])
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
 
-    // Filters
-    const [searchQuery, setSearchQuery] = useState("")
-    const [filterStation, setFilterStation] = useState<number | "">("")
-    const [filterFuel, setFilterFuel] = useState<number | "">("")
-    const [dateFrom, setDateFrom] = useState("")
-    const [dateTo, setDateTo] = useState("")
-    const [showFilters, setShowFilters] = useState(true)
+  const [stations, setStations] = useState<StationRecord[]>([])
+  const [fuelTypes, setFuelTypes] = useState<FuelTypeRecord[]>([])
+  const [pumps, setPumps] = useState<PumpRecord[]>([])
+  const [refills, setRefills] = useState<RefillRecord[]>([])
+  const [sales, setSales] = useState<SaleRecord[]>([])
+  const [pumpShifts, setPumpShifts] = useState<PumpShiftRecord[]>([])
+  const [dipReadings, setDipReadings] = useState<DipReadingRecord[]>([])
 
-    useEffect(() => {
-        fetchData()
-    }, [])
+  // Filters & Layout State
+  const [datePreset, setDatePreset] = useState<DatePreset>("all")
+  const [dateFrom, setDateFrom] = useState("")
+  const [dateTo, setDateTo] = useState("")
+  const [filterStation, setFilterStation] = useState<number | "">("")
+  const [filterFuel, setFilterFuel] = useState<number | "">("")
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
+  const [searchQuery, setSearchQuery] = useState("")
+  const [viewSection, setViewSection] = useState<ViewSection>("all")
+  const [inspectPump, setInspectPump] = useState<EnrichedPump | null>(null)
 
-    const [rawRefills, setRawRefills] = useState<RefillRow[]>([])
-    const [rawSales, setRawSales] = useState<SaleRow[]>([])
+  const applyPreset = (preset: DatePreset) => {
+    setDatePreset(preset)
+    if (preset === "all") {
+      setDateFrom("")
+      setDateTo("")
+    } else if (preset === "today") {
+      const t = isoDateDaysAgo(0)
+      setDateFrom(t)
+      setDateTo(t)
+    } else if (preset === "7d") {
+      setDateFrom(isoDateDaysAgo(7))
+      setDateTo(isoDateDaysAgo(0))
+    } else if (preset === "30d") {
+      setDateFrom(isoDateDaysAgo(30))
+      setDateTo(isoDateDaysAgo(0))
+    } else {
+      setDateFrom(isoDateDaysAgo(90))
+      setDateTo(isoDateDaysAgo(0))
+    }
+  }
 
-    const fetchData = async () => {
-        setLoading(true)
-        try {
-            if (!isSupabaseConfigured() || !supabase) return
+  const fetchData = useCallback(async (isManual = false) => {
+    if (!isSupabaseConfigured() || !supabase) {
+      toast.error("Database not configured", "Please configure Supabase connection")
+      setLoading(false)
+      return
+    }
+    if (isManual) setRefreshing(true)
+    else setLoading(true)
 
-            const [stRes, ftRes, pmpRes, refRes, saleRes] = await Promise.all([
-                supabase.from("stations").select("station_id,station_name,station_code,city,is_online,is_active").eq("is_active", true).order("station_name"),
-                supabase.from("fuel_types").select("fuel_type_id,fuel_name,color_code").eq("is_active", true),
-                supabase.from("pumps").select("pump_id,pump_name,station_id,fuel_type_id,is_active").eq("is_active", true),
-                supabase.from("fuel_refills").select("pump_id,station_id,fuel_type_id,quantity_liters,delivery_date").limit(2000),
-                supabase.from("sales").select("pump_id,liters_sold,amount,total_amount,transaction_status,created_at").neq("transaction_status", "PENDING").limit(5000),
-            ])
+    try {
+      const [stRes, ftRes, pmpRes, refRes, saleRes, shRes, dipRes] = await Promise.all([
+        supabase
+          .from("stations")
+          .select("station_id, station_name, station_code, city, is_online, is_active")
+          .eq("is_active", true)
+          .order("station_name"),
+        supabase
+          .from("fuel_types")
+          .select("fuel_type_id, fuel_name, color_code, price_per_liter")
+          .eq("is_active", true)
+          .order("fuel_name"),
+        supabase
+          .from("pumps")
+          .select("pump_id, pump_name, station_id, fuel_type_id, is_active")
+          .eq("is_active", true)
+          .order("pump_name"),
+        supabase
+          .from("fuel_refills")
+          .select(
+            "refill_id, refill_code, pump_id, station_id, fuel_type_id, quantity_liters, cost_per_liter, total_cost, delivery_date, created_at, supplier_name"
+          )
+          .order("delivery_date", { ascending: false })
+          .limit(2500),
+        supabase
+          .from("sales")
+          .select(
+            "sale_id, sale_id_no, pump_shift_id, pump_id, station_id, fuel_type_id, attendant_id, liters_sold, amount, total_amount, price_per_liter, payment_method, transaction_status, customer_mobile_no, mpesa_receipt_number, created_at"
+          )
+          .order("created_at", { ascending: false })
+          .limit(5000),
+        supabase
+          .from("pump_shifts")
+          .select(
+            "pump_shift_id, pump_id, station_id, attendant_id, opening_reading, closing_reading, opening_dipstick_reading, closing_dipstick_reading, opening_time, closing_time, total_liters, total_sales, cash_sales, mpesa_sales, credit_sales, is_closed, fuel_price_per_liter, handover_notes, attendant:users_new(full_name)"
+          )
+          .order("opening_time", { ascending: false })
+          .limit(1200),
+        supabase
+          .from("dip_readings")
+          .select("dip_reading_id, station_id, fuel_type_id, reading_liters, reading_type, created_at, notes")
+          .order("created_at", { ascending: false })
+          .limit(400),
+      ])
 
-            setStations(stRes.data || [])
-            setFuelTypes(ftRes.data || [])
-            setRawRefills(refRes.data || [])
-            setRawSales(saleRes.data || [])
+      if (stRes.error) throw stRes.error
+      if (pmpRes.error) throw pmpRes.error
 
-            // Build pump stats (unfiltered by date for initial load)
-            const ftData: FuelType[] = ftRes.data || []
-            const pumpsRaw = pmpRes.data || []
-            const enrichedPumps: PumpWithStats[] = pumpsRaw.map(p => {
-                const ft = ftData.find(f => f.fuel_type_id === p.fuel_type_id)
-                const purchased = (refRes.data || [])
-                    .filter((r: RefillRow) => r.pump_id === p.pump_id || (!r.pump_id && r.station_id === p.station_id && r.fuel_type_id === p.fuel_type_id))
-                    .reduce((s: number, r: RefillRow) => s + (r.quantity_liters || 0), 0)
-                const pumpSales = (saleRes.data || []).filter((s: SaleRow) => s.pump_id === p.pump_id)
-                const sold = pumpSales.reduce((s: number, sale: SaleRow) => s + (sale.liters_sold || 0), 0)
-                const revenue = pumpSales.reduce((s: number, sale: SaleRow) => s + (sale.total_amount || sale.amount || 0), 0)
-                return {
-                    ...p,
-                    pump_code: p.pump_name,
-                    fuel_type: ft,
-                    purchased,
-                    sold,
-                    available: Math.max(0, purchased - sold),
-                    revenue,
-                }
-            })
-            setPumps(enrichedPumps)
-        } catch (e) {
-            console.error(e)
-        }
-        setLoading(false)
+      setStations(stRes.data || [])
+      setFuelTypes(ftRes.data || [])
+      setPumps(pmpRes.data || [])
+      setRefills(refRes.data || [])
+      setSales(saleRes.data || [])
+      setPumpShifts((shRes.data as PumpShiftRecord[]) || [])
+      setDipReadings(dipRes.data || [])
+    } catch (error) {
+      toast.error("Failed to Load Hardware Data", getErrorMessage(error, "Database query failed"))
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchData(false)
+  }, [fetchData])
+
+  // Master intelligence engine across active date window
+  const intelligence = useMemo(
+    () =>
+      buildStationPumpIntelligence({
+        stations,
+        pumps,
+        fuelTypes,
+        refills,
+        sales,
+        pumpShifts,
+        dipReadings,
+        dateFrom,
+        dateTo,
+      }),
+    [stations, pumps, fuelTypes, refills, sales, pumpShifts, dipReadings, dateFrom, dateTo]
+  )
+
+  // Filtered pumps by station, fuel grade, health status, and search query
+  const filteredPumps = useMemo(() => {
+    let list = intelligence.enrichedPumps
+
+    if (filterStation !== "") {
+      list = list.filter((p) => p.station_id === Number(filterStation))
+    }
+    if (filterFuel !== "") {
+      list = list.filter((p) => p.fuel_type_id === Number(filterFuel))
+    }
+    if (statusFilter === "open_shift") {
+      list = list.filter((p) => p.hasOpenShift)
+    } else if (statusFilter !== "all") {
+      list = list.filter((p) => p.healthStatus === statusFilter)
     }
 
-    // Re-compute pump stats when date filters change
-    const dateFilteredPumps = useMemo(() => {
-        if (!dateFrom && !dateTo) return pumps
-        // Re-compute from raw data with date filters
-        const filteredRefills = rawRefills.filter(r => {
-            const d = r.delivery_date?.split("T")[0]
-            if (dateFrom && d && d < dateFrom) return false
-            if (dateTo && d && d > dateTo) return false
-            return true
-        })
-        const filteredSales = rawSales.filter(s => {
-            const d = s.created_at?.split("T")[0]
-            if (dateFrom && d && d < dateFrom) return false
-            if (dateTo && d && d > dateTo) return false
-            return true
-        })
-        return pumps.map(p => {
-            const purchased = filteredRefills
-                .filter(r => r.pump_id === p.pump_id || (!r.pump_id && r.station_id === p.station_id && r.fuel_type_id === p.fuel_type_id))
-                .reduce((s, r) => s + (r.quantity_liters || 0), 0)
-            const pumpSales = filteredSales.filter(s => s.pump_id === p.pump_id)
-            const sold = pumpSales.reduce((s, sale) => s + (sale.liters_sold || 0), 0)
-            const revenue = pumpSales.reduce((s, sale) => s + (sale.total_amount || sale.amount || 0), 0)
-            return { ...p, purchased, sold, available: Math.max(0, purchased - sold), revenue }
-        })
-    }, [pumps, rawRefills, rawSales, dateFrom, dateTo])
+    if (searchQuery.trim() !== "") {
+      const q = searchQuery.trim().toLowerCase()
+      list = list.filter(
+        (p) =>
+          p.pump_name.toLowerCase().includes(q) ||
+          p.pump_code.toLowerCase().includes(q) ||
+          p.stationName.toLowerCase().includes(q) ||
+          p.fuelName.toLowerCase().includes(q) ||
+          (p.activeAttendantName || "").toLowerCase().includes(q) ||
+          (p.lastAttendantName || "").toLowerCase().includes(q)
+      )
+    }
+    return list
+  }, [intelligence.enrichedPumps, filterStation, filterFuel, statusFilter, searchQuery])
 
-    // Apply filters
-    const filteredData = useMemo(() => {
-        let filteredPumps = dateFilteredPumps
-
-        if (filterStation !== "") {
-            filteredPumps = filteredPumps.filter(p => p.station_id === Number(filterStation))
-        }
-        if (filterFuel !== "") {
-            filteredPumps = filteredPumps.filter(p => p.fuel_type_id === Number(filterFuel))
-        }
-        if (searchQuery) {
-            const q = searchQuery.toLowerCase()
-            filteredPumps = filteredPumps.filter(p =>
-                p.pump_name.toLowerCase().includes(q) ||
-                (p.pump_code || "").toLowerCase().includes(q) ||
-                p.fuel_type?.fuel_name?.toLowerCase().includes(q)
-            )
-        }
-
-        // Group by station
-        const activeStations = stations.filter(s =>
-            filteredPumps.some(p => p.station_id === s.station_id) ||
-            (filterStation === "" && !searchQuery && filterFuel === "" && !dateFrom && !dateTo)
-        )
-
-        return { filteredPumps, activeStations }
-    }, [dateFilteredPumps, stations, filterStation, filterFuel, searchQuery, dateFrom, dateTo])
-
-
-    // Overall totals (date-filtered)
-    const totals = useMemo(() => ({
-        purchased: dateFilteredPumps.reduce((s, p) => s + p.purchased, 0),
-        sold: dateFilteredPumps.reduce((s, p) => s + p.sold, 0),
-        available: dateFilteredPumps.reduce((s, p) => s + p.available, 0),
-        revenue: dateFilteredPumps.reduce((s, p) => s + p.revenue, 0),
-    }), [dateFilteredPumps])
-
-    return (
-        <DashboardLayout>
-            <div className="space-y-6">
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                    <div>
-                        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-3">
-                            <div className="p-2.5 bg-gradient-to-br from-blue-500 to-cyan-600 rounded-xl shadow-lg shadow-blue-300/30">
-                                <Fuel className="w-5 h-5 text-white" />
-                            </div>
-                            Station & Pump Inventory
-                        </h1>
-                        <p className="text-gray-400 mt-1 text-sm">Live fuel levels across all stations and pumps</p>
-                    </div>
-                    <div className="flex gap-2">
-                        <Button variant="outline" onClick={() => setShowFilters(!showFilters)} className="gap-2">
-                            <Filter className="w-4 h-4" /> Filters
-                        </Button>
-                        <Button variant="outline" onClick={fetchData} className="gap-2">
-                            <RefreshCw className="w-4 h-4" /> Refresh
-                        </Button>
-                    </div>
-                </div>
-
-                {/* Summary Cards */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    {[
-                        { label: "Total Purchased", value: `${totals.purchased.toLocaleString()} L`, icon: <TrendingUp className="w-5 h-5 text-blue-600" />, bg: "from-blue-50 to-cyan-50 border-blue-100", val: "text-blue-700" },
-                        { label: "Total Sold", value: `${totals.sold.toFixed(0)} L`, icon: <Activity className="w-5 h-5 text-orange-600" />, bg: "from-orange-50 to-amber-50 border-orange-100", val: "text-orange-700" },
-                        { label: "Total Available", value: `${totals.available.toFixed(0)} L`, icon: <Droplet className="w-5 h-5 text-green-600" />, bg: "from-green-50 to-emerald-50 border-green-100", val: "text-green-700" },
-                        { label: "Total Revenue", value: formatCurrency(totals.revenue), icon: <BarChart3 className="w-5 h-5 text-purple-600" />, bg: "from-purple-50 to-violet-50 border-purple-100", val: "text-purple-700" },
-                    ].map(c => (
-                        <div key={c.label} className={`bg-gradient-to-br ${c.bg} rounded-2xl border p-4 shadow-sm hover:shadow-md transition-all`}>
-                            <div className="flex items-center gap-2 mb-2">
-                                {c.icon}
-                                <span className="text-xs text-gray-500 font-medium">{c.label}</span>
-                            </div>
-                            <p className={`text-xl font-bold ${c.val}`}>{c.value}</p>
-                        </div>
-                    ))}
-                </div>
-
-                {/* Filters Panel */}
-                {showFilters && (
-                    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-                            {/* Search */}
-                            <div className="relative lg:col-span-2">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                                <input
-                                    type="text"
-                                    value={searchQuery}
-                                    onChange={e => setSearchQuery(e.target.value)}
-                                    placeholder="Search pumps..."
-                                    className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                                />
-                            </div>
-                            {/* Station Filter */}
-                            <select
-                                value={filterStation}
-                                onChange={e => setFilterStation(e.target.value === "" ? "" : Number(e.target.value))}
-                                className="px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                            >
-                                <option value="">All Stations</option>
-                                {stations.map(s => <option key={s.station_id} value={s.station_id}>{s.station_name}</option>)}
-                            </select>
-                            {/* Fuel Filter */}
-                            <select
-                                value={filterFuel}
-                                onChange={e => setFilterFuel(e.target.value === "" ? "" : Number(e.target.value))}
-                                className="px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                            >
-                                <option value="">All Fuel Types</option>
-                                {fuelTypes.map(f => <option key={f.fuel_type_id} value={f.fuel_type_id}>{f.fuel_name}</option>)}
-                            </select>
-                            {/* Date From */}
-                            <input
-                                type="date"
-                                value={dateFrom}
-                                onChange={e => setDateFrom(e.target.value)}
-                                className="px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-                                title="Date From"
-                            />
-                            {/* Date To + Clear */}
-                            <div className="flex gap-2">
-                                <input
-                                    type="date"
-                                    value={dateTo}
-                                    onChange={e => setDateTo(e.target.value)}
-                                    className="flex-1 px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-                                    title="Date To"
-                                />
-                                {(filterStation !== "" || filterFuel !== "" || searchQuery || dateFrom || dateTo) && (
-                                    <button onClick={() => { setFilterStation(""); setFilterFuel(""); setSearchQuery(""); setDateFrom(""); setDateTo("") }}
-                                        className="px-3 py-2 border border-gray-200 rounded-xl text-gray-500 hover:bg-gray-50 text-sm">
-                                        <X className="w-4 h-4" />
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                        {(filterStation !== "" || filterFuel !== "" || searchQuery || dateFrom || dateTo) && (
-                            <p className="text-xs text-gray-400 mt-2">Showing {filteredData.filteredPumps.length} pumps across {filteredData.activeStations.length} stations</p>
-                        )}
-                    </div>
-                )}
-
-                {/* Content */}
-                {loading ? (
-                    <div className="flex items-center justify-center py-24">
-                        <div className="flex flex-col items-center gap-3">
-                            <Loader2 className="w-10 h-10 text-blue-500 animate-spin" />
-                            <p className="text-gray-400 text-sm">Loading fuel inventory...</p>
-                        </div>
-                    </div>
-                ) : filteredData.activeStations.length === 0 ? (
-                    <div className="text-center py-16 bg-white rounded-2xl border border-dashed border-gray-200">
-                        <Building2 className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-                        <p className="text-gray-500 font-medium">No stations found</p>
-                        <p className="text-gray-400 text-sm mt-1">Try adjusting your filters</p>
-                    </div>
-                ) : (
-                    <div>
-                        {filteredData.activeStations.map(station => (
-                            <StationBlock
-                                key={station.station_id}
-                                station={station}
-                                pumps={filteredData.filteredPumps.filter(p => p.station_id === station.station_id)}
-                            />
-                        ))}
-                    </div>
-                )}
-            </div>
-        </DashboardLayout>
+  // Stations shown in visual board
+  const activeStationBlocks = useMemo(() => {
+    const hasNarrowFilter =
+      filterStation !== "" || filterFuel !== "" || statusFilter !== "all" || searchQuery.trim() !== ""
+    const matchingStations = stations.filter((s) =>
+      hasNarrowFilter ? filteredPumps.some((p) => p.station_id === s.station_id) : true
     )
+    return groupPumpsByStation(matchingStations, filteredPumps)
+  }, [stations, filteredPumps, filterStation, filterFuel, statusFilter, searchQuery])
+
+  // Filtered totals for KPI hero strip
+  const filteredTotals = useMemo(() => {
+    const purchased = filteredPumps.reduce((s, p) => s + p.purchasedLiters, 0)
+    const sold = filteredPumps.reduce((s, p) => s + p.soldLiters, 0)
+    const available = filteredPumps.reduce((s, p) => s + p.availableLiters, 0)
+    const revenue = filteredPumps.reduce((s, p) => s + p.revenueKes, 0)
+    const mpesa = filteredPumps.reduce((s, p) => s + p.mpesaKes, 0)
+    const cash = filteredPumps.reduce((s, p) => s + p.cashKes, 0)
+    const credit = filteredPumps.reduce((s, p) => s + p.creditKes, 0)
+    const openShifts = filteredPumps.reduce((s, p) => s + p.openShiftCount, 0)
+    const txCount = filteredPumps.reduce((s, p) => s + p.validTxCount, 0)
+    const meterVariance = filteredPumps.reduce((s, p) => s + p.meterVsPosVarianceLiters, 0)
+    const alerts = filteredPumps.filter((p) => p.healthStatus !== "HEALTHY").length
+
+    return {
+      purchased,
+      sold,
+      available,
+      revenue,
+      mpesa,
+      cash,
+      credit,
+      openShifts,
+      txCount,
+      meterVariance,
+      alerts,
+    }
+  }, [filteredPumps])
+
+  // Real data-driven KPI wave trends
+  const kpiSeries = useMemo(() => {
+    const flow = intelligence.dailyFlow
+    return {
+      refills: flow.map((d) => d.refilledLiters),
+      sold: flow.map((d) => d.soldLiters),
+      revenue: flow.map((d) => d.revenueKes),
+      tx: flow.map((d) => d.txCount),
+      availByPump: filteredPumps.map((p) => p.availableLiters),
+      varianceByPump: filteredPumps.map((p) => Math.abs(p.meterVsPosVarianceLiters)),
+    }
+  }, [intelligence.dailyFlow, filteredPumps])
+
+  const hasActiveFilters =
+    datePreset !== "all" ||
+    dateFrom !== "" ||
+    dateTo !== "" ||
+    filterStation !== "" ||
+    filterFuel !== "" ||
+    statusFilter !== "all" ||
+    searchQuery.trim() !== ""
+
+  const clearAllFilters = () => {
+    applyPreset("all")
+    setFilterStation("")
+    setFilterFuel("")
+    setStatusFilter("all")
+    setSearchQuery("")
+  }
+
+  // Excel (.xls) Export
+  const exportToExcel = () => {
+    let html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+      body{font-family:'Segoe UI',Tahoma,sans-serif}
+      .header{background:linear-gradient(135deg,#071b45,#1d4ed8);color:#fff;padding:18px;text-align:center}
+      table{width:100%;border-collapse:collapse;margin-top:10px}
+      th{background:#1e3a8a;color:#fff;padding:10px 8px;text-align:left;font-size:11px;text-transform:uppercase}
+      td{padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px}
+      tr:nth-child(even){background:#f8fafc}
+    </style></head><body>
+    <div class="header"><h1>ALPHA ENERGY · STATION &amp; PUMP INVENTORY REPORT</h1><p>Generated ${new Date().toLocaleString()}</p></div>
+    <table><thead><tr>
+      <th>Pump</th><th>Code</th><th>Station</th><th>Fuel Grade</th><th>Rate/L</th>
+      <th>Shift Status</th><th>Refilled (L)</th><th>Sold (L)</th><th>Available (L)</th>
+      <th>Tank Dip (L)</th><th>Meter Var (L)</th><th>M-Pesa</th><th>Cash</th><th>Credit</th><th>Total Revenue</th><th>Health</th>
+    </tr></thead><tbody>`
+
+    filteredPumps.forEach((p) => {
+      html += `<tr>
+        <td><b>${p.pump_name}</b></td>
+        <td>${p.pump_code}</td>
+        <td>${p.stationName}</td>
+        <td>${p.fuelName}</td>
+        <td>${p.pricePerLiter > 0 ? formatExactPrice(p.pricePerLiter) : "—"}</td>
+        <td>${p.hasOpenShift ? `OPEN (${p.activeAttendantName})` : "IDLE"}</td>
+        <td>${p.purchasedLiters.toFixed(1)}</td>
+        <td>${p.soldLiters.toFixed(1)}</td>
+        <td>${p.availableLiters.toFixed(1)}</td>
+        <td>${p.tankDipLiters !== null ? p.tankDipLiters.toFixed(1) : "—"}</td>
+        <td>${p.meterVsPosVarianceLiters.toFixed(1)}</td>
+        <td>${formatCurrency(p.mpesaKes)}</td>
+        <td>${formatCurrency(p.cashKes)}</td>
+        <td>${formatCurrency(p.creditKes)}</td>
+        <td><b>${formatCurrency(p.revenueKes)}</b></td>
+        <td>${p.healthStatus}</td>
+      </tr>`
+    })
+    html += `</tbody></table></body></html>`
+
+    const blob = new Blob([html], { type: "application/vnd.ms-excel" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `Alpha_Energy_Station_Pumps_${new Date().toISOString().slice(0, 10)}.xls`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success("Excel Exported", `${filteredPumps.length} pump records exported`)
+  }
+
+  // CSV Export
+  const exportToCsv = () => {
+    if (filteredPumps.length === 0) {
+      toast.error("Nothing to Export", "No pumps match active filters")
+      return
+    }
+    const headers = [
+      "Pump_Name",
+      "Pump_Code",
+      "Station",
+      "Fuel_Grade",
+      "Unit_Price_KES",
+      "Open_Shift_Attendant",
+      "Refilled_L",
+      "Sold_L",
+      "Available_L",
+      "Tank_Dip_L",
+      "Meter_Variance_L",
+      "Mpesa_KES",
+      "Cash_KES",
+      "Credit_KES",
+      "Total_Revenue_KES",
+      "Health",
+    ]
+    const csvRows = [
+      headers.join(","),
+      ...filteredPumps.map((p) =>
+        [
+          `"${p.pump_name}"`,
+          `"${p.pump_code}"`,
+          `"${p.stationName}"`,
+          `"${p.fuelName}"`,
+          p.pricePerLiter,
+          `"${p.activeAttendantName || "Idle"}"`,
+          p.purchasedLiters.toFixed(2),
+          p.soldLiters.toFixed(2),
+          p.availableLiters.toFixed(2),
+          p.tankDipLiters !== null ? p.tankDipLiters.toFixed(2) : "",
+          p.meterVsPosVarianceLiters.toFixed(2),
+          p.mpesaKes,
+          p.cashKes,
+          p.creditKes,
+          p.revenueKes,
+          `"${p.healthStatus}"`,
+        ].join(",")
+      ),
+    ]
+    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `alpha-station-pumps-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success("CSV Exported", `${filteredPumps.length} pump telemetry rows exported`)
+  }
+
+  return (
+    <DashboardLayout>
+      <div className="space-y-5">
+        {/* 1. EXECUTIVE PEARL COMMAND HEADER */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(37,99,235,0.28)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #2563eb 50%, #059669 100%)" }}
+              >
+                <Fuel className="w-6 h-6 text-emerald-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                    Station &amp; Pump Inventory Command Center
+                  </h1>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-extrabold">
+                    <ShieldCheck className="w-3 h-3" />
+                    {intelligence.totals.stationsOnline}/{intelligence.totals.totalStations} Online ·{" "}
+                    {filteredPumps.length} Nozzles · {filteredTotals.openShifts} Open Shifts
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Real-time fuel nozzle volumes, tank dipstick baselines, meter calibration variance &amp; tender breakdown
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden 2xl:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/stock-tracking"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#f4f8ff] hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                >
+                  <Gauge className="w-3.5 h-3.5" /> Stock Audit
+                </Link>
+                <Link
+                  href="/dashboard/refills"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#ecfdf5] hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
+                >
+                  <Truck className="w-3.5 h-3.5" /> Refills
+                </Link>
+                <Link
+                  href="/dashboard/shifts"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#f5f3ff] hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition"
+                >
+                  <Activity className="w-3.5 h-3.5" /> Shifts
+                </Link>
+                <Link
+                  href="/dashboard/sales"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs font-bold transition"
+                >
+                  <Wallet className="w-3.5 h-3.5" /> Sales POS
+                </Link>
+              </div>
+
+              <Button
+                variant="outline"
+                onClick={exportToExcel}
+                className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={exportToCsv}
+                className="rounded-full gap-1.5 text-xs font-bold border-blue-200 text-blue-700 hover:bg-blue-50"
+              >
+                <Download className="w-3.5 h-3.5" /> CSV
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => window.print()}
+                className="rounded-full gap-1.5 text-xs font-bold"
+              >
+                <Printer className="w-3.5 h-3.5" /> Print
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => fetchData(true)}
+                disabled={refreshing}
+                className="rounded-full gap-1.5 text-xs font-bold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
+              </Button>
+            </div>
+          </div>
+
+          {/* Interactive Window & Filter Control Deck */}
+          <div className="pt-3 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {/* Quick Window Presets */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 mr-1">
+                  <Filter className="w-3.5 h-3.5 text-blue-600" /> Window:
+                </span>
+                {(
+                  [
+                    { id: "today", label: "Today" },
+                    { id: "7d", label: "7 Days" },
+                    { id: "30d", label: "30 Days" },
+                    { id: "90d", label: "90 Days" },
+                    { id: "all", label: "All Time" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyPreset(p.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                      datePreset === p.id
+                        ? "bg-slate-900 text-white shadow-sm"
+                        : "bg-[#f4f7fc] text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* View Mode Switcher */}
+              <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
+                {[
+                  { id: "all" as const, label: "All Views", icon: LayersIconFallback },
+                  { id: "cards" as const, label: "Hardware Cards", icon: LayoutGrid },
+                  { id: "grid" as const, label: "Massive Grid", icon: Table2 },
+                  { id: "charts" as const, label: "Charts", icon: BarChart3 },
+                ].map((v) => {
+                  const Icon = v.icon
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => setViewSection(v.id)}
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                        viewSection === v.id
+                          ? "bg-white text-slate-900 shadow-sm border border-slate-200/70"
+                          : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {v.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Dropdown Filters */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              <div className="relative lg:col-span-2">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search pump, code, station, fuel, attendant..."
+                  className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <select
+                value={filterStation}
+                onChange={(e) => setFilterStation(e.target.value === "" ? "" : Number(e.target.value))}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 focus:bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="">All Stations ({stations.length})</option>
+                {stations.map((s) => (
+                  <option key={s.station_id} value={s.station_id}>
+                    {s.station_name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={filterFuel}
+                onChange={(e) => setFilterFuel(e.target.value === "" ? "" : Number(e.target.value))}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 focus:bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="">All Fuel Grades ({fuelTypes.length})</option>
+                {fuelTypes.map((f) => (
+                  <option key={f.fuel_type_id} value={f.fuel_type_id}>
+                    {f.fuel_name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 focus:bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="all">All Pump States</option>
+                <option value="open_shift">Open Shift Live</option>
+                <option value="HEALTHY">Optimal Stock</option>
+                <option value="REORDER">Low Stock (&lt;35%)</option>
+                <option value="CRITICAL">Critical Stock (&lt;15%)</option>
+                <option value="VARIANCE">Meter Variance Alert</option>
+              </select>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => {
+                    setDatePreset("all")
+                    setDateFrom(e.target.value)
+                  }}
+                  className="w-1/2 px-2 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-[11px] font-semibold outline-none focus:border-blue-500"
+                  title="From Date"
+                />
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => {
+                    setDatePreset("all")
+                    setDateTo(e.target.value)
+                  }}
+                  className="w-1/2 px-2 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-[11px] font-semibold outline-none focus:border-blue-500"
+                  title="To Date"
+                />
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    title="Reset Filters"
+                    className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. 6-CARD DATA-DRIVEN ULTRA HERO STRIP */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+          <UltraHeroCard
+            variant="blue"
+            icon={<TrendingUp className="w-4 h-4" />}
+            label="Total Refilled"
+            value={fmtL(filteredTotals.purchased)}
+            badge={`${intelligence.totals.refillCount} Drops`}
+            sublabel="Stock added to tanks/pumps"
+            trendSeries={kpiSeries.refills}
+          />
+          <UltraHeroCard
+            variant="purple"
+            icon={<Fuel className="w-4 h-4" />}
+            label="Dispensed Volume"
+            value={fmtL(filteredTotals.sold)}
+            badge={`${filteredTotals.txCount} Tx`}
+            sublabel="Total POS liters pumped"
+            trendSeries={kpiSeries.sold}
+          />
+          <UltraHeroCard
+            variant="cyan"
+            icon={<Droplets className="w-4 h-4" />}
+            label="Available Reserve"
+            value={fmtL(filteredTotals.available)}
+            badge={
+              filteredTotals.purchased > 0
+                ? `${Math.min(100, Math.round((filteredTotals.available / filteredTotals.purchased) * 100))}% Left`
+                : "Live"
+            }
+            sublabel="Book balance across nozzles"
+            trendSeries={kpiSeries.availByPump}
+          />
+          <UltraHeroCard
+            variant="emerald"
+            icon={<Wallet className="w-4 h-4" />}
+            label="Forecourt Revenue"
+            value={formatCurrency(filteredTotals.revenue)}
+            badge="M-Pesa + Cash"
+            sublabel={`M-Pesa: ${formatCurrency(filteredTotals.mpesa)}`}
+            trendSeries={kpiSeries.revenue}
+          />
+          <UltraHeroCard
+            variant="amber"
+            icon={<Gauge className="w-4 h-4" />}
+            label="Open Shifts & Meter"
+            value={`${filteredTotals.openShifts} / ${filteredPumps.length}`}
+            badge={`${filteredTotals.meterVariance >= 0 ? "+" : ""}${filteredTotals.meterVariance.toFixed(0)}L Var`}
+            sublabel="Live clocked-in nozzles"
+            trendSeries={kpiSeries.tx}
+          />
+          <UltraHeroCard
+            variant="rose"
+            icon={<AlertTriangle className="w-4 h-4" />}
+            label="Stock & Cal Alerts"
+            value={filteredTotals.alerts}
+            badge={filteredTotals.alerts > 0 ? "Action Needed" : "All Optimal"}
+            sublabel="Low reserve or variance >25L"
+            trendSeries={kpiSeries.varianceByPump}
+            onClick={() => setStatusFilter(statusFilter === "all" ? "CRITICAL" : "all")}
+          />
+        </div>
+
+        {/* Loading State */}
+        {loading ? (
+          <div className="bg-white/95 rounded-[26px] border border-white shadow-sm py-24 flex flex-col items-center justify-center gap-3">
+            <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+            <p className="text-sm font-bold text-slate-600">Loading live forecourt pumps, tank dips &amp; sales...</p>
+          </div>
+        ) : (
+          <>
+            {/* 3. ANALYTICS & FUEL GRADE MIX CHARTS */}
+            {(viewSection === "all" || viewSection === "charts") && (
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                <div className="xl:col-span-7">
+                  <PumpThroughputChart data={intelligence.dailyFlow} />
+                </div>
+                <div className="xl:col-span-5">
+                  <FuelGradeAndTenderCard
+                    fuelRollups={intelligence.fuelRollups}
+                    totals={{
+                      ...intelligence.totals,
+                      activePumps: filteredPumps.length,
+                      revenueKes: filteredTotals.revenue,
+                      mpesaKes: filteredTotals.mpesa,
+                      cashKes: filteredTotals.cash,
+                      creditKes: filteredTotals.credit,
+                      openShifts: filteredTotals.openShifts,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 4. GROUPED STATION & HARDWARE CARDS */}
+            {(viewSection === "all" || viewSection === "cards") && (
+              <StationPumpCardsBoard
+                stationBlocks={activeStationBlocks}
+                onInspectPump={setInspectPump}
+              />
+            )}
+
+            {/* 5. MASSIVE MULTI-COLUMN DATAGRID */}
+            {(viewSection === "all" || viewSection === "grid") && (
+              <StationPumpsMassiveDataGrid
+                pumps={filteredPumps}
+                onInspectPump={setInspectPump}
+                onExportExcel={exportToExcel}
+                onExportCsv={exportToCsv}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      {/* 6. DEEP NOZZLE TELEMETRY INSPECTOR MODAL */}
+      <PumpDeepInspectorModal pump={inspectPump} onClose={() => setInspectPump(null)} />
+    </DashboardLayout>
+  )
+}
+
+function LayersIconFallback({ className }: { className?: string }) {
+  return <Building2 className={className} />
 }
