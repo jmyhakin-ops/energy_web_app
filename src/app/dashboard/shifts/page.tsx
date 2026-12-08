@@ -42,6 +42,7 @@ import {
   AttendantUser,
   PumpShift,
 } from "@/components/shifts/shift-modals"
+import { printShiftAuditFromRecord } from "@/components/shifts/close-shift-report-printer"
 
 type ShiftsTab = "active" | "completed" | "analytics"
 type ShiftWindowFilter = "all" | "day" | "night"
@@ -994,13 +995,26 @@ export default function ShiftsPage() {
                               </span>
                             </td>
                             <td className="py-3 px-4 text-right no-print">
-                              <button
-                                type="button"
-                                onClick={() => setInspectShift(shift)}
-                                className="px-3 py-1.5 rounded-full bg-[#f5f8fd] hover:bg-blue-50 border border-slate-200 text-xs font-semibold text-blue-700 inline-flex items-center gap-1 transition"
-                              >
-                                <FileText size={12} /> Inspect
-                              </button>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await printShiftAuditFromRecord(supabase, shift)
+                                    if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Close Shift Report")
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 transition"
+                                  title="Open Ultra Printable Close Shift Report"
+                                >
+                                  <Printer size={12} /> Print
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectShift(shift)}
+                                  className="px-3 py-1.5 rounded-full bg-[#f5f8fd] hover:bg-blue-50 border border-slate-200 text-xs font-semibold text-blue-700 inline-flex items-center gap-1 transition"
+                                >
+                                  <FileText size={12} /> Inspect
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         )

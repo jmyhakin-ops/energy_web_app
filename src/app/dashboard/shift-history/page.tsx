@@ -5,13 +5,15 @@ import {
     Clock, User, Building2, Fuel, Timer, Search,
     TrendingUp, Banknote, Smartphone, Calendar,
     CreditCard, Gauge, ArrowUpRight, ArrowDownRight,
-    RefreshCw, Loader2, DollarSign, BarChart3, ChevronDown, ChevronUp, Filter
+    RefreshCw, Loader2, DollarSign, BarChart3, ChevronDown, ChevronUp, Filter, Printer
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { formatExactPrice } from "@/lib/utils"
+import { printShiftAuditFromRecord } from "@/components/shifts/close-shift-report-printer"
+import { toast } from "@/components/ui/toast"
 
 // ==================== INTERFACES ====================
 interface ShiftRecord {
@@ -254,11 +256,21 @@ function ShiftHistoryCard({ shift, isExpanded, onToggle }: { shift: ShiftRecord;
                         </div>
                     )}
 
-                    {/* Duration Badge */}
-                    <div className="flex justify-center">
+                    {/* Duration & Ultra Print Action */}
+                    <div className="flex flex-wrap items-center justify-center gap-3">
                         <span className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-indigo-50 rounded-full text-xs font-semibold text-indigo-700 border border-indigo-100">
                             <Timer className="w-3.5 h-3.5" /> Duration: {getDuration(shift.opening_time, shift.closing_time)}
                         </span>
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                const ok = await printShiftAuditFromRecord(supabase, shift)
+                                if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Close Shift Report")
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-gradient-to-r from-indigo-600 to-emerald-600 text-white rounded-full text-xs font-bold shadow-sm hover:opacity-95 transition"
+                        >
+                            <Printer className="w-3.5 h-3.5" /> Print Intelligent Close Shift Report
+                        </button>
                     </div>
                 </div>
             )}

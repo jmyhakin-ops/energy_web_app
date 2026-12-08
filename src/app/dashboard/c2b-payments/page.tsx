@@ -32,10 +32,11 @@ import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   buildAttendantC2BRollups,
-  buildDailyC2BFlow,
+    buildDailyC2BFlow,
   buildStationTillRollups,
   c2bHostClient,
   enrichC2BTransactions,
+  matchesC2BSearch,
   nairobiDateDaysAgo,
   type C2BAttendantAssignmentMeta,
   type C2BFuelTypeMeta,
@@ -339,11 +340,7 @@ export default function C2BPaymentsPage() {
         const maxA = parseFloat(filterMaxAmount)
         if (Number.isFinite(maxA) && t.amountKes > maxA) return false
       }
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase()
-        const hay = `${t.receipt} ${t.customerName} ${t.phoneDisplay} ${t.rawPhone} ${t.stationName} ${t.pumpName || ""} ${t.attendantName || ""} ${t.linkedSaleReceipt || ""} ${t.accountReference}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
+      if (searchQuery.trim() && !matchesC2BSearch(t, searchQuery)) return false
       return true
     })
   }, [
@@ -936,7 +933,7 @@ export default function C2BPaymentsPage() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search receipt, customer, pump, attendant..."
+                  placeholder="Search amount (e.g. 2000), receipt, customer, pump, attendant..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold outline-none focus:bg-white focus:border-emerald-500"
                 />
               </div>

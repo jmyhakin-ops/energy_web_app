@@ -53,6 +53,11 @@ import {
   ComputedStartShiftBaseline,
 } from "@/lib/shift-intelligence"
 import { supabase } from "@/lib/supabase"
+import {
+  openPrintableCloseShiftReport,
+  printShiftAuditFromRecord,
+  type PrintableShiftSaleItem,
+} from "./close-shift-report-printer"
 
 export interface Station {
   station_id: number
@@ -785,6 +790,8 @@ export function EndShiftModal({
   const [posCashSales, setPosCashSales] = useState(0)
   const [midShiftRefillsLiters, setMidShiftRefillsLiters] = useState(0)
   const [midShiftRefillCodes, setMidShiftRefillCodes] = useState<string[]>([])
+  const [salesAnnex, setSalesAnnex] = useState<PrintableShiftSaleItem[]>([])
+  const [autoPrintOnClose, setAutoPrintOnClose] = useState(true)
 
   const exactPrice = Number(shift.fuel_price_per_liter || shift.pump?.fuel_type?.price_per_liter || 0)
   const openAudit = useMemo(() => parseOpeningAuditNotes(shift.handover_notes), [shift.handover_notes])
@@ -799,8 +806,11 @@ export function EndShiftModal({
       const [salesRes, refillsRes] = await Promise.all([
         supabase
           .from("sales")
-          .select("sale_id, amount, total_amount, liters_sold, price_per_liter, payment_method, transaction_status")
-          .eq("pump_shift_id", shift.pump_shift_id),
+          .select(
+            "sale_id, sale_id_no, created_at, sale_time, mpesa_receipt_number, customer_mobile_no, amount, total_amount, liters_sold, price_per_liter, payment_method, transaction_status"
+          )
+          .eq("pump_shift_id", shift.pump_shift_id)
+          .order("created_at", { ascending: true }),
         supabase
           .from("fuel_refills")
           .select("refill_code, quantity_liters, fuel_type_id, delivery_date, created_at")
@@ -812,6 +822,7 @@ export function EndShiftModal({
         const st = (s.transaction_status || "").toUpperCase()
         return st !== "FAILED" && st !== "CANCELLED" && st !== "PENDING"
       })
+      setSalesAnnex(validSales as PrintableShiftSaleItem[])
 
       let mpesa = 0
       let credit = 0
@@ -980,6 +991,9 @@ export function EndShiftModal({
         handover_notes: mergeClosingHandoverNotes(shift.handover_notes, handoverNotes, closeAuditPayload),
         is_closed: true,
       })
+      if (autoPrintOnClose) {
+        openPrintableCloseShiftReport(buildCloseReportData(true, new Date().toISOString()))
+      }
       onClose()
     } catch (error: unknown) {
       toast.error("Error", getErrorMessage(error, "Failed to close shift"))
@@ -988,6 +1002,49 @@ export function EndShiftModal({
       setLoading(false)
     }
   }
+
+  const buildCloseReportData = (closedFlag: boolean, closingIso?: string | null) => ({
+    pumpShiftId: shift.pump_shift_id,
+    isClosed: closedFlag,
+    stationName: shift.station?.station_name || "Station",
+    stationCode: shift.station?.station_code,
+    pumpName: shift.pump?.pump_name || "Pump",
+    fuelName: shift.pump?.fuel_type?.fuel_name || "Fuel",
+    fuelColor: shift.pump?.fuel_type?.color_code,
+    shiftWindow: shift.shift?.shift_name || "Shift",
+    attendantName: shift.attendant?.full_name || "Attendant",
+    openingTime: shift.opening_time,
+    closingTime: closingIso || null,
+    openingMeter: Number(shift.opening_reading || 0),
+    closingMeter: physicalClosingMeter,
+    autoExpectedClosingMeter,
+    meterSoldLiters: totalLiters,
+    posRecordedLiters,
+    posSalesCount,
+    exactFuelPrice: exactPrice,
+    openingDipstick: Number(shift.opening_dipstick_reading || 0),
+    closingDipstick: physicalClosingDip,
+    midShiftRefillsLiters,
+    midShiftRefillCodes,
+    expectedClosingDipstick: expectedClosingDip,
+    tankVarianceLiters,
+    tankVarianceKes,
+    openMeterAuditDiff: openAudit?.meterDiff,
+    openDipAuditDiff: openAudit?.dipDiffLiters,
+    declaredTotalSales,
+    posTotalAmount,
+    mpesaSales,
+    creditSales,
+    posCashSales,
+    shiftExpenses,
+    expectedCashSales,
+    actualCashCollected: amountReceived,
+    cashVariance,
+    openingCashFloat: Number(shift.opening_cash_float || 0),
+    closingCashFloat,
+    handoverNotes,
+    salesAnnex,
+  })
 
   const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
 
@@ -1007,11 +1064,34 @@ export function EndShiftModal({
       }
       footer={
         <>
-          <div className="text-xs font-bold text-slate-600 flex items-center gap-2">
-            <ShieldCheck className={`w-4 h-4 ${isCashShortage ? "text-rose-600" : "text-emerald-600"}`} />
-            Expected Cash: <span className="font-black text-amber-700 font-mono">{formatExactPrice(expectedCashSales)}</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-600">
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck className={`w-4 h-4 ${isCashShortage ? "text-rose-600" : "text-emerald-600"}`} />
+              Expected Cash: <span className="font-black text-amber-700 font-mono">{formatExactPrice(expectedCashSales)}</span>
+            </span>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-indigo-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoPrintOnClose}
+                onChange={(e) => setAutoPrintOnClose(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              Print Report on Close
+            </label>
           </div>
           <div className="flex items-center gap-2 ml-auto">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const ok = openPrintableCloseShiftReport(buildCloseReportData(false, null))
+                if (!ok) toast.error("Popup Blocked", "Please allow popups to preview Printable Close Shift Report")
+              }}
+              className="border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+            >
+              <Printer className="w-3.5 h-3.5" /> Print Preview Report
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1492,8 +1572,17 @@ export function ShiftDetailsModal({
             {shift.closing_time ? ` · Closed ${formatDateTime(shift.closing_time)}` : ""}
           </span>
           <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => window.print()}>
-              <Printer className="w-3.5 h-3.5" /> Print Slip
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold"
+              onClick={async () => {
+                const ok = await printShiftAuditFromRecord(supabase, shift)
+                if (!ok) toast.error("Popup Blocked", "Allow browser popups to print Close Shift Report")
+              }}
+            >
+              <Printer className="w-3.5 h-3.5" /> Print Intelligent Report
             </Button>
             <Button type="button" variant="default" size="sm" onClick={onClose}>
               Done

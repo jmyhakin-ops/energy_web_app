@@ -214,6 +214,51 @@ export function formatRelativeAge(dateStr: string | null): string {
 }
 
 /**
+ * Shared smart matcher for Manager C2B search bars: matches M-Pesa receipt, customer,
+ * phone/MSISDN, station/till, pump, fuel, attendant, POS sale, ref, AND payment amount
+ * (supports "2000", "2,000", "Ksh 2000", "KES 500", etc.).
+ */
+export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase()
+  if (!q) return true
+
+  const hay = [
+    t.receipt,
+    t.customerName,
+    t.phoneDisplay,
+    t.rawPhone,
+    t.stationName,
+    t.callbackStationName || "",
+    t.tillNumber || "",
+    t.pumpName || "",
+    t.fuelName || "",
+    t.attendantName || "",
+    t.linkedSaleReceipt || "",
+    t.accountReference,
+    String(t.amountKes),
+    t.amountKes.toFixed(0),
+    t.amountKes.toFixed(2),
+    t.amountKes.toLocaleString("en-KE"),
+    `ksh ${t.amountKes}`,
+    `kes ${t.amountKes}`,
+  ]
+    .join(" ")
+    .toLowerCase()
+
+  if (hay.includes(q)) return true
+
+  const strippedAmountQuery = q.replace(/^(ksh|kes)\s*/i, "").replace(/,/g, "").trim()
+  if (strippedAmountQuery && /^\d+(\.\d+)?$/.test(strippedAmountQuery)) {
+    return (
+      String(t.amountKes).includes(strippedAmountQuery) ||
+      t.amountKes.toFixed(2).includes(strippedAmountQuery)
+    )
+  }
+
+  return false
+}
+
+/**
  * Enrich C2B callbacks (from live Safaricom Daraja host + local POS DB) with Station, Pump, Fuel Type,
  * Shift, Pump Attendant, linked POS sale receipts (matched by linked_sale_id OR mpesa_receipt_number),
  * and Nairobi EAT date keys.

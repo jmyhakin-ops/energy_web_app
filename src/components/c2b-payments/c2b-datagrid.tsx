@@ -24,7 +24,7 @@ import {
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime } from "@/lib/utils"
-import type { EnrichedC2BTransaction } from "./c2b-intelligence"
+import { matchesC2BSearch, type EnrichedC2BTransaction } from "./c2b-intelligence"
 
 export type C2BStatusTab = "all" | "unlinked" | "linked"
 type SortField = "time" | "receipt" | "customer" | "amount" | "station" | "attendant" | "status"
@@ -74,17 +74,7 @@ export function C2BMassiveDataGrid({
     const filtered = items.filter((t) => {
       if (statusTab === "unlinked" && t.isLinked) return false
       if (statusTab === "linked" && !t.isLinked) return false
-      if (q) {
-        return (
-          t.receipt.toLowerCase().includes(q) ||
-          t.customerName.toLowerCase().includes(q) ||
-          t.phoneDisplay.toLowerCase().includes(q) ||
-          t.stationName.toLowerCase().includes(q) ||
-          (t.pumpName || "").toLowerCase().includes(q) ||
-          (t.attendantName || "").toLowerCase().includes(q) ||
-          (t.linkedSaleReceipt || "").toLowerCase().includes(q)
-        )
-      }
+      if (q && !matchesC2BSearch(t, q)) return false
       return true
     })
 
@@ -185,8 +175,8 @@ export function C2BMassiveDataGrid({
                   setQuickFilter(e.target.value)
                   setPage(1)
                 }}
-                placeholder="Quick receipt, attendant, pump..."
-                className="pl-8 pr-3 py-1.5 rounded-full bg-[#f8fbff] border border-slate-200 text-xs font-medium outline-none focus:border-emerald-500 w-52"
+                placeholder="Search amount, receipt, name, pump..."
+                className="pl-8 pr-3 py-1.5 rounded-full bg-[#f8fbff] border border-slate-200 text-xs font-medium outline-none focus:border-emerald-500 w-56"
               />
             </div>
 

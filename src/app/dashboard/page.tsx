@@ -28,6 +28,11 @@ import {
   Truck,
   Link2Off,
   Sparkles,
+  Landmark,
+  CreditCard,
+  Package,
+  Users,
+  Receipt,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Button } from "@/components/ui/button"
@@ -39,11 +44,17 @@ import {
   RevenueTrendPoint,
   fmtShort,
 } from "@/components/dashboard/ultra-charts"
+import {
+  UltraMegaSideBySideMiniAnalysis,
+  UltraMegaDeepAnalysisSuite,
+  type MegaDashboardData,
+} from "@/components/dashboard/ultra-mega-modules"
+import { c2bHostClient, nairobiDateDaysAgo } from "@/components/c2b-payments/c2b-intelligence"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getGreeting } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
-type TabKey = "overview" | "sales" | "stations" | "fuel" | "shifts" | "finance"
+type TabKey = "overview" | "sales" | "stations" | "fuel" | "shifts" | "creditors" | "finance"
 type DatePreset = "today" | "7d" | "30d" | "all"
 
 interface Station {
@@ -66,6 +77,8 @@ interface Pump {
 interface UserItem {
   user_id: number
   full_name: string
+  role_id?: number | null
+  monthly_salary?: number | null
 }
 
 interface Shift {
@@ -77,7 +90,32 @@ interface PumpShiftRow {
   pump_shift_id: number
   shift_id: number
   station_id: number
+  pump_id?: number
+  attendant_id?: number
+  opening_reading: number
+  closing_reading?: number | null
+  opening_time: string
+  closing_time?: string | null
+  amount_received?: number | null
+  total_liters?: number | null
+  total_sales?: number | null
+  cash_sales?: number | null
+  mpesa_sales?: number | null
+  credit_sales?: number | null
+  shift_expenses?: number | null
+  opening_cash_float?: number | null
+  opening_dipstick_reading?: number | null
+  closing_dipstick_reading?: number | null
+  closing_cash_float?: number | null
+  fuel_price_per_liter?: number | null
+  actual_cash_collected?: number | null
+  cash_variance?: number | null
+  handover_notes?: string | null
   is_closed: boolean
+  pump?: { pump_name?: string; fuel_type_id?: number; fuel_type?: { fuel_name?: string; color_code?: string; price_per_liter?: number } }
+  shift?: { shift_name?: string }
+  attendant?: { full_name?: string }
+  station?: { station_name?: string; station_code?: string }
 }
 
 interface FuelTypeItem {
@@ -216,6 +254,24 @@ export default function DashboardPage() {
   const [pumpShifts, setPumpShifts] = useState<PumpShiftRow[]>([])
   const [fuelTypes, setFuelTypes] = useState<FuelTypeItem[]>([])
   const [allSales, setAllSales] = useState<Sale[]>([])
+  const [payrollRows, setPayrollRows] = useState<any[]>([])
+  const [expenseRows, setExpenseRows] = useState<any[]>([])
+  const [advanceRows, setAdvanceRows] = useState<any[]>([])
+  const [voucherRows, setVoucherRows] = useState<any[]>([])
+  const [refillRows, setRefillRows] = useState<any[]>([])
+  const [creditorRows, setCreditorRows] = useState<any[]>([])
+  const [creditPaymentRows, setCreditPaymentRows] = useState<any[]>([])
+  const [dipRows, setDipRows] = useState<any[]>([])
+  const [lubricantRows, setLubricantRows] = useState<any[]>([])
+  const [c2bLiveStats, setC2bLiveStats] = useState({
+    unlinkedWindowCount: 0,
+    unlinkedWindowKes: 0,
+    linkedWindowCount: 0,
+    linkedWindowKes: 0,
+    dbTotalUnlinked: 0,
+    dbTotalLinked: 0,
+    unlinkedSeries: [] as number[],
+  })
 
   const [stats, setStats] = useState({
     activeShifts: 0,
@@ -243,6 +299,7 @@ export default function DashboardPage() {
       }
 
       setDbConfigured(true)
+      const sinceYesterdayIso = `${nairobiDateDaysAgo(1)}T00:00:00+03:00`
 
       const [
         stationsRes,
@@ -258,16 +315,26 @@ export default function DashboardPage() {
         refillsRes,
         pricesRes,
         fuelTypesRes,
+        creditorsRes,
+        creditPayRes,
+        dipRes,
+        lubRes,
+        pxUnlinkedWinRes,
+        pxLinkedWinRes,
+        pxUnlinkedCntRes,
+        pxLinkedCntRes,
       ] = await Promise.all([
         supabase.from("stations").select("*").order("station_name"),
         supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true),
-        supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
+        supabase.from("users_new").select("user_id, full_name, role_id, monthly_salary").eq("is_active", true),
         supabase.from("shifts").select("shift_id, shift_name"),
         supabase
           .from("pump_shifts")
-          .select("pump_shift_id, shift_id, station_id, is_closed")
+          .select(
+            "*, pump:pumps(pump_name, fuel_type_id, fuel_type:fuel_types(fuel_name, color_code, price_per_liter)), shift:shifts(shift_name), attendant:users_new(full_name), station:stations(station_name, station_code)"
+          )
           .order("opening_time", { ascending: false })
-          .limit(500),
+          .limit(350),
         supabase
           .from("sales")
           .select(
@@ -275,16 +342,61 @@ export default function DashboardPage() {
           )
           .order("created_at", { ascending: false })
           .limit(5000),
-        supabase.from("payroll").select("net_salary, payment_status"),
-        supabase.from("expenses").select("amount, status"),
-        supabase.from("salary_advances").select("amount, status").eq("status", "pending"),
-        supabase.from("vouchers").select("amount, status").eq("status", "pending"),
-        supabase.from("fuel_refills").select("fuel_type_id, quantity_liters, cost_per_liter, delivery_date").limit(1000),
+        supabase
+          .from("payroll")
+          .select(
+            "payroll_id, payroll_code, user_id, pay_period, basic_salary, gross_salary, paye, nhif, nssf, housing_levy, salary_advance_deduction, total_deductions, net_salary, payment_status, created_at"
+          )
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("expenses")
+          .select("expense_id, category, description, amount, status, expense_date, created_at")
+          .order("created_at", { ascending: false }),
+        supabase.from("salary_advances").select("advance_id, user_id, amount, status, created_at"),
+        supabase.from("vouchers").select("voucher_id, voucher_code, payee_name, amount, status, created_at"),
+        supabase
+          .from("fuel_refills")
+          .select("refill_id, refill_code, station_id, fuel_type_id, pump_id, supplier_name, quantity_liters, cost_per_liter, total_cost, delivery_date")
+          .order("delivery_date", { ascending: false })
+          .limit(1000),
         supabase
           .from("fuel_prices")
           .select("fuel_type, price, effective_date, station_id")
           .order("effective_date", { ascending: false }),
         supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
+        supabase
+          .from("credit_customers")
+          .select("credit_customer_id, customer_name, phone, credit_limit, outstanding_balance, is_active, created_at")
+          .order("outstanding_balance", { ascending: false }),
+        supabase
+          .from("credit_payments")
+          .select("credit_payment_id, credit_customer_id, amount, payment_method, reference_number, created_at")
+          .order("created_at", { ascending: false })
+          .limit(300),
+        supabase
+          .from("dip_readings")
+          .select("dip_reading_id, station_id, fuel_type_id, reading_liters, reading_type, notes, created_at")
+          .order("created_at", { ascending: false })
+          .limit(200),
+        supabase
+          .from("lubricants")
+          .select("lubricant_id, lubricant_code, lubricant_name, brand, category, buying_price, selling_price, stock_quantity, reorder_level, is_active")
+          .eq("is_active", true),
+        c2bHostClient
+          .from("c2b_transactions")
+          .select("id, amount, transaction_time")
+          .eq("is_linked", false)
+          .gte("transaction_time", sinceYesterdayIso)
+          .order("transaction_time", { ascending: false })
+          .limit(500),
+        c2bHostClient
+          .from("c2b_transactions")
+          .select("id, amount")
+          .eq("is_linked", true)
+          .gte("transaction_time", sinceYesterdayIso)
+          .limit(500),
+        c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", false),
+        c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
       ])
 
       const stationsData = stationsRes.data || []
@@ -308,11 +420,32 @@ export default function DashboardPage() {
       setPumpShifts(pumpShiftsData)
       setFuelTypes(fuelTypesData)
       setAllSales(salesData)
+      setPayrollRows(payrollData)
+      setExpenseRows(expensesData)
+      setAdvanceRows(advancesData)
+      setVoucherRows(vouchersData)
+      setRefillRows(refillsData)
+      setCreditorRows(creditorsRes.data || [])
+      setCreditPaymentRows(creditPayRes.data || [])
+      setDipRows(dipRes.data || [])
+      setLubricantRows(lubRes.data || [])
+
+      const unlinkedWinRows = pxUnlinkedWinRes.data || []
+      const linkedWinRows = pxLinkedWinRes.data || []
+      setC2bLiveStats({
+        unlinkedWindowCount: unlinkedWinRows.length,
+        unlinkedWindowKes: unlinkedWinRows.reduce((s: number, r: any) => s + Number(r.amount || 0), 0),
+        linkedWindowCount: linkedWinRows.length,
+        linkedWindowKes: linkedWinRows.reduce((s: number, r: any) => s + Number(r.amount || 0), 0),
+        dbTotalUnlinked: pxUnlinkedCntRes.count || 0,
+        dbTotalLinked: pxLinkedCntRes.count || 0,
+        unlinkedSeries: unlinkedWinRows.slice(0, 20).reverse().map((r: any) => Number(r.amount || 0)),
+      })
 
       const totalPayroll = payrollData.reduce((acc, p) => acc + (p.net_salary || 0), 0)
       const totalExpenses = expensesData.reduce((acc, e) => acc + (e.amount || 0), 0)
-      const pendingAdvances = advancesData.reduce((acc, a) => acc + (a.amount || 0), 0)
-      const pendingVouchers = vouchersData.reduce((acc, v) => acc + (v.amount || 0), 0)
+      const pendingAdvances = advancesData.filter((a: any) => a.status === "pending").reduce((acc, a) => acc + (a.amount || 0), 0)
+      const pendingVouchers = vouchersData.filter((v: any) => v.status === "pending").reduce((acc, v) => acc + (v.amount || 0), 0)
 
       const latestPriceMap: Record<number, number> = {}
       for (const ft of fuelTypesData) {
@@ -678,6 +811,182 @@ export default function DashboardPage() {
   const topTwoStations = stationPerformanceAll.slice(0, 2)
   const latestSale = filteredSales[0] || allSales[0]
 
+  // Comprehensive Enterprise Intelligence Aggregation across ALL 12+ Modules
+  const megaData: MegaDashboardData = useMemo(() => {
+    const runningShifts = pumpShifts.filter((s) => !s.is_closed && (!selectedStation || s.station_id === selectedStation))
+    const closedShifts = pumpShifts.filter((s) => s.is_closed && (!selectedStation || s.station_id === selectedStation))
+
+    const closedShiftsLiters = closedShifts.reduce(
+      (sum, s) => sum + Number(s.total_liters ?? Math.max(0, (s.closing_reading || 0) - s.opening_reading)),
+      0
+    )
+    const closedShiftsCollected = closedShifts.reduce((sum, s) => sum + Number(s.amount_received || 0), 0)
+    const closedShiftsMpesa = closedShifts.reduce((sum, s) => sum + Number(s.mpesa_sales || 0), 0)
+    const closedShiftsVariance = closedShifts.reduce(
+      (sum, s) => sum + Number(s.cash_variance ?? (s.amount_received || 0) - (s.cash_sales || 0)),
+      0
+    )
+
+    const scopedRefills = selectedStation ? refillRows.filter((r) => r.station_id === selectedStation) : refillRows
+    const refillLiters = scopedRefills.reduce((sum, r) => sum + Number(r.quantity_liters || 0), 0)
+    const refillCost = scopedRefills.reduce(
+      (sum, r) => sum + Number(r.total_cost || Number(r.quantity_liters || 0) * Number(r.cost_per_liter || 0)),
+      0
+    )
+
+    const activeCreditors = creditorRows.filter((c) => c.is_active !== false)
+    const totalCreditOutstanding = activeCreditors.reduce((s, c) => s + Number(c.outstanding_balance || 0), 0)
+    const totalCreditLimit = activeCreditors.reduce((s, c) => s + Number(c.credit_limit || 0), 0)
+    const creditPaymentsTotal = creditPaymentRows.reduce((s, p) => s + Number(p.amount || 0), 0)
+
+    const roleCounts = {
+      admins: users.filter((u) => u.role_id === 1 || u.role_id === 5).length,
+      managers: users.filter((u) => u.role_id === 3 || u.role_id === 4).length,
+      attendants: users.filter((u) => u.role_id === 2).length,
+      other: users.filter((u) => ![1, 2, 3, 4, 5].includes(Number(u.role_id || 0))).length,
+    }
+
+    const attMap = new Map<number, { userId: number; name: string; salesCount: number; totalKes: number; liters: number }>()
+    for (const s of filteredSales) {
+      if (!s.attendant_id) continue
+      const existing = attMap.get(s.attendant_id) || {
+        userId: s.attendant_id,
+        name: userMap[s.attendant_id] || `Staff #${s.attendant_id}`,
+        salesCount: 0,
+        totalKes: 0,
+        liters: 0,
+      }
+      existing.salesCount += 1
+      existing.totalKes += Number(s.amount || s.total_amount || 0)
+      existing.liters += Number(s.liters_sold || 0)
+      attMap.set(s.attendant_id, existing)
+    }
+    const topAttendants = Array.from(attMap.values()).sort((a, b) => b.totalKes - a.totalKes)
+
+    const payrollGross = payrollRows.reduce((s, p) => s + Number(p.gross_salary || 0), 0)
+    const payrollNet = payrollRows.reduce((s, p) => s + Number(p.net_salary || 0), 0)
+    const taxPaye = payrollRows.reduce((s, p) => s + Number(p.paye || 0), 0)
+    const taxShif = payrollRows.reduce((s, p) => s + Number(p.nhif || 0), 0)
+    const taxNssf = payrollRows.reduce((s, p) => s + Number(p.nssf || 0), 0)
+    const taxHousingLevy = payrollRows.reduce((s, p) => s + Number(p.housing_levy || 0), 0)
+    const totalStatutoryTax = taxPaye + taxShif + taxNssf + taxHousingLevy
+
+    const expCatMap = new Map<string, number>()
+    for (const ex of expenseRows) {
+      const k = (ex.category || "other").toLowerCase()
+      expCatMap.set(k, (expCatMap.get(k) || 0) + Number(ex.amount || 0))
+    }
+    const expenseByCategory = Array.from(expCatMap.entries())
+      .map(([category, amount]) => ({ category, amount }))
+      .sort((a, b) => b.amount - a.amount)
+
+    const advancesTotal = advanceRows.reduce((s, a) => s + Number(a.amount || 0), 0)
+    const vouchersTotal = voucherRows.reduce((s, v) => s + Number(v.amount || 0), 0)
+
+    const lubricantStockUnits = lubricantRows.reduce((s, l) => s + Number(l.stock_quantity || 0), 0)
+    const lubricantStockValue = lubricantRows.reduce(
+      (s, l) => s + Number(l.stock_quantity || 0) * Number(l.selling_price || 0),
+      0
+    )
+    const lowStockLubricants = lubricantRows.filter((l) => Number(l.stock_quantity || 0) <= Number(l.reorder_level || 5))
+
+    const fuelNameMap: Record<number, { fuel_name: string; color_code?: string; price_per_liter: number }> = {}
+    for (const ft of fuelTypes) {
+      fuelNameMap[ft.fuel_type_id] = {
+        fuel_name: ft.fuel_name,
+        color_code: ft.color_code,
+        price_per_liter: ft.price_per_liter,
+      }
+    }
+
+    const recentDips = selectedStation ? dipRows.filter((d) => d.station_id === selectedStation) : dipRows
+
+    return {
+      totalSales: salesStats.totalSales,
+      allTimeSales,
+      transactionCount: salesStats.transactionCount,
+      totalLiters: salesStats.totalLiters,
+      mpesaSales: salesStats.mpesaSales,
+      cashSales: salesStats.cashSales,
+      creditSales: salesStats.creditSales,
+      mpesaSharePct,
+      c2bUnlinkedCountWindow: c2bLiveStats.unlinkedWindowCount,
+      c2bUnlinkedKesWindow: c2bLiveStats.unlinkedWindowKes,
+      c2bLinkedCountWindow: c2bLiveStats.linkedWindowCount,
+      c2bLinkedKesWindow: c2bLiveStats.linkedWindowKes,
+      c2bDbTotalUnlinked: c2bLiveStats.dbTotalUnlinked,
+      c2bDbTotalLinked: c2bLiveStats.dbTotalLinked,
+      stationsOnline: stats.stationsOnline,
+      stationsTotal: stats.stationsTotal,
+      pumpsTotal: stats.pumpsTotal,
+      fuelGradesCount: fuelTypes.length,
+      runningShifts,
+      closedShifts,
+      closedShiftsLiters,
+      closedShiftsCollected,
+      closedShiftsMpesa,
+      closedShiftsVariance,
+      refillCount: scopedRefills.length,
+      refillLiters,
+      refillCost,
+      expectedRefillProfit: stats.totalExpectedProfit,
+      recentRefills: scopedRefills,
+      recentDips,
+      creditorsCount: creditorRows.length,
+      activeCreditorsCount: activeCreditors.length,
+      totalCreditOutstanding,
+      totalCreditLimit,
+      creditPaymentsTotal,
+      topCreditors: activeCreditors,
+      usersTotal: stats.usersTotal,
+      roleCounts,
+      topAttendants,
+      payrollRecordsCount: payrollRows.length,
+      payrollGross,
+      payrollNet,
+      taxPaye,
+      taxShif,
+      taxNssf,
+      taxHousingLevy,
+      totalStatutoryTax,
+      expensesTotal: stats.totalExpenses,
+      expensesCount: expenseRows.length,
+      advancesTotal,
+      pendingAdvances: stats.pendingAdvances,
+      vouchersTotal,
+      pendingVouchers: stats.pendingVouchers,
+      expenseByCategory,
+      lubricantCount: lubricantRows.length,
+      lubricantStockUnits,
+      lubricantStockValue,
+      lowStockLubricants,
+      stationNameMap,
+      fuelNameMap,
+    }
+  }, [
+    pumpShifts,
+    selectedStation,
+    refillRows,
+    creditorRows,
+    creditPaymentRows,
+    users,
+    filteredSales,
+    userMap,
+    payrollRows,
+    expenseRows,
+    advanceRows,
+    voucherRows,
+    lubricantRows,
+    fuelTypes,
+    dipRows,
+    salesStats,
+    allTimeSales,
+    mpesaSharePct,
+    c2bLiveStats,
+    stats,
+    stationNameMap,
+  ])
+
   if (loading) {
     return (
       <DashboardLayout>
@@ -1012,26 +1321,71 @@ export default function DashboardPage() {
             label="Open Pump Shifts"
             sublabel={`${stats.pumpsTotal} pumps · ${stats.usersTotal} staff`}
             badge={`${stats.stationsOnline}/${stats.stationsTotal} Online`}
+            trendSeries={trendPoints.map((p) => p.transactions)}
             href="/dashboard/shifts"
           />
         </div>
 
-        {/* QUICK ACTIONS (10 SOLID 3D SQUIRCLES) */}
+        {/* SECOND EXECUTIVE ULTRA HERO STRIP (LIVE C2B, KENYA TAXES, CREDITORS & INVENTORY/EXPENSES) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <UltraHeroCard
+            variant="cyan"
+            icon={<Link2Off size={20} strokeWidth={2.4} />}
+            value={formatCurrency(c2bLiveStats.unlinkedWindowKes)}
+            label="Live Unlinked C2B (Since Yest.)"
+            sublabel={`${c2bLiveStats.unlinkedWindowCount} pending · ${c2bLiveStats.linkedWindowCount} linked`}
+            badge={`DB: ${c2bLiveStats.dbTotalUnlinked.toLocaleString()}`}
+            trendSeries={c2bLiveStats.unlinkedSeries}
+            href="/dashboard/c2b-payments"
+          />
+          <UltraHeroCard
+            variant="purple"
+            icon={<Landmark size={20} strokeWidth={2.4} />}
+            value={formatCurrency(megaData.totalStatutoryTax)}
+            label="Employee Statutory Taxes"
+            sublabel={`PAYE ${fmtShort(megaData.taxPaye)} · SHIF ${fmtShort(megaData.taxShif)} · NSSF/AHL`}
+            badge={`${megaData.payrollRecordsCount} Payslips`}
+            trendSeries={payrollRows.map((p) => Number(p.paye || 0) + Number(p.nssf || 0) + Number(p.nhif || 0))}
+            href="/dashboard/payroll"
+          />
+          <UltraHeroCard
+            variant="rose"
+            icon={<CreditCard size={20} strokeWidth={2.4} />}
+            value={formatCurrency(megaData.totalCreditOutstanding)}
+            label="Creditors Receivable Balance"
+            sublabel={`${megaData.creditorsCount} debtors · Collected ${fmtShort(megaData.creditPaymentsTotal)}`}
+            badge="Fleet Credit"
+            trendSeries={creditorRows.slice(0, 12).map((c) => Number(c.outstanding_balance || 0))}
+            href="/dashboard/credit-customers"
+          />
+          <UltraHeroCard
+            variant="emerald"
+            icon={<Package size={20} strokeWidth={2.4} />}
+            value={formatCurrency(megaData.lubricantStockValue)}
+            label="Lubricants & OpEx Outflow"
+            sublabel={`${megaData.lubricantCount} SKUs · Expenses ${fmtShort(stats.totalExpenses)}`}
+            badge={`${megaData.lowStockLubricants.length} Reorder`}
+            trendSeries={expenseRows.slice(0, 15).map((e) => Number(e.amount || 0))}
+            href="/dashboard/lubricants"
+          />
+        </div>
+
+        {/* QUICK ACTIONS (14 SOLID 3D SQUIRCLES COVERING ALL PAGES) */}
         <div className="bg-white/90 backdrop-blur-xl border border-white/95 shadow-[0_4px_24px_rgba(20,50,120,0.06),0_1px_3px_rgba(0,0,0,0.03)] rounded-[22px] px-5 py-3.5">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <Zap size={16} className="text-blue-600" />
-              <h2 className="text-xs font-black text-slate-800 tracking-tight">Quick Actions</h2>
+              <h2 className="text-xs font-black text-slate-800 tracking-tight">Quick Command Launchpad (14 Modules)</h2>
             </div>
             <Link
               href="/dashboard/station-pumps"
               className="text-[11px] font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1"
             >
-              <span>All Modules</span> <ArrowRight size={12} />
+              <span>Forecourt Map</span> <ArrowRight size={12} />
             </Link>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5">
             {[
               {
                 label: "Stations",
@@ -1058,7 +1412,7 @@ export default function DashboardPage() {
                 border: "#86efac",
               },
               {
-                label: "Shifts",
+                label: "Live Shifts",
                 href: "/dashboard/shifts",
                 icon: Clock,
                 color: "#f59e0b",
@@ -1066,20 +1420,20 @@ export default function DashboardPage() {
                 border: "#fed7aa",
               },
               {
-                label: "M-Pesa",
-                href: "/dashboard/mpesa",
-                icon: Smartphone,
-                color: "#059669",
-                bg: "linear-gradient(180deg, #f0fdf4 0%, #bbf7d0 100%)",
-                border: "#86efac",
+                label: "Creditors",
+                href: "/dashboard/credit-customers",
+                icon: CreditCard,
+                color: "#6d28d9",
+                bg: "linear-gradient(180deg, #f5f3ff 0%, #ede9fe 100%)",
+                border: "#ddd6fe",
               },
               {
-                label: "C2B Book",
-                href: "/dashboard/c2b-payments",
-                icon: Link2Off,
-                color: "#0891b2",
-                bg: "linear-gradient(180deg, #f0fdfa 0%, #ccfbf1 100%)",
-                border: "#99f6e4",
+                label: "Dip Readings",
+                href: "/dashboard/dip-readings",
+                icon: Droplet,
+                color: "#0284c7",
+                bg: "linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 100%)",
+                border: "#bae6fd",
               },
               {
                 label: "Refills",
@@ -1090,12 +1444,44 @@ export default function DashboardPage() {
                 border: "#fdba74",
               },
               {
-                label: "Payroll",
+                label: "M-Pesa STK",
+                href: "/dashboard/mpesa",
+                icon: Smartphone,
+                color: "#059669",
+                bg: "linear-gradient(180deg, #f0fdf4 0%, #bbf7d0 100%)",
+                border: "#86efac",
+              },
+              {
+                label: "Live C2B",
+                href: "/dashboard/c2b-payments",
+                icon: Link2Off,
+                color: "#0891b2",
+                bg: "linear-gradient(180deg, #f0fdfa 0%, #ccfbf1 100%)",
+                border: "#99f6e4",
+              },
+              {
+                label: "Payroll & Tax",
                 href: "/dashboard/payroll",
-                icon: Banknote,
+                icon: Landmark,
                 color: "#2563eb",
                 bg: "linear-gradient(180deg, #f0f7ff 0%, #dbeafe 100%)",
                 border: "#93c5fd",
+              },
+              {
+                label: "Expenses",
+                href: "/dashboard/expenses",
+                icon: Receipt,
+                color: "#e11d48",
+                bg: "linear-gradient(180deg, #fff1f2 0%, #ffe4e6 100%)",
+                border: "#fecdd3",
+              },
+              {
+                label: "Staff & Roles",
+                href: "/dashboard/users",
+                icon: Users,
+                color: "#0f766e",
+                bg: "linear-gradient(180deg, #f0fdfa 0%, #ccfbf1 100%)",
+                border: "#99f6e4",
               },
               {
                 label: "Accounting",
@@ -1228,12 +1614,13 @@ export default function DashboardPage() {
         {/* PILL TAB NAVIGATION */}
         <div className="bg-white/90 backdrop-blur-xl border border-white/95 rounded-[24px] p-1.5 shadow-[0_4px_24px_rgba(20,50,120,0.06)] flex items-center gap-1.5 overflow-x-auto">
           {[
-            { key: "overview", label: "Overview", emoji: "⛽" },
-            { key: "sales", label: "Sales & M-Pesa", emoji: "💳" },
+            { key: "overview", label: "Full Command + Analysis", emoji: "⛽" },
+            { key: "sales", label: "Sales & C2B", emoji: "💳" },
             { key: "stations", label: "Stations & Pumps", emoji: "🏢" },
-            { key: "fuel", label: "Fuel & Margins", emoji: "🛢️" },
-            { key: "shifts", label: "Shifts & Staff", emoji: "⏱️" },
-            { key: "finance", label: "Finance & Controls", emoji: "💰" },
+            { key: "fuel", label: "Tanks, Dips & Refills", emoji: "🛢️" },
+            { key: "shifts", label: "Running & Closed Shifts", emoji: "⏱️" },
+            { key: "creditors", label: "Creditors & Lubricants", emoji: "🧾" },
+            { key: "finance", label: "Payroll, Taxes & Finance", emoji: "💰" },
           ].map((t) => {
             const isAct = activeTab === t.key
             return (
@@ -1838,6 +2225,10 @@ export default function DashboardPage() {
                 </div>
               </div>
             </div>
+
+            {/* MEGA ALL-PAGES SIDE-BY-SIDE MINI-ANALYSIS MATRIX & DEEP DOMAIN SUITE */}
+            <UltraMegaSideBySideMiniAnalysis data={megaData} />
+            <UltraMegaDeepAnalysisSuite data={megaData} />
           </div>
         )}
 
@@ -1861,7 +2252,9 @@ export default function DashboardPage() {
                         ? "/dashboard/refills"
                         : activeTab === "shifts"
                           ? "/dashboard/shifts"
-                          : "/dashboard/accounting"
+                          : activeTab === "creditors"
+                            ? "/dashboard/credit-customers"
+                            : "/dashboard/accounting"
                 }
                 className="px-4 py-1.5 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-xs font-black shadow-sm hover:shadow-md transition"
               >
@@ -2040,43 +2433,100 @@ export default function DashboardPage() {
             )}
 
             {activeTab === "shifts" && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <MiniStatCard
-                  icon="⏱️"
-                  label="Open Pump Shifts"
-                  value={String(stats.activeShifts)}
-                  sub="Active dispensers"
-                  color="#2563eb"
-                  bg="#eff6ff"
-                  href="/dashboard/shifts"
-                />
-                <MiniStatCard
-                  icon="☀️"
-                  label="Day Shift Sales"
-                  value={fmtShort(shiftBreakdown.daySales)}
-                  sub="06:00 - 18:00"
-                  color="#d97706"
-                  bg="#fef3c7"
-                  href="/dashboard/shift-history"
-                />
-                <MiniStatCard
-                  icon="🌙"
-                  label="Night Shift Sales"
-                  value={fmtShort(shiftBreakdown.nightSales)}
-                  sub="18:00 - 06:00"
-                  color="#7c3aed"
-                  bg="#f5f3ff"
-                  href="/dashboard/shift-history"
-                />
-                <MiniStatCard
-                  icon="👷"
-                  label="Active Staff"
-                  value={String(stats.usersTotal)}
-                  sub="Attendants & managers"
-                  color="#059669"
-                  bg="#ecfdf5"
-                  href="/dashboard/attendants"
-                />
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <MiniStatCard
+                    icon="⏱️"
+                    label="Running Pump Shifts"
+                    value={String(megaData.runningShifts.length)}
+                    sub="Active dispensers"
+                    color="#059669"
+                    bg="#ecfdf5"
+                    href="/dashboard/shifts"
+                  />
+                  <MiniStatCard
+                    icon="📋"
+                    label="Closed Shifts"
+                    value={String(megaData.closedShifts.length)}
+                    sub={`${megaData.closedShiftsLiters.toFixed(0)} L settled`}
+                    color="#2563eb"
+                    bg="#eff6ff"
+                    href="/dashboard/shift-history"
+                  />
+                  <MiniStatCard
+                    icon="☀️"
+                    label="Day Shift Sales"
+                    value={fmtShort(shiftBreakdown.daySales)}
+                    sub="06:00 - 18:00"
+                    color="#d97706"
+                    bg="#fef3c7"
+                    href="/dashboard/shift-history"
+                  />
+                  <MiniStatCard
+                    icon="🌙"
+                    label="Night Shift Sales"
+                    value={fmtShort(shiftBreakdown.nightSales)}
+                    sub="18:00 - 06:00"
+                    color="#7c3aed"
+                    bg="#f5f3ff"
+                    href="/dashboard/shift-history"
+                  />
+                </div>
+                <UltraMegaDeepAnalysisSuite data={megaData} />
+              </div>
+            )}
+
+            {activeTab === "creditors" && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <MiniStatCard
+                    icon="💳"
+                    label="Outstanding Debt"
+                    value={fmtShort(megaData.totalCreditOutstanding)}
+                    sub={`${megaData.creditorsCount} creditor accounts`}
+                    color="#dc2626"
+                    bg="#ffe4e6"
+                    href="/dashboard/credit-customers"
+                  />
+                  <MiniStatCard
+                    icon="🛡️"
+                    label="Total Credit Limit"
+                    value={fmtShort(megaData.totalCreditLimit)}
+                    sub="Approved fleet ceiling"
+                    color="#2563eb"
+                    bg="#eff6ff"
+                    href="/dashboard/credit-customers"
+                  />
+                  <MiniStatCard
+                    icon="✅"
+                    label="Debt Recovered"
+                    value={fmtShort(megaData.creditPaymentsTotal)}
+                    sub="Recorded settlements"
+                    color="#059669"
+                    bg="#ecfdf5"
+                    href="/dashboard/credit-payments"
+                  />
+                  <MiniStatCard
+                    icon="🛢️"
+                    label="Lubricants Inventory"
+                    value={fmtShort(megaData.lubricantStockValue)}
+                    sub={`${megaData.lubricantCount} SKUs · ${megaData.lowStockLubricants.length} low stock`}
+                    color="#d97706"
+                    bg="#fef3c7"
+                    href="/dashboard/lubricants"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link href="/dashboard/credit-sales" className="px-3.5 py-2 rounded-xl bg-purple-50 border border-purple-200 text-xs font-bold text-purple-700 hover:bg-purple-100">
+                    Open Credit Sales →
+                  </Link>
+                  <Link href="/dashboard/credit-payments" className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-700 hover:bg-emerald-100">
+                    Open Debt Payments →
+                  </Link>
+                  <Link href="/dashboard/lubricants" className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-700 hover:bg-amber-100">
+                    Manage Lubricants Stock →
+                  </Link>
+                </div>
               </div>
             )}
 
@@ -2085,44 +2535,50 @@ export default function DashboardPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <MiniStatCard
                     icon="💵"
-                    label="Total Payroll"
-                    value={fmtShort(stats.totalPayroll)}
-                    sub="Net employee pay"
+                    label="Gross / Net Payroll"
+                    value={fmtShort(megaData.payrollGross)}
+                    sub={`Net Paid: ${fmtShort(stats.totalPayroll)}`}
                     color="#0f766e"
                     bg="#ccfbf1"
                     href="/dashboard/payroll"
                   />
                   <MiniStatCard
+                    icon="🏛️"
+                    label="KRA PAYE Tax"
+                    value={fmtShort(megaData.taxPaye)}
+                    sub={`SHIF ${fmtShort(megaData.taxShif)} · NSSF ${fmtShort(megaData.taxNssf)}`}
+                    color="#7c3aed"
+                    bg="#f5f3ff"
+                    href="/dashboard/payroll"
+                  />
+                  <MiniStatCard
+                    icon="🏠"
+                    label="Housing Levy (1.5%)"
+                    value={fmtShort(megaData.taxHousingLevy)}
+                    sub={`Total Taxes: ${fmtShort(megaData.totalStatutoryTax)}`}
+                    color="#db2777"
+                    bg="#fce7f3"
+                    href="/dashboard/payroll"
+                  />
+                  <MiniStatCard
                     icon="🧾"
-                    label="Total Expenses"
+                    label="Expenses & Treasury"
                     value={fmtShort(stats.totalExpenses)}
-                    sub="Station operating costs"
+                    sub={`Pending Adv/Vouch: ${fmtShort(stats.pendingAdvances + stats.pendingVouchers)}`}
                     color="#e11d48"
                     bg="#ffe4e6"
                     href="/dashboard/expenses"
                   />
-                  <MiniStatCard
-                    icon="💳"
-                    label="Pending Advances"
-                    value={fmtShort(stats.pendingAdvances)}
-                    sub="Awaiting approval"
-                    color="#ea580c"
-                    bg="#ffedd5"
-                    href="/dashboard/advances"
-                  />
-                  <MiniStatCard
-                    icon="📄"
-                    label="Pending Vouchers"
-                    value={fmtShort(stats.pendingVouchers)}
-                    sub="Awaiting payment"
-                    color="#2563eb"
-                    bg="#eff6ff"
-                    href="/dashboard/vouchers"
-                  />
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <Link href="/dashboard/payroll" className="px-3.5 py-2 rounded-xl bg-purple-50 border border-purple-200 text-xs font-bold text-purple-700 hover:bg-purple-100">
+                    Kenya Payroll &amp; Tax Calculator →
+                  </Link>
                   <Link href="/dashboard/accounting" className="px-3.5 py-2 rounded-xl bg-blue-50 border border-blue-200 text-xs font-bold text-blue-700 hover:bg-blue-100">
                     Profit &amp; Loss Statement →
+                  </Link>
+                  <Link href="/dashboard/vouchers" className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-700 hover:bg-amber-100">
+                    Payment Vouchers →
                   </Link>
                   <Link href="/dashboard/reports" className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-700 hover:bg-emerald-100">
                     Export Financial Reports →
