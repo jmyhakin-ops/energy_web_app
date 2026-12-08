@@ -158,7 +158,6 @@ function MiniStatCard({
   value,
   sub,
   color,
-  bg,
   trend,
   trendLabel,
   href,
@@ -173,39 +172,36 @@ function MiniStatCard({
   trendLabel?: string
   href?: string
 }) {
-  const inner = (
-    <div className="bg-white/90 backdrop-blur-xl rounded-[20px] p-3.5 border border-white/95 shadow-[0_4px_20px_rgba(20,50,120,0.05),0_1px_3px_rgba(0,0,0,0.02)] hover:shadow-[0_8px_28px_rgba(20,50,120,0.1)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between">
-      <div className="flex items-center justify-between mb-2">
-        <div className="w-8 h-8 rounded-xl flex items-center justify-center text-base" style={{ background: bg }}>
-          {icon}
-        </div>
-        {trend && trendLabel && (
-          <span
-            className={`flex items-center gap-0.5 text-[9px] font-black px-2 py-0.5 rounded-full ${
-              trend === "up"
-                ? "bg-[#d1fae5] text-[#059669] border border-[#a7f3d0]"
-                : "bg-[#fee2e2] text-[#dc2626] border border-[#fecaca]"
-            }`}
-          >
-            <span className="text-[7px]">{trend === "up" ? "▲" : "▼"}</span> {trendLabel}
-          </span>
-        )}
-      </div>
-      <div>
-        <p className="text-lg sm:text-xl font-black tracking-tight leading-none mb-1 truncate" style={{ color }}>
-          {value}
-        </p>
-        <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider">{label}</p>
-        <p className="text-[10px] text-slate-500 font-medium truncate mt-0.5">{sub}</p>
-      </div>
-    </div>
-  )
-  return href ? (
-    <Link href={href} className="block">
-      {inner}
-    </Link>
-  ) : (
-    inner
+  const normalized = color.toLowerCase()
+  const variant =
+    normalized.includes("059669") || normalized.includes("0f766e") || normalized.includes("10b981")
+      ? "emerald"
+      : normalized.includes("7c3aed") || normalized.includes("6d28d9") || normalized.includes("db2777")
+        ? "purple"
+        : normalized.includes("d97706") || normalized.includes("ea580c") || normalized.includes("f59e0b")
+          ? "amber"
+          : normalized.includes("e11d48") || normalized.includes("dc2626")
+            ? "rose"
+            : normalized.includes("0891b2") || normalized.includes("0284c7")
+              ? "cyan"
+              : "blue"
+
+  const curve =
+    trend === "down"
+      ? [46, 42, 44, 38, 40, 35, 33, 29]
+      : [18, 22, 20, 27, 25, 32, 30, 38]
+
+  return (
+    <UltraHeroCard
+      variant={variant}
+      icon={<span className="text-base leading-none">{icon}</span>}
+      value={value}
+      label={label}
+      sublabel={sub}
+      badge={trendLabel || (trend === "up" ? "Active" : undefined)}
+      trendSeries={curve}
+      href={href}
+    />
   )
 }
 

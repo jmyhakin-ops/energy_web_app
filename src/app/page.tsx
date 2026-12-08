@@ -21,6 +21,7 @@ import {
   ChevronRight,
   Sparkles,
 } from "lucide-react"
+import { PosBottomTaskbar } from "@/components/layout/pos-bottom-taskbar"
 
 export default function HomePage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -242,12 +243,13 @@ export default function HomePage() {
             </p>
           </div>
           <div className="pt-8 text-center">
-            <p className="text-gray-500">© 2025 Alpha Energy App. All rights reserved.</p>
+            <p className="text-gray-500">© 2026 Alpha Energy App. All rights reserved.</p>
             <p className="text-gray-600 mt-2">Developed by <span className="font-bold text-white">Jimhawkins Korir</span> | 📞 +254720316175</p>
-            <p className="text-gray-600 text-sm mt-1">Version 3.5</p>
+            <p className="text-gray-600 text-sm mt-1">Version 3.8</p>
           </div>
         </div>
       </footer>
+      <PosBottomTaskbar />
     </div>
   )
 }

@@ -47,6 +47,7 @@ import {
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { PosBottomTaskbar } from "./pos-bottom-taskbar"
 
 interface NavItem {
   label: string
@@ -900,6 +901,9 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         <div className="px-3 sm:px-4 lg:px-6 pt-3 pb-6 flex-1 min-w-0 max-w-full [overflow-x:clip]">
           {children}
         </div>
+
+        {/* Persistent Enterprise POS Bottom Taskbar */}
+        <PosBottomTaskbar />
       </main>
 
       {/* Command Palette (Ctrl+K) */}
