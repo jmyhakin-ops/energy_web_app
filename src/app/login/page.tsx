@@ -24,8 +24,13 @@ import {
   Smartphone,
   BarChart3,
   Building2,
-  Gauge,
   AlertCircle,
+  Gauge,
+  Zap,
+  Layers,
+  Headphones,
+  Calendar,
+  Wifi,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 
@@ -43,7 +48,9 @@ const DESK_MODES: Record<
     badge: string
     gradient: string
     activeCls: string
+    pillCls: string
     scheduleNote: string
+    highlights: { label: string; detail: string }[]
   }
 > = {
   forecourt: {
@@ -51,18 +58,30 @@ const DESK_MODES: Record<
     title: "Forecourt",
     sub: "Dispenser & POS",
     badge: "EPRA Pump Control",
-    gradient: "linear-gradient(135deg, #059669 0%, #0d9488 52%, #071b45 100%)",
-    activeCls: "bg-emerald-600 text-white shadow-md",
+    gradient: "linear-gradient(135deg, #059669 0%, #0d9488 55%, #071b45 100%)",
+    activeCls: "bg-emerald-600 text-white shadow-sm",
+    pillCls: "text-emerald-700 bg-emerald-50 border-emerald-200",
     scheduleNote: "Day (06:00–18:00) & Night (18:00–06:00) Shifts · Live C2B Linking",
+    highlights: [
+      { label: "Mobile POS", detail: "APK M-Pesa, Cash & Fleet Credit" },
+      { label: "Pump Locks", detail: "Active shift verification per nozzle" },
+      { label: "Live Receipting", detail: "Instant RCP sequence & STK match" },
+    ],
   },
   admin: {
     id: "admin",
     title: "Station",
     sub: "Manager Desk",
     badge: "Station Admin",
-    gradient: "linear-gradient(135deg, #2563eb 0%, #0284c7 52%, #071b45 100%)",
-    activeCls: "bg-blue-600 text-white shadow-md",
+    gradient: "linear-gradient(135deg, #2563eb 0%, #0284c7 55%, #071b45 100%)",
+    activeCls: "bg-blue-600 text-white shadow-sm",
+    pillCls: "text-blue-700 bg-blue-50 border-blue-200",
     scheduleNote: "Stock Dip Variance · Attendant Shift Gate · Payroll & Accounting",
+    highlights: [
+      { label: "Tank Dip Audit", detail: "Opening & closing variance tracking" },
+      { label: "Credit Ledger", detail: "Customer debt statements & settlements" },
+      { label: "Shift Close", detail: "Meter vs POS reconciliation" },
+    ],
   },
   executive: {
     id: "executive",
@@ -70,10 +89,70 @@ const DESK_MODES: Record<
     sub: "Multi-Station",
     badge: "HQ Intelligence",
     gradient: "linear-gradient(135deg, #071b45 0%, #2563eb 55%, #10b981 100%)",
-    activeCls: "bg-indigo-600 text-white shadow-md",
+    activeCls: "bg-indigo-600 text-white shadow-sm",
+    pillCls: "text-indigo-700 bg-indigo-50 border-indigo-200",
     scheduleNote: "All Branches Consolidated · Real-Time M-Pesa & KRA Reporting",
+    highlights: [
+      { label: "Fleet Network", detail: "Unified multi-branch command view" },
+      { label: "M-Pesa Reports", detail: "Cross-station C2B & till statements" },
+      { label: "Financial P&L", detail: "Expenses, vouchers & KRA payroll" },
+    ],
   },
 }
+
+const TELEMETRY_CARDS = [
+  {
+    label: "Payment Rail",
+    metric: "M-Pesa C2B",
+    tag: "Live Sync",
+    stroke: "#059669",
+    fill: "rgba(16,185,129,0.12)",
+    bgCls: "from-emerald-50/90 to-white border-emerald-100",
+    tagCls: "bg-emerald-100/80 text-emerald-700",
+    path: "M0,24 C12,22 18,12 28,15 C38,18 46,6 58,9 C70,12 78,4 92,5",
+  },
+  {
+    label: "Forecourt Control",
+    metric: "EPRA Gate",
+    tag: "Dual Lock",
+    stroke: "#2563eb",
+    fill: "rgba(37,99,235,0.12)",
+    bgCls: "from-blue-50/90 to-white border-blue-100",
+    tagCls: "bg-blue-100/80 text-blue-700",
+    path: "M0,22 C14,18 22,20 34,11 C46,3 56,14 68,10 C80,6 86,8 92,4",
+  },
+  {
+    label: "Inventory & Debt",
+    metric: "Wet Stock",
+    tag: "Real-Time",
+    stroke: "#4f46e5",
+    fill: "rgba(79,70,229,0.12)",
+    bgCls: "from-indigo-50/90 to-white border-indigo-100",
+    tagCls: "bg-indigo-100/80 text-indigo-700",
+    path: "M0,25 C12,20 24,10 36,13 C48,16 58,7 72,8 C82,9 88,3 92,4",
+  },
+] as const
+
+const FEATURE_PILLARS = [
+  {
+    icon: Smartphone,
+    title: "M-Pesa STK & Till",
+    desc: "Instant C2B match & Till feed sync",
+    tone: "text-emerald-600 bg-emerald-50 border-emerald-100",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Shift Access Lock",
+    desc: "Manager gate on attendant login",
+    tone: "text-blue-600 bg-blue-50 border-blue-100",
+  },
+  {
+    icon: BarChart3,
+    title: "Station P&L Suite",
+    desc: "Tank variance, dips & Payroll",
+    tone: "text-indigo-600 bg-indigo-50 border-indigo-100",
+  },
+] as const
 
 function PearlEnergyCrest({
   gradient,
@@ -86,11 +165,11 @@ function PearlEnergyCrest({
     <button
       type="button"
       onClick={onClick}
-      className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shadow-[0_10px_28px_rgba(16,185,129,0.28)] border border-white/80 shrink-0 transition-transform active:scale-95"
+      className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-[0_8px_22px_rgba(16,185,129,0.24)] border border-white/85 shrink-0 transition-transform active:scale-95"
       style={{ background: gradient }}
       title="Alpha Energy Crest"
     >
-      <Fuel className="w-6 h-6 text-white" />
+      <Fuel className="w-5 h-5 text-white" />
     </button>
   )
 }
@@ -115,7 +194,7 @@ export default function LoginPage() {
   })
 
   // Superadmin hidden toggle (5 taps on crest)
-  const [clickCount, setClickCount] = useState(0)
+  const [, setClickCount] = useState(0)
   const [showSuperAdminModal, setShowSuperAdminModal] = useState(false)
   const [superAdminCreds, setSuperAdminCreds] = useState({ username: "", password: "" })
 
@@ -262,10 +341,10 @@ export default function LoginPage() {
     try {
       const result = await verifyOtp(userPhone, otp)
       if (result.success) {
-        toast.success("✅ Login Successful!", "Welcome to Alpha Energy")
+        toast.success("Login Successful!", "Welcome to Alpha Energy")
         router.push("/dashboard")
       } else {
-        toast.error("❌ " + (result.error || "Invalid OTP"), "Please try again")
+        toast.error(result.error || "Invalid OTP", "Please try again")
         setOtp("")
       }
     } catch {
@@ -280,7 +359,7 @@ export default function LoginPage() {
     setLoading(true)
     const result = await sendOtp(userPhone)
     if (result.success) {
-      toast.success("✅ New OTP Sent!", result.message)
+      toast.success("New OTP Sent!", result.message)
       startResendTimer()
     } else {
       toast.error("Failed to resend", result.error)
@@ -297,31 +376,31 @@ export default function LoginPage() {
 
   return (
     <div
-      className="min-h-screen relative overflow-hidden flex flex-col justify-between p-4 sm:p-7 text-slate-800"
+      className="min-h-screen relative overflow-hidden flex flex-col justify-between px-4 py-4 sm:px-7 sm:py-5 text-slate-800"
       style={{
-        background: "linear-gradient(155deg, #eaf3ff 0%, #f5f9ff 42%, #ffffff 74%, #ecfdf5 100%)",
+        background: "linear-gradient(155deg, #ecf4ff 0%, #f7faff 45%, #ffffff 76%, #ecfdf5 100%)",
       }}
     >
-      {/* Light Pearl-Aurora Dot Grid & Luminous Orbs */}
+      {/* Bright Daylight Architectural Grid & Pastel Ambient Blooms */}
       <div
-        className="absolute inset-0 opacity-[0.35] pointer-events-none"
+        className="absolute inset-0 opacity-[0.26] pointer-events-none"
         style={{
           backgroundImage: "radial-gradient(circle, #cbd5e1 1px, transparent 1px)",
           backgroundSize: "20px 20px",
         }}
       />
-      <div className="absolute -top-36 -left-32 w-[460px] h-[460px] rounded-full bg-blue-300/25 blur-3xl pointer-events-none" />
-      <div className="absolute top-1/4 -right-36 w-[440px] h-[440px] rounded-full bg-emerald-300/25 blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-32 left-1/3 w-[380px] h-[380px] rounded-full bg-cyan-200/25 blur-3xl pointer-events-none" />
+      <div className="absolute -top-36 -left-32 w-[440px] h-[440px] rounded-full bg-sky-200/35 blur-3xl pointer-events-none" />
+      <div className="absolute top-1/4 -right-32 w-[420px] h-[420px] rounded-full bg-emerald-200/30 blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-32 left-1/3 w-[360px] h-[360px] rounded-full bg-blue-100/40 blur-3xl pointer-events-none" />
 
-      {/* Top Floating Pearl-White Navbar with Signature Emerald -> Navy -> Cobalt Aurora Ribbon Wave */}
-      <header className="relative z-10 max-w-6xl w-full mx-auto bg-white/95 backdrop-blur-xl rounded-[22px] border border-white shadow-[0_10px_34px_rgba(15,40,90,0.10)] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 overflow-hidden">
+      {/* Top Floating Pearl-White Navbar */}
+      <header className="relative z-10 max-w-6xl w-full mx-auto bg-white/95 backdrop-blur-xl rounded-[20px] border border-white shadow-[0_8px_30px_rgba(15,40,90,0.08)] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 overflow-hidden">
         <div
-          className="absolute inset-0 overflow-hidden rounded-[22px] pointer-events-none select-none"
+          className="absolute inset-0 overflow-hidden rounded-[20px] pointer-events-none select-none"
           aria-hidden="true"
         >
           <div
-            className="absolute inset-0 opacity-[0.20]"
+            className="absolute inset-0 opacity-[0.16]"
             style={{
               backgroundImage: "radial-gradient(circle, #94a3b8 1px, transparent 1px)",
               backgroundSize: "12px 12px",
@@ -331,192 +410,260 @@ export default function LoginPage() {
             <defs>
               <linearGradient id="loginNavAuroraTop" x1="0%" y1="0%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#16a34a" />
-                <stop offset="12%" stopColor="#047857" />
-                <stop offset="30%" stopColor="#071e4e" />
-                <stop offset="56%" stopColor="#082864" />
-                <stop offset="78%" stopColor="#10b981" />
-                <stop offset="93%" stopColor="#4ade80" stopOpacity="0.85" />
+                <stop offset="14%" stopColor="#047857" />
+                <stop offset="34%" stopColor="#071e4e" />
+                <stop offset="58%" stopColor="#082864" />
+                <stop offset="80%" stopColor="#10b981" />
+                <stop offset="94%" stopColor="#4ade80" stopOpacity="0.8" />
                 <stop offset="100%" stopColor="#4ade80" stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="loginNavAuroraGlow" x1="0%" y1="100%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#22c55e" stopOpacity="0.92" />
-                <stop offset="48%" stopColor="#0284c7" stopOpacity="0.6" />
-                <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
               </linearGradient>
             </defs>
             <path
-              d="M0,0 L1320,0 C1180,14 980,26 830,13 C670,-1 520,24 310,13 C120,3 65,45 48,80 L0,80 Z"
+              d="M0,0 L1320,0 C1180,10 980,20 830,10 C670,0 520,18 310,10 C120,2 62,38 42,80 L0,80 Z"
               fill="url(#loginNavAuroraTop)"
-            />
-            <path
-              d="M0,55 C24,25 76,6 185,12 C105,20 75,52 56,80 L0,80 Z"
-              fill="url(#loginNavAuroraGlow)"
             />
           </svg>
         </div>
 
-        <div className="relative z-10 flex items-center gap-3 pl-2 sm:pl-4">
+        <div className="relative z-10 flex items-center gap-2.5 pl-1.5 sm:pl-3">
           <PearlEnergyCrest gradient={activeDesk.gradient} onClick={handleSecretClick} />
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-[0.16em] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-full">
                 Intelligent Forecourt Suite
               </span>
-              <span className="hidden md:inline-flex items-center gap-1 text-[10px] font-bold text-slate-500">
+              <span className="hidden md:inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Cloud Live
               </span>
             </div>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight mt-0.5">
+            <h1 className="text-sm sm:text-[15px] font-extrabold text-slate-900 tracking-tight mt-0.5">
               ALPHA ENERGY FORECOURT
             </h1>
           </div>
         </div>
 
-        <div className="relative z-10 flex flex-wrap items-center gap-2.5">
-          <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f3f7fd] border border-slate-200/90 text-xs font-mono font-bold text-slate-700">
-            <Clock className="w-3.5 h-3.5 text-blue-600" />
+        <div className="relative z-10 flex flex-wrap items-center gap-2">
+          <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#f4f8ff] border border-slate-200/90 text-[11px] font-mono font-bold text-slate-700">
+            <Clock className="w-3 h-3 text-blue-600" />
             {clock || "--:--:--"} EAT
           </span>
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold shadow-sm transition"
           >
-            <ArrowLeft className="w-3.5 h-3.5 text-emerald-300" /> Station Overview
+            <ArrowLeft className="w-3 h-3 text-emerald-300" /> Station Overview
           </Link>
         </div>
       </header>
 
-      {/* Main Split Pearl Intelligence Workspace */}
-      <main className="relative z-10 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-7 items-center my-6 sm:my-8">
-        {/* Left Column: Multi-Station Ultra Overview & Live Preview Card */}
+      {/* Main Split World-Class Light Intelligence Workspace */}
+      <main className="relative z-10 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-center my-4 sm:my-6">
+        {/* Left Column: Compact Typography + Ultra Light Glassmorphic Telemetry Command Preview */}
         <motion.div
-          initial={{ opacity: 0, y: 18 }}
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45 }}
-          className="lg:col-span-7 space-y-5"
+          transition={{ duration: 0.4 }}
+          className="lg:col-span-7 space-y-4"
         >
-          <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/95 border border-blue-200/80 shadow-sm text-blue-700 text-xs font-extrabold">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+          {/* Compact Editorial Headline */}
+          <div className="space-y-2 max-w-xl">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/95 border border-blue-200/80 shadow-sm text-blue-700 text-[10px] font-bold">
+              <Sparkles className="w-3 h-3 text-emerald-500" />
               Enterprise Multi-Station Control · M-Pesa C2B &amp; EPRA Ready
             </div>
-            <h2 className="text-3xl sm:text-5xl font-black tracking-tight text-slate-900 leading-[1.08]">
+
+            <h2 className="text-lg sm:text-[22px] font-extrabold tracking-tight text-slate-900 leading-[1.28]">
               Run Every Forecourt with{" "}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-600 via-blue-600 to-indigo-600">
                 Precision &amp; Speed
               </span>
             </h2>
-            <p className="text-slate-600 text-sm sm:text-base max-w-xl leading-relaxed">
-              Unified operations for <strong className="text-emerald-700">M-Pesa STK &amp; Live Till Linking</strong>,{" "}
-              <strong className="text-blue-700">EPRA Shift Metering</strong>, tank dip tracking, credit fleet billing,
-              and KRA-ready payroll across all stations.
+
+            <p className="text-slate-500 text-xs sm:text-[13px] leading-relaxed">
+              Unified forecourt operations for{" "}
+              <strong className="font-semibold text-emerald-700">M-Pesa STK &amp; Live Till Linking</strong>,{" "}
+              <strong className="font-semibold text-blue-700">EPRA Shift Metering</strong>, tank dip variance,
+              credit fleet billing, and KRA-ready payroll across every branch.
             </p>
           </div>
 
-          {/* Pearl Forecourt System Intelligence Preview Card */}
-          <div className="bg-white/92 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_12px_36px_rgba(20,50,120,0.08)] p-4 sm:p-5 space-y-3.5 max-w-xl">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100">
+          {/* Ultra-Premium Pure Glassmorphic Light Command Preview (No External Photo) */}
+          <div className="relative bg-white/95 backdrop-blur-2xl rounded-[24px] border border-white shadow-[0_18px_48px_rgba(15,40,90,0.09)] p-4 sm:p-5 space-y-3.5 max-w-xl overflow-hidden">
+            {/* Signature Micro Top Gradient Accent */}
+            <div
+              className="absolute top-0 left-0 right-0 h-[3px]"
+              style={{
+                background: "linear-gradient(90deg, #10b981 0%, #2563eb 55%, #071b45 100%)",
+              }}
+            />
+
+            {/* Header Row */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-50 to-emerald-50 border border-blue-100/90 text-blue-600 flex items-center justify-center shrink-0">
                   <Gauge className="w-4 h-4" />
                 </div>
-                <div>
-                  <p className="text-xs font-black text-slate-900">Active Forecourt Operations Preview</p>
-                  <p className="text-[11px] text-slate-500 font-medium">{activeDesk.scheduleNote}</p>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <p className="text-[11px] font-extrabold text-slate-900 truncate">
+                      Active Forecourt Operations Preview
+                    </p>
+                  </div>
+                  <p className="text-[10px] text-slate-500 font-medium truncate">
+                    {activeDesk.scheduleNote}
+                  </p>
                 </div>
               </div>
-              <span className="px-3 py-1 rounded-full text-[10px] font-black border bg-emerald-100/90 text-emerald-800 border-emerald-200">
+              <span className="px-2.5 py-0.5 rounded-full text-[9px] font-bold border bg-slate-50 text-slate-700 border-slate-200/80 shrink-0">
                 {todayLabel || "Live EAT Sync"}
               </span>
             </div>
 
+            {/* 3 Pastel Telemetry Waveform Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {[
-                {
-                  icon: Smartphone,
-                  title: "M-Pesa STK & Till",
-                  desc: "Instant C2B match & Till feed sync",
-                  tone: "text-emerald-600 bg-emerald-50 border-emerald-100",
-                },
-                {
-                  icon: ShieldCheck,
-                  title: "Shift Access Lock",
-                  desc: "Manager gate on attendant login",
-                  tone: "text-blue-600 bg-blue-50 border-blue-100",
-                },
-                {
-                  icon: BarChart3,
-                  title: "Station P&L Suite",
-                  desc: "Tank variance, dips & Payroll",
-                  tone: "text-indigo-600 bg-indigo-50 border-indigo-100",
-                },
-              ].map((feat) => {
-                const FIcon = feat.icon
-                return (
-                  <div
-                    key={feat.title}
-                    className="p-3 rounded-2xl bg-[#f8fbff] border border-slate-200/75 hover:border-blue-200 transition-colors"
-                  >
+              {TELEMETRY_CARDS.map((card) => (
+                <div
+                  key={card.label}
+                  className={`relative rounded-2xl bg-gradient-to-b ${card.bgCls} border p-3 overflow-hidden transition-all hover:-translate-y-0.5 hover:shadow-sm`}
+                >
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      {card.label}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[8px] font-bold ${card.tagCls}`}>
+                      {card.tag}
+                    </span>
+                  </div>
+                  <p className="text-xs font-extrabold text-slate-900 mb-1.5">{card.metric}</p>
+                  <svg viewBox="0 0 92 28" className="w-full h-6 overflow-visible">
+                    <path
+                      d={`${card.path} L92,28 L0,28 Z`}
+                      fill={card.fill}
+                    />
+                    <path
+                      d={card.path}
+                      fill="none"
+                      stroke={card.stroke}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </div>
+              ))}
+            </div>
+
+            {/* Dynamic Desk Mode Capability Bar */}
+            <div className="rounded-2xl bg-[#f6f9ff] border border-slate-200/75 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600">
+                  <Layers className="w-3 h-3 text-blue-600" />
+                  Selected Console Scope
+                </span>
+                <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${activeDesk.pillCls}`}>
+                  {activeDesk.badge}
+                </span>
+              </div>
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={deskMode}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                >
+                  {activeDesk.highlights.map((item) => (
                     <div
-                      className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-1.5 ${feat.tone}`}
+                      key={item.label}
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-200/70"
+                    >
+                      <div className="flex items-center gap-1 text-[10px] font-bold text-slate-900">
+                        <Zap className="w-2.5 h-2.5 text-emerald-500 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </div>
+                      <p className="text-[9px] text-slate-500 mt-0.5 leading-snug">{item.detail}</p>
+                    </div>
+                  ))}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          </div>
+
+          {/* Sleek Compact 3-Column Bento Capability Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-xl">
+            {FEATURE_PILLARS.map((feat) => {
+              const FIcon = feat.icon
+              return (
+                <div
+                  key={feat.title}
+                  className="p-3 rounded-2xl bg-white/90 backdrop-blur-md border border-white shadow-[0_6px_20px_rgba(15,40,90,0.05)] hover:-translate-y-0.5 hover:border-blue-200/80 transition-all"
+                >
+                  <div className="flex items-center gap-2 mb-1">
+                    <div
+                      className={`w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 ${feat.tone}`}
                     >
                       <FIcon className="w-3.5 h-3.5" />
                     </div>
-                    <p className="text-[11px] font-black text-slate-800">{feat.title}</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5 leading-snug">{feat.desc}</p>
+                    <p className="text-[11px] font-bold text-slate-900 truncate">{feat.title}</p>
                   </div>
-                )
-              })}
-            </div>
+                  <p className="text-[10px] text-slate-500 leading-snug">{feat.desc}</p>
+                </div>
+              )
+            })}
           </div>
         </motion.div>
 
-        {/* Right Column: Crystal Frosted Pearl Sign-In Card */}
+        {/* Right Column: Ultra-Clean Frosted Pearl Sign-In Card */}
         <div className="lg:col-span-5">
           <AnimatePresence mode="wait">
             {step === "credentials" && (
               <motion.div
                 key="credentials"
-                initial={{ opacity: 0, y: 18 }}
-                animate={{ opacity: 1, y: 0, transition: { duration: 0.45 } }}
-                exit={{ opacity: 0, x: -30, transition: { duration: 0.2 } }}
-                className="relative bg-white/95 backdrop-blur-2xl rounded-[30px] shadow-[0_24px_70px_rgba(15,40,90,0.12)] border border-white p-6 sm:p-8 space-y-5 overflow-hidden"
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0, transition: { duration: 0.4 } }}
+                exit={{ opacity: 0, x: -24, transition: { duration: 0.2 } }}
+                className="relative bg-white/95 backdrop-blur-2xl rounded-[26px] shadow-[0_22px_64px_rgba(15,40,90,0.11)] border border-white p-5 sm:p-7 space-y-4 overflow-hidden"
               >
-                {/* Thin Emerald -> Navy -> Cobalt Aurora Top Curve Accent */}
+                {/* Signature Emerald -> Navy -> Cobalt Ribbon */}
                 <div
-                  className="absolute top-0 left-0 right-0 h-1.5"
+                  className="absolute top-0 left-0 right-0 h-1"
                   style={{
                     background: "linear-gradient(90deg, #16a34a 0%, #071e4e 50%, #2563eb 82%, #10b981 100%)",
                   }}
                 />
 
                 {/* Card Header */}
-                <div className="flex items-center justify-between gap-3 pt-1">
-                  <div className="flex items-center gap-3">
+                <div className="flex items-center justify-between gap-2.5 pt-1">
+                  <div className="flex items-center gap-2.5">
                     <div
                       onClick={handleSecretClick}
-                      className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shadow-md cursor-pointer transition-transform active:scale-95"
+                      className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-sm cursor-pointer transition-transform active:scale-95"
                       style={{ background: activeDesk.gradient }}
                     >
-                      <ShieldCheck className="w-6 h-6 text-amber-300" />
+                      <ShieldCheck className="w-5 h-5 text-amber-300" />
                     </div>
                     <div>
-                      <h3 className="text-lg font-black text-slate-900">Station &amp; Admin Sign In</h3>
-                      <p className="text-xs text-slate-500 font-medium">Select workspace &amp; authenticate</p>
+                      <h3 className="text-sm sm:text-[15px] font-extrabold text-slate-900 tracking-tight">
+                        Station &amp; Admin Sign In
+                      </h3>
+                      <p className="text-[11px] text-slate-500 font-medium">
+                        Select workspace &amp; authenticate
+                      </p>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-black">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                     v3.7 Ultra
                   </span>
                 </div>
 
-                {/* Interactive Workspace Entry Selector */}
-                <div className="bg-[#f4f8ff] p-2 rounded-2xl border border-slate-200/80 space-y-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-1 block">
+                {/* Workspace Entry Switcher */}
+                <div className="bg-[#f5f9ff] p-1.5 rounded-2xl border border-slate-200/80 space-y-1">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 px-1.5 block">
                     Enter Console As
                   </span>
                   <div className="grid grid-cols-3 gap-1.5">
-                    {(Object.values(DESK_MODES) as typeof DESK_MODES[DeskMode][]).map((opt) => {
+                    {(Object.values(DESK_MODES) as (typeof DESK_MODES)[DeskMode][]).map((opt) => {
                       const active = deskMode === opt.id
                       const Icon =
                         opt.id === "forecourt"
@@ -535,12 +682,12 @@ export default function LoginPage() {
                               : "bg-white border-slate-200/90 text-slate-700 hover:border-blue-300"
                           }`}
                         >
-                          <div className="flex items-center gap-1 text-[11px] font-black">
+                          <div className="flex items-center gap-1 text-[11px] font-bold">
                             <Icon className="w-3 h-3" />
                             <span>{opt.title}</span>
                           </div>
                           <span
-                            className={`text-[9px] font-semibold block truncate ${
+                            className={`text-[9px] font-medium block truncate ${
                               active ? "text-white/85" : "text-slate-400"
                             }`}
                           >
@@ -552,21 +699,21 @@ export default function LoginPage() {
                   </div>
                 </div>
 
-                {/* Inline Error Alert Banner (shows Manager Lockout / Invalid Password clearly) */}
+                {/* Inline Error Alert Banner */}
                 {formError && (
-                  <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
                     <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <span>{formError}</span>
                   </div>
                 )}
 
-                <form onSubmit={handleCredentialsSubmit} className="space-y-4">
+                <form onSubmit={handleCredentialsSubmit} className="space-y-3.5">
                   <div>
-                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                       Username or Email
                     </label>
                     <div className="relative">
-                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <User className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={formData.username}
@@ -575,7 +722,7 @@ export default function LoginPage() {
                           setFormData({ ...formData, username: e.target.value })
                         }}
                         placeholder="e.g. manager, admin, supervisor"
-                        className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-sm font-semibold text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+                        className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-[13px] font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/80 transition"
                         autoComplete="username"
                         required
                       />
@@ -583,18 +730,18 @@ export default function LoginPage() {
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                         Password
                       </label>
                       {capsLock && (
-                        <span className="text-[10px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                        <span className="text-[9px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
                           Caps Lock ON
                         </span>
                       )}
                     </div>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         type={showPassword ? "text" : "password"}
                         value={formData.password}
@@ -604,7 +751,7 @@ export default function LoginPage() {
                         }}
                         onKeyUp={(e) => setCapsLock(e.getModifierState("CapsLock"))}
                         placeholder="Enter your password"
-                        className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-sm font-semibold text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+                        className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-[13px] font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/80 transition"
                         autoComplete="current-password"
                         required
                       />
@@ -619,25 +766,23 @@ export default function LoginPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs">
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={formData.remember}
                         onChange={(e) => setFormData({ ...formData, remember: e.target.checked })}
-                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                       />
-                      <span className="text-slate-500 font-semibold">Remember session</span>
+                      <span className="text-slate-500 font-medium">Remember session</span>
                     </label>
-                    <span className="text-blue-600 font-bold">
-                      {activeDesk.badge}
-                    </span>
+                    <span className="text-blue-600 font-semibold">{activeDesk.badge}</span>
                   </div>
 
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3 rounded-2xl text-white font-black text-sm shadow-[0_10px_28px_rgba(37,99,235,0.28)] hover:opacity-95 active:scale-[0.99] transition flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="w-full py-2.5 rounded-xl text-white font-bold text-[13px] shadow-[0_10px_24px_rgba(37,99,235,0.24)] hover:opacity-95 active:scale-[0.99] transition flex items-center justify-center gap-2 disabled:opacity-60"
                     style={{ background: activeDesk.gradient }}
                   >
                     {loading ? (
@@ -649,33 +794,33 @@ export default function LoginPage() {
                       <>
                         <CheckCircle2 className="w-4 h-4" />
                         Enter Alpha Energy
-                        <ArrowRight className="w-4 h-4" />
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </>
                     )}
                   </button>
                 </form>
 
-                <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                  <span className="flex items-center gap-1.5 font-medium">
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                  <span className="flex items-center gap-1 font-medium">
                     <Shield className="w-3.5 h-3.5 text-emerald-600" />
                     Enterprise Encryption
                   </span>
-                  <span className="font-bold text-slate-600">Support: +254 720 316 175</span>
+                  <span className="font-semibold text-slate-600">Support: +254 720 316 175</span>
                 </div>
               </motion.div>
             )}
 
-            {/* Step 2: OTP Verification (Matching Pearl Crystal Card) */}
+            {/* Step 2: OTP Verification (Compact Pearl Crystal Card) */}
             {step === "otp" && (
               <motion.div
                 key="otp"
-                initial={{ opacity: 0, x: 30 }}
+                initial={{ opacity: 0, x: 24 }}
                 animate={{ opacity: 1, x: 0, transition: { duration: 0.35 } }}
-                exit={{ opacity: 0, x: -30, transition: { duration: 0.2 } }}
-                className="relative bg-white/95 backdrop-blur-2xl rounded-[30px] shadow-[0_24px_70px_rgba(15,40,90,0.12)] border border-white p-6 sm:p-8 space-y-5 overflow-hidden"
+                exit={{ opacity: 0, x: -24, transition: { duration: 0.2 } }}
+                className="relative bg-white/95 backdrop-blur-2xl rounded-[26px] shadow-[0_22px_64px_rgba(15,40,90,0.11)] border border-white p-5 sm:p-7 space-y-4 overflow-hidden"
               >
                 <div
-                  className="absolute top-0 left-0 right-0 h-1.5"
+                  className="absolute top-0 left-0 right-0 h-1"
                   style={{
                     background: "linear-gradient(90deg, #10b981 0%, #059669 50%, #2563eb 100%)",
                   }}
@@ -686,26 +831,26 @@ export default function LoginPage() {
                     setStep("credentials")
                     setOtp("")
                   }}
-                  className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 text-xs font-bold transition-colors"
+                  className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 text-[11px] font-semibold transition-colors"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back to credentials
                 </button>
 
                 <div className="text-center">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center mb-3 shadow-lg shadow-emerald-500/25 mx-auto">
-                    <Shield className="w-7 h-7 text-white" />
+                  <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center mb-2.5 shadow-md shadow-emerald-500/20 mx-auto">
+                    <Shield className="w-5 h-5 text-white" />
                   </div>
-                  <h3 className="text-xl font-black text-slate-900">Verify Login OTP</h3>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <h3 className="text-base font-extrabold text-slate-900">Verify Login OTP</h3>
+                  <p className="text-[11px] text-slate-500 mt-1">
                     Enter the 6-digit code sent to{" "}
-                    <span className="font-bold text-slate-800">
+                    <span className="font-semibold text-slate-800">
                       {userPhone.slice(0, 7)}****{userPhone.slice(-2)}
                     </span>
                   </p>
                 </div>
 
-                <form onSubmit={handleOtpSubmit} className="space-y-4">
+                <form onSubmit={handleOtpSubmit} className="space-y-3.5">
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
@@ -715,7 +860,7 @@ export default function LoginPage() {
                       onChange={(e) => handleOtpChange(e.target.value)}
                       placeholder="000000"
                       maxLength={OTP_LENGTH}
-                      className="w-full pl-10 pr-4 py-3.5 bg-[#f8fbff] border border-slate-200 rounded-xl text-slate-900 placeholder-slate-300 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none transition-all text-center text-2xl font-black tracking-[0.4em]"
+                      className="w-full pl-10 pr-4 py-3 bg-[#f8fbff] border border-slate-200 rounded-xl text-slate-900 placeholder-slate-300 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none transition-all text-center text-lg font-extrabold tracking-[0.35em]"
                       required
                       autoFocus
                     />
@@ -724,7 +869,7 @@ export default function LoginPage() {
                   <button
                     type="submit"
                     disabled={loading || otp.length !== OTP_LENGTH}
-                    className="w-full py-3 rounded-2xl text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
+                    className="w-full py-2.5 rounded-xl text-white font-bold text-[13px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                     style={{ background: "linear-gradient(135deg, #059669 0%, #0d9488 100%)" }}
                   >
                     {loading ? (
@@ -742,15 +887,15 @@ export default function LoginPage() {
 
                   <div className="text-center pt-1">
                     {resendTimer > 0 ? (
-                      <p className="text-xs text-slate-400 font-medium">
-                        Resend code in <span className="font-bold text-slate-700">{resendTimer}s</span>
+                      <p className="text-[11px] text-slate-400 font-medium">
+                        Resend code in <span className="font-semibold text-slate-700">{resendTimer}s</span>
                       </p>
                     ) : (
                       <button
                         type="button"
                         onClick={handleResendOtp}
                         disabled={loading}
-                        className="inline-flex items-center gap-1.5 text-blue-600 font-bold text-xs hover:underline"
+                        className="inline-flex items-center gap-1.5 text-blue-600 font-semibold text-[11px] hover:underline"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         Resend OTP Code
@@ -764,10 +909,62 @@ export default function LoginPage() {
         </div>
       </main>
 
-      {/* Executive Bottom Footer */}
-      <footer className="relative z-10 max-w-6xl w-full mx-auto flex flex-wrap items-center justify-between text-xs text-slate-500 font-medium gap-2">
-        <span>© 2026 Alpha Energy Ultra Suite · Developed by Jimhawkins Korir</span>
-        <span>Multi-Station Forecourt Security · Kenya EAT Live Sync</span>
+      {/* Detailed Pearl-Glass Bottom Taskbar */}
+      <footer className="relative z-10 max-w-6xl w-full mx-auto bg-white/95 backdrop-blur-2xl rounded-[20px] border border-white shadow-[0_10px_32px_rgba(15,40,90,0.08)] px-4 sm:px-5 py-2.5 overflow-hidden">
+        <div
+          className="absolute top-0 left-0 right-0 h-[2px]"
+          style={{
+            background: "linear-gradient(90deg, #10b981 0%, #2563eb 52%, #071e4e 100%)",
+          }}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2.5 text-[11px] text-slate-600">
+          {/* Left: System Heartbeat, Suite Version & Builder */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[10px] font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Services Online
+            </span>
+            <span className="font-semibold text-slate-700">
+              © 2026 Alpha Energy Ultra Suite
+            </span>
+            <span className="hidden md:inline text-slate-300">·</span>
+            <span className="hidden md:inline text-[10px] text-slate-500 font-medium">
+              Developed by <strong className="font-semibold text-slate-700">Jimhawkins Korir</strong>
+            </span>
+          </div>
+
+          {/* Center: 24/7 Support Contact, Sync & Security Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="tel:+254720316175"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50/90 hover:bg-blue-100/80 border border-blue-200/80 text-blue-700 text-[10px] font-bold transition-colors"
+            >
+              <Headphones className="w-3 h-3 text-blue-600" />
+              Support: +254 720 316 175
+            </a>
+            <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200/80 text-slate-600 text-[10px] font-semibold">
+              <Wifi className="w-3 h-3 text-emerald-600" />
+              M-Pesa C2B &amp; Supabase Live
+            </span>
+            <span className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200/80 text-slate-600 text-[10px] font-semibold">
+              <ShieldCheck className="w-3 h-3 text-indigo-600" />
+              EPRA &amp; KRA SSL
+            </span>
+          </div>
+
+          {/* Right: Live Date & Nairobi EAT Clock Widget */}
+          <div className="flex items-center gap-2 ml-auto sm:ml-0 px-3 py-1 rounded-full bg-[#f4f8ff] border border-slate-200/90 text-[10px]">
+            <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
+              <Calendar className="w-3 h-3 text-blue-600" />
+              {todayLabel || "Kenya EAT"}
+            </span>
+            <span className="text-slate-300">|</span>
+            <span className="inline-flex items-center gap-1 font-mono font-bold text-slate-900">
+              <Clock className="w-3 h-3 text-emerald-600" />
+              {clock || "--:--:--"} EAT
+            </span>
+          </div>
+        </div>
       </footer>
 
       {/* SuperAdmin Override Modal */}
@@ -777,21 +974,21 @@ export default function LoginPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-[24px] p-6 w-full max-w-sm shadow-2xl border border-white"
+              className="bg-white rounded-[22px] p-5 w-full max-w-sm shadow-2xl border border-white"
             >
-              <div className="flex items-center gap-3 mb-3 text-rose-600">
-                <Shield className="w-6 h-6" />
-                <h3 className="font-black text-lg text-slate-900">SuperAdmin Override</h3>
+              <div className="flex items-center gap-2.5 mb-2.5 text-rose-600">
+                <Shield className="w-5 h-5" />
+                <h3 className="font-extrabold text-sm text-slate-900">SuperAdmin Override</h3>
               </div>
-              <p className="text-xs text-slate-500 mb-4">
+              <p className="text-[11px] text-slate-500 mb-3.5">
                 Toggle OTP requirement. Current status:
-                <span className="font-black ml-1 text-slate-800">
+                <span className="font-bold ml-1 text-slate-800">
                   {typeof window !== "undefined" && localStorage.getItem("otp_enabled") === "true"
                     ? "ON"
                     : "OFF"}
@@ -803,7 +1000,7 @@ export default function LoginPage() {
                   placeholder="Superadmin Username"
                   value={superAdminCreds.username}
                   onChange={(e) => setSuperAdminCreds({ ...superAdminCreds, username: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-[#f8fbff] border border-slate-200 rounded-xl text-sm outline-none focus:border-blue-500"
+                  className="w-full px-3.5 py-2 bg-[#f8fbff] border border-slate-200 rounded-xl text-[13px] outline-none focus:border-blue-500"
                   required
                 />
                 <input
@@ -811,20 +1008,20 @@ export default function LoginPage() {
                   placeholder="Superadmin Password"
                   value={superAdminCreds.password}
                   onChange={(e) => setSuperAdminCreds({ ...superAdminCreds, password: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-[#f8fbff] border border-slate-200 rounded-xl text-sm outline-none focus:border-blue-500"
+                  className="w-full px-3.5 py-2 bg-[#f8fbff] border border-slate-200 rounded-xl text-[13px] outline-none focus:border-blue-500"
                   required
                 />
-                <div className="flex gap-2.5 pt-2">
+                <div className="flex gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() => setShowSuperAdminModal(false)}
-                    className="flex-1 py-2.5 text-xs text-slate-600 font-bold hover:bg-slate-100 rounded-xl transition-colors"
+                    className="flex-1 py-2 text-xs text-slate-600 font-semibold hover:bg-slate-100 rounded-xl transition-colors"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 py-2.5 text-xs text-white bg-gradient-to-r from-rose-600 to-red-600 rounded-xl font-bold shadow-sm transition-opacity hover:opacity-95"
+                    className="flex-1 py-2 text-xs text-white bg-gradient-to-r from-rose-600 to-red-600 rounded-xl font-bold shadow-sm transition-opacity hover:opacity-95"
                   >
                     Toggle OTP
                   </button>
