@@ -1,5 +1,16 @@
 "use client"
 
+import { createClient } from "@supabase/supabase-js"
+
+// Dedicated live Safaricom Daraja C2B callback Supabase host (same source as Android APK c2bApi)
+const C2B_HOST_URL =
+  process.env.NEXT_PUBLIC_C2B_SUPABASE_URL || "https://pxcdaivlvltmdifxietb.supabase.co"
+const C2B_HOST_KEY =
+  process.env.NEXT_PUBLIC_C2B_SUPABASE_ANON_KEY ||
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
+
+export const c2bHostClient = createClient(C2B_HOST_URL, C2B_HOST_KEY)
+
 export interface C2BTransactionRaw {
   id: number
   mpesa_receipt: string
@@ -14,6 +25,7 @@ export interface C2BTransactionRaw {
   linked_by?: number | null
   station_id: number | null
   created_at: string | null
+  sourceHost?: "live_px" | "modp"
 }
 
 export interface C2BStationMeta {
@@ -30,6 +42,7 @@ export interface C2BSaleMeta {
   total_amount: number | null
   liters_sold: number | null
   station_id: number | null
+  mpesa_receipt_number?: string | null
   created_at: string
   transaction_status: string
 }
@@ -52,6 +65,7 @@ export interface EnrichedC2BTransaction {
   tillNumber: string | null
   accountReference: string
   eventIso: string
+  nairobiDateKey: string
   ageLabel: string
   isStaleUnlinked: boolean
   isLinked: boolean
@@ -83,6 +97,26 @@ export interface StationTillRollup {
   linkedRatePct: number
 }
 
+/**
+ * Return YYYY-MM-DD in Africa/Nairobi (+03:00) so Kenyan shift boundaries are accurate.
+ */
+export function toNairobiDateKey(iso?: string | null): string {
+  if (!iso) return ""
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10)
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(dt)
+}
+
+export function nairobiDateDaysAgo(days: number): string {
+  const dt = new Date(Date.now() - days * 86_400_000)
+  return toNairobiDateKey(dt.toISOString())
+}
+
 export function formatPhoneOrHash(raw?: string | null): { display: string; isHash: boolean } {
   const val = (raw || "").trim()
   if (!val) return { display: "—", isHash: false }
@@ -106,8 +140,8 @@ export function formatRelativeAge(dateStr: string | null): string {
 }
 
 /**
- * Enrich raw C2B callback rows with station till numbers, linked POS sale receipts,
- * linking staff names, and smart Daraja SHA-256 MSISDN display formatting.
+ * Enrich C2B callbacks (from live Safaricom Daraja host + local POS DB) with station till metadata,
+ * linked POS sale receipts (matched by linked_sale_id OR mpesa_receipt_number), and Nairobi EAT date keys.
  */
 export function enrichC2BTransactions({
   transactions,
@@ -123,17 +157,28 @@ export function enrichC2BTransactions({
   const stationMap = new Map<number, C2BStationMeta>()
   stations.forEach((s) => stationMap.set(s.station_id, s))
 
-  const saleMap = new Map<number, C2BSaleMeta>()
-  sales.forEach((s) => saleMap.set(s.sale_id, s))
+  const saleById = new Map<number, C2BSaleMeta>()
+  const saleByReceipt = new Map<string, C2BSaleMeta>()
+  sales.forEach((s) => {
+    saleById.set(s.sale_id, s)
+    if (s.mpesa_receipt_number) {
+      saleByReceipt.set(s.mpesa_receipt_number.trim().toUpperCase(), s)
+    }
+  })
 
   const userMap = new Map<number, string>()
   users.forEach((u) => userMap.set(u.user_id, u.full_name))
 
   return transactions.map((t) => {
+    const receiptNorm = (t.mpesa_receipt || "").trim().toUpperCase()
     const st = t.station_id ? stationMap.get(t.station_id) : undefined
-    const linkedSale = t.linked_sale_id ? saleMap.get(t.linked_sale_id) : undefined
+    const linkedSale =
+      (t.linked_sale_id ? saleById.get(t.linked_sale_id) : undefined) ||
+      (receiptNorm ? saleByReceipt.get(receiptNorm) : undefined)
+
     const phoneInfo = formatPhoneOrHash(t.phone)
     const eventIso = t.transaction_time || t.created_at || ""
+    const nairobiDateKey = toNairobiDateKey(eventIso)
     const isStaleUnlinked =
       !t.is_linked && Boolean(eventIso) && Date.now() - new Date(eventIso).getTime() > 86_400_000
 
@@ -150,11 +195,14 @@ export function enrichC2BTransactions({
       tillNumber: st?.mpesa_till_number || null,
       accountReference: (t.account_reference || "").trim() || "—",
       eventIso,
+      nairobiDateKey,
       ageLabel: formatRelativeAge(eventIso),
       isStaleUnlinked,
       isLinked: Boolean(t.is_linked),
-      linkedSaleId: t.linked_sale_id,
-      linkedSaleReceipt: linkedSale?.sale_id_no || (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : null),
+      linkedSaleId: linkedSale?.sale_id ?? t.linked_sale_id,
+      linkedSaleReceipt:
+        linkedSale?.sale_id_no ||
+        (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : t.is_linked ? "Linked via APK" : null),
       linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : null,
       linkedAt: t.linked_at,
     }
@@ -162,13 +210,13 @@ export function enrichC2BTransactions({
 }
 
 /**
- * Build daily C2B trend series (Linked vs Unlinked amount and callback counts).
+ * Build daily C2B trend series (Linked vs Unlinked amount and callback counts) using Nairobi EAT dates.
  */
 export function buildDailyC2BFlow(items: EnrichedC2BTransaction[]): DailyC2BFlowPoint[] {
   const map = new Map<string, DailyC2BFlowPoint>()
 
   for (const item of items) {
-    const dk = item.eventIso ? item.eventIso.slice(0, 10) : ""
+    const dk = item.nairobiDateKey
     if (!dk) continue
     if (!map.has(dk)) {
       const dt = new Date(`${dk}T00:00:00`)

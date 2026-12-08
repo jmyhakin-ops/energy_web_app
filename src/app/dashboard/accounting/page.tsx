@@ -1,11 +1,13 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import Link from "next/link"
 import {
-    FileText, Calculator, DollarSign, TrendingUp, TrendingDown, ArrowUpRight,
-    ArrowDownRight, Calendar, Building2, Fuel, Users, RefreshCw, Download,
+    FileText, Calculator, DollarSign, TrendingUp, TrendingDown,
+    Calendar, Building2, Fuel, Users, RefreshCw, Download,
     Filter, BarChart3, PieChart, Loader2, CreditCard, Wallet, Receipt,
-    BookOpen, Scale, Banknote, FileSpreadsheet, ChevronDown
+    BookOpen, Scale, Banknote, FileSpreadsheet, ChevronDown,
+    Sparkles, Printer, Coins, Activity, Landmark
 } from "lucide-react"
 import {
     BarChart, Bar, LineChart, Line, PieChart as RechartsPie, Pie, Cell,
@@ -14,31 +16,41 @@ import {
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { c2bHostClient } from "@/components/c2b-payments/c2b-intelligence"
 import { accountingApi, CashBookEntry, MpesaBookEntry, TrialBalanceAccount, PnLItem, BalanceSheetCategory, LedgerEntry, ReconciliationRecord } from "@/lib/api"
 
 interface Station { station_id: number; station_name: string }
-interface Pump { pump_id: number; pump_name: string }
 
 // Tab definitions
 const TABS = [
-    { id: "overview", label: "📊 Overview", icon: BarChart3 },
-    { id: "cashbook", label: "💰 Cash Book", icon: Wallet },
-    { id: "mpesa", label: "📱 M-Pesa Book", icon: CreditCard },
-    { id: "trial", label: "⚖️ Trial Balance", icon: Scale },
-    { id: "pnl", label: "📈 Profit & Loss", icon: TrendingUp },
-    { id: "balance", label: "📋 Balance Sheet", icon: FileText },
-    { id: "ledger", label: "📖 Ledgers", icon: BookOpen },
-    { id: "reconcile", label: "🔄 Reconciliation", icon: RefreshCw },
+    { id: "overview", label: "Overview", icon: BarChart3 },
+    { id: "cashbook", label: "Cash Book", icon: Wallet },
+    { id: "mpesa", label: "M-Pesa Book", icon: CreditCard },
+    { id: "trial", label: "Trial Balance", icon: Scale },
+    { id: "pnl", label: "Profit & Loss", icon: TrendingUp },
+    { id: "balance", label: "Balance Sheet", icon: FileText },
+    { id: "ledger", label: "Ledgers", icon: BookOpen },
+    { id: "reconcile", label: "Reconciliation", icon: RefreshCw },
 ]
 
 const COLORS = ["#10B981", "#3B82F6", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899"]
 
+const FINANCE_NAV = [
+    { href: "/dashboard/payroll", label: "Payroll", tone: "from-violet-500 to-purple-600" },
+    { href: "/dashboard/advances", label: "Advances", tone: "from-cyan-500 to-sky-600" },
+    { href: "/dashboard/expenses", label: "Expenses", tone: "from-rose-500 to-pink-600" },
+    { href: "/dashboard/vouchers", label: "Vouchers", tone: "from-amber-500 to-orange-600" },
+    { href: "/dashboard/c2b-payments", label: "Live C2B", tone: "from-emerald-500 to-teal-600" },
+    { href: "/dashboard/reports", label: "Reports", tone: "from-indigo-500 to-blue-600" },
+]
+
 // Filter Bar Component
 function FilterBar({
-    stations, dateFrom, dateTo, selectedStation, onStationChange, onDateFromChange, onDateToChange
+    stations, dateFrom, dateTo, selectedStation, onStationChange, onDateFromChange, onDateToChange, onApply
 }: {
     stations: Station[]
     dateFrom: string
@@ -47,39 +59,69 @@ function FilterBar({
     onStationChange: (id: number) => void
     onDateFromChange: (d: string) => void
     onDateToChange: (d: string) => void
+    onApply: () => void
 }) {
+    const applyPreset = (days: number) => {
+        const end = new Date()
+        const start = new Date()
+        start.setDate(start.getDate() - days)
+        onDateFromChange(start.toISOString().split("T")[0])
+        onDateToChange(end.toISOString().split("T")[0])
+    }
+
     return (
-        <Card>
+        <Card className="border-indigo-100/80 bg-gradient-to-br from-white via-indigo-50/30 to-cyan-50/40 shadow-sm">
             <CardContent className="p-4">
-                <div className="flex items-center gap-2 mb-3">
-                    <Filter className="w-4 h-4 text-blue-600" />
-                    <span className="text-sm font-semibold text-gray-700">🎯 Filters</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-2">
+                        <span className="p-1.5 rounded-lg bg-gradient-to-br from-indigo-500 to-blue-600 text-white shadow-sm">
+                            <Filter className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="text-sm font-bold text-slate-800">Ledger Period & Station Filters</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                        {[
+                            { label: "Today", days: 0 },
+                            { label: "7 Days", days: 7 },
+                            { label: "30 Days", days: 30 },
+                            { label: "90 Days", days: 90 },
+                        ].map((p) => (
+                            <button
+                                key={p.label}
+                                type="button"
+                                onClick={() => applyPreset(p.days)}
+                                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50 transition-colors"
+                            >
+                                {p.label}
+                            </button>
+                        ))}
+                    </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div>
-                        <label className="block text-xs font-medium text-gray-500 mb-1">📅 From</label>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">From Date</label>
                         <input
                             type="date"
                             value={dateFrom}
                             onChange={(e) => onDateFromChange(e.target.value)}
-                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm"
+                            className="w-full px-3 py-2 border border-indigo-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
                     </div>
                     <div>
-                        <label className="block text-xs font-medium text-gray-500 mb-1">📅 To</label>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">To Date</label>
                         <input
                             type="date"
                             value={dateTo}
                             onChange={(e) => onDateToChange(e.target.value)}
-                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm"
+                            className="w-full px-3 py-2 border border-indigo-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
                     </div>
                     <div>
-                        <label className="block text-xs font-medium text-gray-500 mb-1">🏢 Station</label>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">Station Scope</label>
                         <select
                             value={selectedStation}
                             onChange={(e) => onStationChange(parseInt(e.target.value))}
-                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white"
+                            className="w-full px-3 py-2 border border-indigo-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         >
                             <option value={0}>All Stations</option>
                             {stations.map((s) => (
@@ -88,8 +130,11 @@ function FilterBar({
                         </select>
                     </div>
                     <div className="flex items-end">
-                        <Button variant="outline" className="w-full" onClick={() => toast.success("Filters Applied")}>
-                            <RefreshCw className="w-4 h-4" /> Apply
+                        <Button
+                            className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl shadow-md shadow-indigo-500/20"
+                            onClick={onApply}
+                        >
+                            <RefreshCw className="w-4 h-4 mr-1.5" /> Refresh Ledger
                         </Button>
                     </div>
                 </div>
@@ -98,123 +143,208 @@ function FilterBar({
     )
 }
 
-// KPI Card
-function KpiCard({ title, value, change, icon: Icon, color, prefix = "" }: {
-    title: string; value: string | number; change?: number; icon: any; color: string; prefix?: string
-}) {
-    return (
-        <div className="bg-white rounded-xl p-4 border border-gray-100 hover:shadow-md transition-shadow">
-            <div className="flex items-center justify-between mb-2">
-                <div className={`w-10 h-10 rounded-xl ${color} flex items-center justify-center`}>
-                    <Icon className="w-5 h-5" />
-                </div>
-                {change !== undefined && (
-                    <div className={`flex items-center gap-0.5 text-xs font-semibold ${change >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                        {change >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                        {Math.abs(change)}%
-                    </div>
-                )}
-            </div>
-            <p className="text-xs text-gray-500">{title}</p>
-            <p className="text-xl font-bold text-gray-900">{prefix}{typeof value === 'number' ? formatCurrency(value) : value}</p>
-        </div>
-    )
-}
-
-// Overview Tab — uses real Supabase data
+// Overview Tab — live Supabase + C2B + Payroll + Expenses curves
 function OverviewTab({ data }: { data: any }) {
     const revenueData = data.dailySales || []
 
-    const paymentBreakdown = [
-        { name: "M-Pesa", value: data.mpesaTotal || 0, color: "#10B981", [Symbol.toPrimitive as any]: undefined } as any,
-        { name: "Cash", value: data.cashTotal || 0, color: "#F59E0B" },
-        { name: "Credit", value: data.creditTotal || 0, color: "#3B82F6" },
-    ].filter((p: any) => p.value > 0).map((p: any) => ({ name: p.name, value: p.value, color: p.color, ['' as string]: undefined }))
-
-    // Clean payment data for Recharts
     const cleanPayment = [
-        { name: "M-Pesa", value: data.mpesaTotal || 0, color: "#10B981" },
+        { name: "M-Pesa / C2B", value: data.mpesaTotal || 0, color: "#10B981" },
         { name: "Cash", value: data.cashTotal || 0, color: "#F59E0B" },
         { name: "Credit", value: data.creditTotal || 0, color: "#3B82F6" },
-    ].filter(p => p.value > 0)
+    ].filter((p) => p.value > 0)
 
     const expenseTotal = data.expenses || 0
+    const payrollGross = data.payrollGross || 0
+    const netOperating = data.netOperating ?? ((data.totalRevenue || 0) - expenseTotal - payrollGross)
+
+    const outflowComparison = [
+        { name: "Revenue", amount: data.totalRevenue || 0, fill: "#10B981" },
+        { name: "M-Pesa C2B", amount: data.mpesaTotal || 0, fill: "#06B6D4" },
+        { name: "Expenses", amount: expenseTotal, fill: "#F43F5E" },
+        { name: "Payroll", amount: payrollGross, fill: "#8B5CF6" },
+        { name: "Net Pos.", amount: Math.max(0, netOperating), fill: "#3B82F6" },
+    ]
 
     return (
         <div className="space-y-6">
-            {/* KPI Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <KpiCard title="💰 Total Revenue" value={data.totalRevenue || 0} icon={TrendingUp} color="bg-green-100 text-green-600" />
-                <KpiCard title="⛽ Fuel Sales" value={data.fuelSales || 0} icon={Fuel} color="bg-blue-100 text-blue-600" />
-                <KpiCard title="📱 M-Pesa Sales" value={data.mpesaTotal || 0} icon={CreditCard} color="bg-emerald-100 text-emerald-600" />
-                <KpiCard title="📦 Expenses" value={expenseTotal} icon={TrendingDown} color="bg-red-100 text-red-600" />
+            {/* 6 Live Curvy Ultra Hero KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                <UltraHeroCard
+                    variant="blue"
+                    icon={<TrendingUp className="w-5 h-5" />}
+                    value={formatCurrency(data.totalRevenue || 0)}
+                    label="Total Revenue Inflow"
+                    sublabel={`${revenueData.length} active days captured`}
+                    badge="LIVE"
+                    trendSeries={data.revenueTrend}
+                />
+                <UltraHeroCard
+                    variant="emerald"
+                    icon={<CreditCard className="w-5 h-5" />}
+                    value={formatCurrency(data.mpesaTotal || 0)}
+                    label="M-Pesa & Live C2B"
+                    sublabel={`${data.c2bCount || 0} live C2B callbacks synced`}
+                    badge="C2B"
+                    trendSeries={data.mpesaTrend}
+                />
+                <UltraHeroCard
+                    variant="amber"
+                    icon={<Banknote className="w-5 h-5" />}
+                    value={formatCurrency(data.cashTotal || 0)}
+                    label="Cash Drawer Inflow"
+                    sublabel={`Credit: ${formatCurrency(data.creditTotal || 0)}`}
+                    badge="CASH"
+                    trendSeries={data.cashTrend}
+                />
+                <UltraHeroCard
+                    variant="rose"
+                    icon={<TrendingDown className="w-5 h-5" />}
+                    value={formatCurrency(expenseTotal)}
+                    label="Operating & Shift Expenses"
+                    sublabel={`OpEx: ${formatCurrency(data.opExpenses || 0)}`}
+                    badge="EXP"
+                    trendSeries={data.expenseTrend}
+                />
+                <UltraHeroCard
+                    variant="purple"
+                    icon={<Users className="w-5 h-5" />}
+                    value={formatCurrency(payrollGross)}
+                    label="Payroll & Statutory Load"
+                    sublabel={`Net: ${formatCurrency(data.payrollNet || 0)} | Statutory: ${formatCurrency(data.payrollStatutory || 0)}`}
+                    badge="PAY"
+                    trendSeries={data.payrollTrend}
+                />
+                <UltraHeroCard
+                    variant="cyan"
+                    icon={<Landmark className="w-5 h-5" />}
+                    value={formatCurrency(netOperating)}
+                    label="Net Operating Position"
+                    sublabel={netOperating >= 0 ? "Positive net surplus after costs" : "Outflows exceed collected inflow"}
+                    badge={netOperating >= 0 ? "SURPLUS" : "DEFICIT"}
+                    trendSeries={data.netTrend}
+                />
             </div>
 
             {/* Charts Row */}
             <div className="grid lg:grid-cols-3 gap-6">
-                {/* Revenue Trend */}
-                <Card className="lg:col-span-2">
-                    <CardHeader><CardTitle className="text-base">📈 Daily Revenue Trend (Real Data)</CardTitle></CardHeader>
+                {/* Daily Curvy Revenue & Collection Trend */}
+                <Card className="lg:col-span-2 border-blue-100/80 bg-gradient-to-br from-white via-sky-50/20 to-indigo-50/30 shadow-sm">
+                    <CardHeader className="pb-2">
+                        <CardTitle className="text-base flex items-center justify-between text-slate-800">
+                            <span className="flex items-center gap-2">
+                                <Activity className="w-4 h-4 text-blue-600" />
+                                Daily Revenue, M-Pesa C2B & Cash Curves (Live Data)
+                            </span>
+                            <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-700">
+                                {revenueData.length} Days
+                            </span>
+                        </CardTitle>
+                    </CardHeader>
                     <CardContent>
-                        <div className="h-64">
+                        <div className="h-72">
                             {revenueData.length > 0 ? (
-                            <ResponsiveContainer width="100%" height="100%">
-                                <AreaChart data={revenueData}>
-                                    <defs>
-                                        <linearGradient id="fuelGrad" x1="0" y1="0" x2="0" y2="1">
-                                            <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.3} />
-                                            <stop offset="95%" stopColor="#3B82F6" stopOpacity={0} />
-                                        </linearGradient>
-                                    </defs>
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                                    <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                                    <YAxis tick={{ fontSize: 12 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}K`} />
-                                    <Tooltip formatter={(v) => formatCurrency(Number(v))} />
-                                    <Legend />
-                                    <Area type="monotone" dataKey="total" stroke="#3B82F6" fill="url(#fuelGrad)" name="Total Sales" />
-                                    <Line type="monotone" dataKey="mpesa" stroke="#10B981" strokeWidth={2} name="M-Pesa" />
-                                    <Line type="monotone" dataKey="cash" stroke="#F59E0B" strokeWidth={2} name="Cash" />
-                                </AreaChart>
-                            </ResponsiveContainer>
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <AreaChart data={revenueData}>
+                                        <defs>
+                                            <linearGradient id="acctFuelGrad" x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.35} />
+                                                <stop offset="95%" stopColor="#3B82F6" stopOpacity={0.02} />
+                                            </linearGradient>
+                                            <linearGradient id="acctMpesaGrad" x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="5%" stopColor="#10B981" stopOpacity={0.28} />
+                                                <stop offset="95%" stopColor="#10B981" stopOpacity={0.02} />
+                                            </linearGradient>
+                                        </defs>
+                                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                                        <XAxis dataKey="name" tick={{ fontSize: 12, fill: "#475569" }} />
+                                        <YAxis tick={{ fontSize: 12, fill: "#475569" }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}K`} />
+                                        <Tooltip formatter={(v: unknown) => formatCurrency(Number(v || 0))} />
+                                        <Legend />
+                                        <Area type="monotone" dataKey="total" stroke="#2563EB" strokeWidth={2.5} fill="url(#acctFuelGrad)" name="Total Sales" />
+                                        <Area type="monotone" dataKey="mpesa" stroke="#10B981" strokeWidth={2.2} fill="url(#acctMpesaGrad)" name="M-Pesa / C2B" />
+                                        <Line type="monotone" dataKey="cash" stroke="#F59E0B" strokeWidth={2.2} dot={{ r: 3 }} name="Cash" />
+                                    </AreaChart>
+                                </ResponsiveContainer>
                             ) : (
-                                <div className="h-full flex items-center justify-center text-gray-400">No sales data for this period</div>
+                                <div className="h-full flex items-center justify-center text-slate-400">No sales or C2B callbacks in this date range</div>
                             )}
                         </div>
                     </CardContent>
                 </Card>
 
-                {/* Payment Breakdown */}
-                <Card>
-                    <CardHeader><CardTitle className="text-base">💳 Payment Methods (Real Data)</CardTitle></CardHeader>
+                {/* Payment Breakdown Donut */}
+                <Card className="border-emerald-100/80 bg-gradient-to-br from-white via-emerald-50/25 to-teal-50/30 shadow-sm">
+                    <CardHeader className="pb-2">
+                        <CardTitle className="text-base flex items-center gap-2 text-slate-800">
+                            <PieChart className="w-4 h-4 text-emerald-600" />
+                            Collection Mix (Live Split)
+                        </CardTitle>
+                    </CardHeader>
                     <CardContent>
-                        <div className="h-48">
+                        <div className="h-52">
                             {cleanPayment.length > 0 ? (
-                            <ResponsiveContainer width="100%" height="100%">
-                                <RechartsPie>
-                                    <Pie data={cleanPayment as any[]} cx="50%" cy="50%" innerRadius={50} outerRadius={70} dataKey="value" label={({ name, percent }: any) => `${name}: ${((percent || 0) * 100).toFixed(0)}%`}>
-                                        {cleanPayment.map((entry, i) => (<Cell key={i} fill={entry.color} />))}
-                                    </Pie>
-                                    <Tooltip formatter={(v: any) => formatCurrency(Number(v))} />
-                                </RechartsPie>
-                            </ResponsiveContainer>
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <RechartsPie>
+                                        <Pie
+                                            data={cleanPayment}
+                                            cx="50%"
+                                            cy="50%"
+                                            innerRadius={52}
+                                            outerRadius={76}
+                                            paddingAngle={3}
+                                            dataKey="value"
+                                            label={({ name, percent }: any) => `${name}: ${((percent || 0) * 100).toFixed(0)}%`}
+                                        >
+                                            {cleanPayment.map((entry, i) => (<Cell key={i} fill={entry.color} />))}
+                                        </Pie>
+                                        <Tooltip formatter={(v: unknown) => formatCurrency(Number(v || 0))} />
+                                    </RechartsPie>
+                                </ResponsiveContainer>
                             ) : (
-                                <div className="h-full flex items-center justify-center text-gray-400">No payment data</div>
+                                <div className="h-full flex items-center justify-center text-slate-400">No payment data</div>
                             )}
                         </div>
-                        <div className="space-y-2 mt-2">
+                        <div className="space-y-2 mt-3">
                             {cleanPayment.map((pm) => (
-                                <div key={pm.name} className="flex items-center justify-between text-sm">
-                                    <span className="flex items-center gap-2">
+                                <div key={pm.name} className="flex items-center justify-between text-sm bg-white/80 rounded-xl px-3 py-1.5 border border-slate-100">
+                                    <span className="flex items-center gap-2 font-medium text-slate-700">
                                         <span className="w-3 h-3 rounded-full" style={{ backgroundColor: pm.color }} />
                                         {pm.name}
                                     </span>
-                                    <span className="font-semibold">{formatCurrency(pm.value)}</span>
+                                    <span className="font-bold text-slate-900">{formatCurrency(pm.value)}</span>
                                 </div>
                             ))}
                         </div>
                     </CardContent>
                 </Card>
             </div>
+
+            {/* Inflow vs Outflow Comparison Chart */}
+            <Card className="border-purple-100/80 bg-gradient-to-br from-white via-purple-50/20 to-fuchsia-50/25 shadow-sm">
+                <CardHeader className="pb-2">
+                    <CardTitle className="text-base flex items-center gap-2 text-slate-800">
+                        <BarChart3 className="w-4 h-4 text-purple-600" />
+                        Finance Position: Collections vs Expenses & Payroll
+                    </CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <div className="h-60">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={outflowComparison}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                                <XAxis dataKey="name" tick={{ fontSize: 12, fill: "#475569" }} />
+                                <YAxis tick={{ fontSize: 12, fill: "#475569" }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}K`} />
+                                <Tooltip formatter={(v: unknown) => formatCurrency(Number(v || 0))} />
+                                <Bar dataKey="amount" radius={[10, 10, 0, 0]}>
+                                    {outflowComparison.map((entry, idx) => (
+                                        <Cell key={idx} fill={entry.fill} />
+                                    ))}
+                                </Bar>
+                            </BarChart>
+                        </ResponsiveContainer>
+                    </div>
+                </CardContent>
+            </Card>
         </div>
     )
 }
@@ -1143,47 +1273,129 @@ export default function AccountingPage() {
         setLoading(true)
         try {
             if (isSupabaseConfigured() && supabase) {
-                const [stRes, shiftsRes, c2bRes] = await Promise.all([
-                    supabase.from("stations").select("station_id, station_name"),
-                    supabase.from("pump_shifts").select("total_sales, cash_sales, mpesa_sales, credit_sales, shift_expenses, opening_time")
-                        .gte("opening_time", `${dateFrom}T00:00:00`)
-                        .lte("opening_time", `${dateTo}T23:59:59`)
-                        .order("opening_time", { ascending: true }),
-                    supabase.from("c2b_transactions").select("amount, transaction_time")
-                        .gte("transaction_time", `${dateFrom}T00:00:00`)
-                        .lte("transaction_time", `${dateTo}T23:59:59`)
-                        .order("transaction_time", { ascending: true }),
+                const startIso = `${dateFrom}T00:00:00+03:00`
+                const endIso = `${dateTo}T23:59:59+03:00`
+
+                let shiftsQuery = supabase
+                    .from("pump_shifts")
+                    .select("total_sales, cash_sales, mpesa_sales, credit_sales, shift_expenses, opening_time, station_id")
+                    .gte("opening_time", startIso)
+                    .lte("opening_time", endIso)
+                    .order("opening_time", { ascending: true })
+                if (selectedStation > 0) shiftsQuery = shiftsQuery.eq("station_id", selectedStation)
+
+                let expQuery = supabase
+                    .from("expenses")
+                    .select("amount, expense_date, status, category, station_id")
+                    .gte("expense_date", dateFrom)
+                    .lte("expense_date", dateTo)
+                    .order("expense_date", { ascending: true })
+                if (selectedStation > 0) expQuery = expQuery.eq("station_id", selectedStation)
+
+                const payrollQuery = supabase
+                    .from("payroll")
+                    .select("gross_salary, net_salary, paye, nhif, nssf, housing_levy, pay_period, payment_status, created_at")
+                    .order("created_at", { ascending: true })
+
+                let c2bQuery = c2bHostClient
+                    .from("c2b_transactions")
+                    .select("amount, transaction_time, is_linked, station_id")
+                    .gte("transaction_time", startIso)
+                    .lte("transaction_time", endIso)
+                    .order("transaction_time", { ascending: true })
+                    .limit(2000)
+                if (selectedStation > 0) c2bQuery = c2bQuery.eq("station_id", selectedStation)
+
+                const [stRes, shiftsRes, expRes, payRes, c2bLiveRes, c2bPrimaryRes] = await Promise.all([
+                    supabase.from("stations").select("station_id, station_name").order("station_name"),
+                    shiftsQuery,
+                    expQuery,
+                    payrollQuery,
+                    c2bQuery,
+                    supabase
+                        .from("c2b_transactions")
+                        .select("amount, transaction_time")
+                        .gte("transaction_time", startIso)
+                        .lte("transaction_time", endIso)
+                        .order("transaction_time", { ascending: true })
+                        .limit(1000),
                 ])
+
                 setStations(stRes.data || [])
                 const shifts = shiftsRes.data || []
-                const c2b = c2bRes.data || []
+                const expRows = (expRes.data || []).filter((e: any) => e.status !== "rejected" && e.status !== "cancelled")
+                const payrollRows = payRes.data || []
+                const c2b = (c2bLiveRes.data && c2bLiveRes.data.length > 0) ? c2bLiveRes.data : (c2bPrimaryRes.data || [])
 
-                const cashTotal = shifts.reduce((s: number, x: any) => s + (x.cash_sales || 0), 0)
-                const mpesaFromShifts = shifts.reduce((s: number, x: any) => s + (x.mpesa_sales || 0), 0)
-                const mpesaFromC2B = c2b.reduce((s: number, x: any) => s + (x.amount || 0), 0)
+                const cashTotal = shifts.reduce((s: number, x: any) => s + Number(x.cash_sales || 0), 0)
+                const mpesaFromShifts = shifts.reduce((s: number, x: any) => s + Number(x.mpesa_sales || 0), 0)
+                const mpesaFromC2B = c2b.reduce((s: number, x: any) => s + Number(x.amount || 0), 0)
                 const mpesaTotal = Math.max(mpesaFromShifts, mpesaFromC2B)
-                const creditTotal = shifts.reduce((s: number, x: any) => s + (x.credit_sales || 0), 0)
-                const totalExpenses = shifts.reduce((s: number, x: any) => s + (x.shift_expenses || 0), 0)
-                const totalRevenue = cashTotal + mpesaTotal + creditTotal
+                const creditTotal = shifts.reduce((s: number, x: any) => s + Number(x.credit_sales || 0), 0)
+                const shiftExpenses = shifts.reduce((s: number, x: any) => s + Number(x.shift_expenses || 0), 0)
+                const opExpenses = expRows.reduce((s: number, x: any) => s + Number(x.amount || 0), 0)
+                const totalExpenses = shiftExpenses + opExpenses
 
-                // Group by day for chart (from pump_shifts)
-                const dailyMap: Record<string, { total: number; mpesa: number; cash: number }> = {}
+                const payrollGross = payrollRows.reduce((s: number, x: any) => s + Number(x.gross_salary || 0), 0)
+                const payrollNet = payrollRows.reduce((s: number, x: any) => s + Number(x.net_salary || 0), 0)
+                const payrollStatutory = payrollRows.reduce(
+                    (s: number, x: any) =>
+                        s + Number(x.paye || 0) + Number(x.nhif || 0) + Number(x.nssf || 0) + Number(x.housing_levy || 0),
+                    0
+                )
+
+                const totalRevenue = cashTotal + mpesaTotal + creditTotal
+                const netOperating = totalRevenue - totalExpenses - payrollGross
+
+                // Chronological daily aggregation combining POS shifts + Live C2B + Expenses
+                const dailyMap: Record<string, { iso: string; total: number; mpesaShift: number; mpesaC2b: number; cash: number; credit: number; exp: number }> = {}
+                const ensureDay = (iso: string) => {
+                    if (!dailyMap[iso]) {
+                        dailyMap[iso] = { iso, total: 0, mpesaShift: 0, mpesaC2b: 0, cash: 0, credit: 0, exp: 0 }
+                    }
+                    return dailyMap[iso]
+                }
+
                 shifts.forEach((sh: any) => {
-                    const d = new Date(sh.opening_time)
-                    const key = `${d.getMonth() + 1}/${d.getDate()}`
-                    if (!dailyMap[key]) dailyMap[key] = { total: 0, mpesa: 0, cash: 0 }
-                    dailyMap[key].total += (sh.cash_sales || 0) + (sh.mpesa_sales || 0) + (sh.credit_sales || 0)
-                    dailyMap[key].mpesa += sh.mpesa_sales || 0
-                    dailyMap[key].cash += sh.cash_sales || 0
+                    const iso = new Date(sh.opening_time).toISOString().split("T")[0]
+                    const b = ensureDay(iso)
+                    b.cash += Number(sh.cash_sales || 0)
+                    b.mpesaShift += Number(sh.mpesa_sales || 0)
+                    b.credit += Number(sh.credit_sales || 0)
+                    b.exp += Number(sh.shift_expenses || 0)
                 })
-                // Also add C2B M-Pesa grouped by day
                 c2b.forEach((tx: any) => {
-                    const d = new Date(tx.transaction_time)
-                    const key = `${d.getMonth() + 1}/${d.getDate()}`
-                    if (!dailyMap[key]) dailyMap[key] = { total: 0, mpesa: 0, cash: 0 }
-                    // Only add if C2B > shifts for M-Pesa (avoid double counting)
+                    const iso = new Date(tx.transaction_time).toISOString().split("T")[0]
+                    const b = ensureDay(iso)
+                    b.mpesaC2b += Number(tx.amount || 0)
                 })
-                const dailySales = Object.entries(dailyMap).map(([name, vals]) => ({ name, ...vals }))
+                expRows.forEach((ex: any) => {
+                    const iso = String(ex.expense_date || dateTo).slice(0, 10)
+                    const b = ensureDay(iso)
+                    b.exp += Number(ex.amount || 0)
+                })
+
+                const sortedDays = Object.values(dailyMap).sort((a, b) => a.iso.localeCompare(b.iso))
+                const dailySales = sortedDays.map((b) => {
+                    const mpesa = Math.max(b.mpesaShift, b.mpesaC2b)
+                    const total = b.cash + mpesa + b.credit
+                    const [, m, d] = b.iso.split("-")
+                    return {
+                        name: `${parseInt(m, 10)}/${parseInt(d, 10)}`,
+                        total,
+                        mpesa,
+                        cash: b.cash,
+                        exp: b.exp,
+                        net: total - b.exp,
+                    }
+                })
+
+                const revenueTrend = dailySales.map((d) => d.total)
+                const mpesaTrend = dailySales.map((d) => d.mpesa)
+                const cashTrend = dailySales.map((d) => d.cash)
+                const expenseTrend = dailySales.map((d) => d.exp)
+                const netTrend = dailySales.map((d) => d.net)
+                const payrollTrend = payrollRows.map((p: any) => Number(p.gross_salary || 0))
 
                 setData({
                     totalRevenue,
@@ -1192,40 +1404,139 @@ export default function AccountingPage() {
                     cashTotal,
                     creditTotal,
                     expenses: totalExpenses,
+                    opExpenses,
+                    payrollGross,
+                    payrollNet,
+                    payrollStatutory,
+                    netOperating,
+                    c2bCount: c2b.length,
                     dailySales,
+                    revenueTrend,
+                    mpesaTrend,
+                    cashTrend,
+                    expenseTrend,
+                    payrollTrend,
+                    netTrend,
                 })
             }
-        } catch (e) { console.error(e) }
+        } catch (e) {
+            console.error(e)
+            toast.error("Accounting Load Error", "Could not fetch full ledger metrics.")
+        }
         setLoading(false)
+    }
+
+    const handleExportFinancialCsv = () => {
+        const rows = (data.dailySales || []) as Array<{ name: string; total: number; mpesa: number; cash: number; exp: number; net: number }>
+        if (rows.length === 0) {
+            toast.error("Nothing to Export", "Select a date range with recorded transactions.")
+            return
+        }
+        const header = ["Date", "Total Revenue", "M-Pesa / C2B", "Cash", "Expenses", "Net Position"]
+        const lines = [
+            header.join(","),
+            ...rows.map((r) => [r.name, r.total, r.mpesa, r.cash, r.exp, r.net].join(",")),
+        ]
+        const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement("a")
+        a.href = url
+        a.download = `accounting-ledger-${dateFrom}-to-${dateTo}.csv`
+        a.click()
+        URL.revokeObjectURL(url)
+        toast.success("Ledger CSV Exported", `${rows.length} daily ledger records downloaded.`)
     }
 
     return (
         <DashboardLayout>
-            <div className="space-y-5">
-                {/* Header */}
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                            <Calculator className="w-6 h-6 text-blue-600" />
-                            📊 Accounting Reports
-                        </h1>
-                        <p className="text-gray-500 text-sm">Financial statements, ledgers & reconciliation</p>
+            <div className="space-y-6">
+                {/* Bright Pearl-Aurora Ultra Header */}
+                <div className="relative overflow-hidden rounded-3xl border border-indigo-200/70 bg-gradient-to-br from-white via-indigo-50/70 to-cyan-50/80 p-6 shadow-xl shadow-indigo-500/5">
+                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                        <div className="space-y-2">
+                            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r from-indigo-600 to-cyan-500 text-white text-xs font-bold shadow-sm">
+                                <Sparkles className="w-3.5 h-3.5" />
+                                LIVE ACCOUNTING, C2B & STATUTORY LEDGER SUITE
+                            </div>
+                            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 flex items-center gap-2.5">
+                                <span className="p-2 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-md">
+                                    <Calculator className="w-6 h-6" />
+                                </span>
+                                Financial Accounting & General Ledger
+                            </h1>
+                            <p className="text-slate-600 text-sm max-w-2xl">
+                                Real-time POS revenue, live Safaricom C2B callbacks, payroll statutory liabilities, expenses, trial balance, and reconciliation.
+                            </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <Button
+                                variant="outline"
+                                onClick={fetchData}
+                                className="rounded-xl border-indigo-200 bg-white/90 hover:bg-indigo-50 text-indigo-700 font-semibold"
+                            >
+                                <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? "animate-spin" : ""}`} /> Sync Live
+                            </Button>
+                            <Button
+                                variant="outline"
+                                onClick={() => window.print()}
+                                className="rounded-xl border-cyan-200 bg-white/90 hover:bg-cyan-50 text-cyan-700 font-semibold"
+                            >
+                                <Printer className="w-4 h-4 mr-1.5" /> Print
+                            </Button>
+                            <Button
+                                onClick={handleExportFinancialCsv}
+                                className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-semibold shadow-md shadow-emerald-500/20"
+                            >
+                                <Download className="w-4 h-4 mr-1.5" /> Export Ledger CSV
+                            </Button>
+                        </div>
                     </div>
-                    <div className="flex gap-2">
-                        <Button variant="outline" onClick={fetchData}><RefreshCw className="w-4 h-4" /></Button>
-                        <Button><Download className="w-4 h-4" /> Export All</Button>
+
+                    {/* Quick Finance & Payroll Module Navigation Pills */}
+                    <div className="mt-5 pt-4 border-t border-indigo-100/80 flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-500 mr-1">
+                            Finance Suite:
+                        </span>
+                        {FINANCE_NAV.map((item) => (
+                            <Link
+                                key={item.href}
+                                href={item.href}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r ${item.tone} shadow-sm hover:scale-[1.03] transition-transform`}
+                            >
+                                <Coins className="w-3.5 h-3.5" /> {item.label}
+                            </Link>
+                        ))}
                     </div>
                 </div>
 
                 {/* Filters */}
-                <FilterBar stations={stations} dateFrom={dateFrom} dateTo={dateTo} selectedStation={selectedStation}
-                    onStationChange={setSelectedStation} onDateFromChange={setDateFrom} onDateToChange={setDateTo} />
+                <FilterBar
+                    stations={stations}
+                    dateFrom={dateFrom}
+                    dateTo={dateTo}
+                    selectedStation={selectedStation}
+                    onStationChange={setSelectedStation}
+                    onDateFromChange={setDateFrom}
+                    onDateToChange={setDateTo}
+                    onApply={() => {
+                        fetchData()
+                        toast.success("Accounting Filters Applied", `${dateFrom} → ${dateTo}`)
+                    }}
+                />
 
-                {/* Tabs */}
+                {/* Vivid Gradient Tabs */}
                 <div className="flex gap-2 overflow-x-auto pb-2">
                     {TABS.map((tab) => (
-                        <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-                            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${activeTab === tab.id ? "bg-blue-600 text-white shadow-lg" : "bg-white text-gray-600 border border-gray-200 hover:bg-gray-50"}`}>
+                        <button
+                            key={tab.id}
+                            onClick={() => setActiveTab(tab.id)}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-bold whitespace-nowrap transition-all ${
+                                activeTab === tab.id
+                                    ? "bg-gradient-to-r from-indigo-600 via-blue-600 to-cyan-500 text-white shadow-lg shadow-blue-500/25 scale-[1.02]"
+                                    : "bg-white text-slate-700 border border-indigo-100 hover:border-indigo-300 hover:bg-indigo-50/60"
+                            }`}
+                        >
                             <tab.icon className="w-4 h-4" /> {tab.label}
                         </button>
                     ))}
@@ -1233,8 +1544,9 @@ export default function AccountingPage() {
 
                 {/* Content */}
                 {loading ? (
-                    <div className="flex items-center justify-center py-20">
-                        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+                    <div className="flex flex-col items-center justify-center py-20 rounded-3xl bg-white/80 border border-indigo-100">
+                        <Loader2 className="w-10 h-10 text-indigo-600 animate-spin mb-3" />
+                        <p className="text-sm font-semibold text-slate-600">Syncing general ledger, C2B callbacks & payroll...</p>
                     </div>
                 ) : (
                     <>
