@@ -1,975 +1,1112 @@
 "use client"
 
-// Credit Customers Management Page - v1.0
-// Features: Customer CRUD, Credit Transactions View, Statements & Payments
-
-import { useState, useEffect, useMemo } from "react"
+import React, { useState, useEffect, useMemo, useCallback } from "react"
+import Link from "next/link"
 import {
-    Building2, Plus, X, Save, Search, RefreshCw, Filter,
-    CreditCard, FileText, Users, Wallet, ChevronDown,
-    DollarSign, TrendingDown, TrendingUp, Edit, Trash2,
-    Eye, CheckCircle, AlertCircle, Download, Loader2
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  CreditCard,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Filter,
+  Fuel,
+  HandCoins,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  UserPlus,
+  Users,
+  Wallet,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
+import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import {
+  buildDailyCreditFlow,
+  buildEnrichedCreditAccounts,
+  enrichCreditSales,
+  type AccountHealthTier,
+  type CreditCustomerRow,
+  type CreditPaymentRow,
+  type CreditSaleRaw,
+  type EnrichedCreditAccount,
+  type EnrichedCreditSale,
+  type FuelTypeMeta,
+  type PumpMeta,
+  type StationMeta,
+  type UnregisteredDebtorSummary,
+  type UserMeta,
+} from "@/components/credit-sales/credit-intelligence"
+import {
+  CreditFlowTrendChart,
+  CreditSaleInvoiceModal,
+  CustomerStatementModal,
+  PaymentReceiptViewModal,
+  printDetailedCreditInvoice,
+  ReceivablesHealthAndDebtorsCard,
+  ReceiveCreditPaymentModal,
+} from "@/components/credit-sales/credit-visuals"
+import {
+  CreditMassiveDataGrid,
+  type CreditLedgerTab,
+} from "@/components/credit-sales/credit-datagrid"
+import {
+  CustomerDirectoryGrid,
+  UltraCustomerFormModal,
+} from "@/components/credit-customers/customer-directory-grid"
 
-// ==================== INTERFACES ====================
+type HubTab = "directory" | "sales" | "payments" | "unregistered"
+type ViewSection = "all" | "analytics" | "grid"
+type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
 
-interface CreditCustomer {
-    credit_customer_id: number
+function isoDateDaysAgo(days: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() - days)
+  return d.toISOString().slice(0, 10)
+}
+
+export default function CreditCustomersPage() {
+  const [customers, setCustomers] = useState<CreditCustomerRow[]>([])
+  const [creditSales, setCreditSales] = useState<CreditSaleRaw[]>([])
+  const [creditPayments, setCreditPayments] = useState<CreditPaymentRow[]>([])
+  const [stations, setStations] = useState<StationMeta[]>([])
+  const [pumps, setPumps] = useState<PumpMeta[]>([])
+  const [fuelTypes, setFuelTypes] = useState<FuelTypeMeta[]>([])
+  const [users, setUsers] = useState<UserMeta[]>([])
+
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [syncingAll, setSyncingAll] = useState(false)
+  const [currentUserName, setCurrentUserName] = useState("Admin")
+
+  // Filters
+  const [datePreset, setDatePreset] = useState<DatePreset>("all")
+  const [dateFrom, setDateFrom] = useState("")
+  const [dateTo, setDateTo] = useState("")
+  const [selectedStationId, setSelectedStationId] = useState<number | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [viewSection, setViewSection] = useState<ViewSection>("all")
+  const [hubTab, setHubTab] = useState<HubTab>("directory")
+  const [activeHealth, setActiveHealth] = useState<AccountHealthTier | "all">("all")
+
+  // Interactive Modals
+  const [showCustomerModal, setShowCustomerModal] = useState(false)
+  const [editingCustomer, setEditingCustomer] = useState<CreditCustomerRow | null>(null)
+  const [paymentModalCustomer, setPaymentModalCustomer] = useState<CreditCustomerRow | null>(null)
+  const [showReceivePaymentModal, setShowReceivePaymentModal] = useState(false)
+  const [statementCustomer, setStatementCustomer] = useState<CreditCustomerRow | null>(null)
+  const [invoiceSale, setInvoiceSale] = useState<EnrichedCreditSale | null>(null)
+  const [receiptData, setReceiptData] = useState<{
+    payment: CreditPaymentRow
+    customer: CreditCustomerRow | undefined
+    newBalance: number
+  } | null>(null)
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
+      if (raw) {
+        const u = JSON.parse(raw)
+        if (u?.fullName || u?.username) setCurrentUserName(u.fullName || u.username)
+      }
+    } catch {
+      // ignore storage access issues
+    }
+  }, [])
+
+  const applyPreset = (preset: DatePreset) => {
+    setDatePreset(preset)
+    if (preset === "all") {
+      setDateFrom("")
+      setDateTo("")
+    } else if (preset === "today") {
+      const t = isoDateDaysAgo(0)
+      setDateFrom(t)
+      setDateTo(t)
+    } else if (preset === "7d") {
+      setDateFrom(isoDateDaysAgo(7))
+      setDateTo(isoDateDaysAgo(0))
+    } else if (preset === "30d") {
+      setDateFrom(isoDateDaysAgo(30))
+      setDateTo(isoDateDaysAgo(0))
+    } else {
+      setDateFrom(isoDateDaysAgo(90))
+      setDateTo(isoDateDaysAgo(0))
+    }
+  }
+
+  const fetchData = useCallback(async (isManual = false) => {
+    if (!isSupabaseConfigured() || !supabase) {
+      toast.error("Database Error", "Supabase is not configured")
+      setLoading(false)
+      return
+    }
+    if (isManual) setRefreshing(true)
+    else setLoading(true)
+
+    try {
+      const [custRes, salesRes, payRes, stRes, pmpRes, ftRes, usrRes] = await Promise.all([
+        supabase.from("credit_customers").select("*").order("customer_name"),
+        supabase
+          .from("sales")
+          .select("*")
+          .or("transaction_status.eq.CREDIT,payment_method.eq.credit")
+          .order("created_at", { ascending: false })
+          .limit(2000),
+        supabase
+          .from("credit_payments")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(1000),
+        supabase.from("stations").select("station_id, station_name, station_code").eq("is_active", true).order("station_name"),
+        supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true),
+        supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
+        supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
+      ])
+
+      if (custRes.error) {
+        toast.error("Setup Required", custRes.error.message)
+        setLoading(false)
+        setRefreshing(false)
+        return
+      }
+
+      setCustomers((custRes.data as CreditCustomerRow[]) || [])
+      setCreditSales((salesRes.data as CreditSaleRaw[]) || [])
+      setCreditPayments((payRes.data as CreditPaymentRow[]) || [])
+      setStations((stRes.data as StationMeta[]) || [])
+      setPumps((pmpRes.data as PumpMeta[]) || [])
+      setFuelTypes((ftRes.data as FuelTypeMeta[]) || [])
+      setUsers((usrRes.data as UserMeta[]) || [])
+    } catch (error) {
+      toast.error("Load Failed", getErrorMessage(error, "Could not load credit accounts"))
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchData(false)
+  }, [fetchData])
+
+  // ==================== ENRICHED INTELLIGENCE ====================
+
+  const enrichedAllSales = useMemo(
+    () =>
+      enrichCreditSales({
+        sales: creditSales,
+        customers,
+        stations,
+        pumps,
+        fuelTypes,
+        users,
+      }),
+    [creditSales, customers, stations, pumps, fuelTypes, users]
+  )
+
+  const filteredSales = useMemo(() => {
+    return enrichedAllSales.filter((s) => {
+      const dk = s.saleDateIso.slice(0, 10)
+      if (dateFrom && dk && dk < dateFrom) return false
+      if (dateTo && dk && dk > dateTo) return false
+      if (selectedStationId && s.raw.station_id !== selectedStationId) return false
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase()
+        const hay = `${s.receiptNo} ${s.displayCustomerName} ${s.displayPhone} ${s.stationName} ${s.pumpName} ${s.fuelName} ${s.attendantName}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [enrichedAllSales, dateFrom, dateTo, selectedStationId, searchQuery])
+
+  const filteredPayments = useMemo(() => {
+    return creditPayments.filter((p) => {
+      const dk = (p.created_at || "").slice(0, 10)
+      if (dateFrom && dk && dk < dateFrom) return false
+      if (dateTo && dk && dk > dateTo) return false
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase()
+        const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
+        const hay = `${cust?.customer_name || ""} ${p.payment_method} ${p.reference_number || ""} ${p.received_by || ""}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [creditPayments, customers, dateFrom, dateTo, searchQuery])
+
+  const ledgerSummary = useMemo(
+    () => buildEnrichedCreditAccounts(customers, enrichedAllSales, creditPayments),
+    [customers, enrichedAllSales, creditPayments]
+  )
+
+  const dailyFlow = useMemo(
+    () => buildDailyCreditFlow(filteredSales, filteredPayments),
+    [filteredSales, filteredPayments]
+  )
+
+  const kpis = useMemo(() => {
+    const accounts = ledgerSummary.accounts
+    const activeAccounts = customers.filter((c) => c.is_active).length
+    const owingAccounts = accounts.filter((a) => a.effectiveBalance > 0).length
+    const totalReceivables = accounts.reduce((s, a) => s + a.effectiveBalance, 0)
+    const totalSalesKes = filteredSales.reduce((s, r) => s + r.amountKes, 0)
+    const totalLiters = filteredSales.reduce((s, r) => s + r.litersSold, 0)
+    const totalPaidKes = filteredPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const totalLimit = customers.reduce((s, c) => s + Number(c.credit_limit || 0), 0)
+    const avgLimitUtil = totalLimit > 0 ? Math.min(100, Math.round((totalReceivables / totalLimit) * 100)) : 0
+    const riskCount = accounts.filter((a) => a.healthTier === "near_limit" || a.healthTier === "over_limit").length
+    const outOfSyncCount = accounts.filter((a) => a.isOutOfSync).length
+    const collectionRate = totalSalesKes > 0 ? Math.min(100, Math.round((totalPaidKes / totalSalesKes) * 100)) : 0
+
+    return {
+      totalAccounts: customers.length,
+      activeAccounts,
+      owingAccounts,
+      totalReceivables,
+      totalSalesKes,
+      totalLiters,
+      totalPaidKes,
+      avgLimitUtil,
+      riskCount,
+      outOfSyncCount,
+      collectionRate,
+    }
+  }, [customers, ledgerSummary.accounts, filteredSales, filteredPayments])
+
+  const kpiSeries = useMemo(() => {
+    return {
+      accounts: ledgerSummary.accounts.map((a) => a.salesCount),
+      receivables: ledgerSummary.accounts.map((a) => a.effectiveBalance),
+      sales: dailyFlow.map((d) => d.creditIssuedKes),
+      collections: dailyFlow.map((d) => d.paymentsCollectedKes),
+      utilization: ledgerSummary.accounts.map((a) => a.utilizationPct),
+      outOfSync: ledgerSummary.accounts.map((a) => Math.abs(a.effectiveBalance - a.dbStoredBalance)),
+    }
+  }, [ledgerSummary.accounts, dailyFlow])
+
+  // ==================== MUTATION HANDLERS ====================
+
+  const handleSaveCustomer = async (data: {
     customer_name: string
     phone: string | null
     email: string | null
     address: string | null
     credit_limit: number
-    outstanding_balance: number
+    opening_balance: number
     is_active: boolean
-    created_at: string
-    updated_at: string
-}
+  }) => {
+    if (!supabase) throw new Error("Database not configured")
+    const { opening_balance, ...rest } = data
 
-interface CreditPayment {
-    credit_payment_id: number
-    credit_customer_id: number
+    if (editingCustomer) {
+      const { error } = await supabase
+        .from("credit_customers")
+        .update({
+          ...rest,
+          outstanding_balance: opening_balance,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("credit_customer_id", editingCustomer.credit_customer_id)
+      if (error) throw error
+      toast.success("Account Updated", `${data.customer_name} saved cleanly`)
+    } else {
+      const { error } = await supabase.from("credit_customers").insert([
+        {
+          ...rest,
+          outstanding_balance: opening_balance,
+        },
+      ])
+      if (error) throw error
+      toast.success("Customer Registered", `${data.customer_name} added & synced to POS`)
+    }
+
+    setEditingCustomer(null)
+    await fetchData(true)
+  }
+
+  const handleDeleteCustomer = async (customer: CreditCustomerRow) => {
+    if (!supabase) return
+    if (!confirm(`Delete ${customer.customer_name}? Existing POS receipts stay preserved, but the account will be removed.`)) {
+      return
+    }
+    const { error } = await supabase
+      .from("credit_customers")
+      .delete()
+      .eq("credit_customer_id", customer.credit_customer_id)
+
+    if (error) {
+      toast.error("Delete Failed", error.message)
+    } else {
+      toast.success("Account Deleted", `${customer.customer_name} removed`)
+      await fetchData(true)
+    }
+  }
+
+  const handleToggleActive = async (customer: CreditCustomerRow) => {
+    if (!supabase) return
+    const next = !customer.is_active
+    const { error } = await supabase
+      .from("credit_customers")
+      .update({ is_active: next, updated_at: new Date().toISOString() })
+      .eq("credit_customer_id", customer.credit_customer_id)
+
+    if (error) {
+      toast.error("Status Update Failed", error.message)
+    } else {
+      toast.success(next ? "Account Activated" : "Account Suspended", customer.customer_name)
+      await fetchData(true)
+    }
+  }
+
+  const handleSavePayment = async (payload: {
+    customer: CreditCustomerRow
+    effectiveCurrentBalance: number
     amount: number
     payment_method: string
     reference_number: string | null
     notes: string | null
-    received_by: string | null
-    created_at: string
-}
+    received_by: string
+  }) => {
+    if (!supabase) throw new Error("Database not configured")
 
-interface CreditSale {
-    sale_id: number
-    sale_id_no: string
-    amount: number
-    total_amount: number | null
-    customer_mobile_no: string | null
-    transaction_status: string
-    payment_method: string | null
-    liters_sold: number | null
-    created_at: string
-    sale_time: string | null
-    pump_id: number
-    attendant_id: number
-    station_id: number
-}
+    const { data: insertedPayment, error: payErr } = await supabase
+      .from("credit_payments")
+      .insert([
+        {
+          credit_customer_id: payload.customer.credit_customer_id,
+          amount: payload.amount,
+          payment_method: payload.payment_method,
+          reference_number: payload.reference_number,
+          notes: payload.notes,
+          received_by: payload.received_by,
+        },
+      ])
+      .select()
+      .single()
 
-type TabType = "customers" | "transactions" | "statements"
+    if (payErr) throw payErr
 
-// ==================== CUSTOMER FORM MODAL ====================
+    const newBalance = Math.max(0, Number((payload.effectiveCurrentBalance - payload.amount).toFixed(2)))
+    const { error: custErr } = await supabase
+      .from("credit_customers")
+      .update({
+        outstanding_balance: newBalance,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("credit_customer_id", payload.customer.credit_customer_id)
 
-function CustomerFormModal({
-    customer,
-    onSave,
-    onClose,
-}: {
-    customer?: CreditCustomer | null
-    onSave: (data: Partial<CreditCustomer>) => Promise<void>
-    onClose: () => void
-}) {
-    const [loading, setLoading] = useState(false)
-    const [formData, setFormData] = useState({
-        customer_name: customer?.customer_name || "",
-        phone: customer?.phone || "",
-        email: customer?.email || "",
-        address: customer?.address || "",
-        credit_limit: customer?.credit_limit || 0,
-        opening_balance: customer?.outstanding_balance || 0,
-    })
+    if (custErr) throw custErr
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault()
-        if (!formData.customer_name.trim()) {
-            toast.error("Required", "Customer name is required")
-            return
-        }
-        setLoading(true)
-        try {
-            await onSave(formData)
-            onClose()
-        } catch (error: unknown) {
-            toast.error("Error", getErrorMessage(error, "Failed to save customer"))
-        }
-        setLoading(false)
-    }
-
-    return (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-in zoom-in-95 duration-200">
-                <div className="p-5 border-b border-gray-100 flex items-center justify-between">
-                    <div>
-                        <h2 className="text-lg font-bold text-gray-900">
-                            {customer ? "Edit Customer" : "Add Credit Customer"}
-                        </h2>
-                        <p className="text-sm text-gray-500">
-                            {customer ? "Update customer details" : "Register a new credit customer"}
-                        </p>
-                    </div>
-                    <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-xl">
-                        <X className="w-5 h-5 text-gray-400" />
-                    </button>
-                </div>
-                <form onSubmit={handleSubmit} className="p-5 space-y-4">
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">🏢 Customer / Company Name *</label>
-                        <input
-                            type="text"
-                            value={formData.customer_name}
-                            onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
-                            placeholder="e.g. ABC Transport Ltd"
-                            className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                            autoFocus
-                            required
-                        />
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">📱 Phone</label>
-                            <input
-                                type="tel"
-                                value={formData.phone}
-                                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                                placeholder="07XXXXXXXX"
-                                className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">📧 Email</label>
-                            <input
-                                type="email"
-                                value={formData.email}
-                                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                                placeholder="info@company.com"
-                                className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                            />
-                        </div>
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">📍 Address</label>
-                        <input
-                            type="text"
-                            value={formData.address}
-                            onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                            placeholder="Physical address"
-                            className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                        />
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">💰 Credit Limit (KES)</label>
-                        <input
-                            type="number"
-                            value={formData.credit_limit || ""}
-                            onChange={(e) => setFormData({ ...formData, credit_limit: parseFloat(e.target.value) || 0 })}
-                            placeholder="0 = No limit"
-                            className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                        />
-                        <p className="text-xs text-gray-400 mt-1">Set to 0 for unlimited credit</p>
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">📊 Opening Balance (KES)</label>
-                        <input
-                            type="number"
-                            step="0.01"
-                            value={formData.opening_balance || ""}
-                            onChange={(e) => setFormData({ ...formData, opening_balance: parseFloat(e.target.value) || 0 })}
-                            placeholder="0"
-                            className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                        />
-                        <p className="text-xs text-gray-400 mt-1">{customer ? "Current outstanding balance" : "Pre-existing debt amount (sets outstanding balance)"}</p>
-                    </div>
-                    <div className="flex gap-3 pt-2">
-                        <Button type="button" variant="outline" onClick={onClose} className="flex-1">Cancel</Button>
-                        <Button type="submit" loading={loading} className="flex-1 !bg-purple-600 hover:!bg-purple-700">
-                            <Save className="w-4 h-4" /> {customer ? "Update" : "Add Customer"}
-                        </Button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    )
-}
-
-// ==================== PAYMENT MODAL ====================
-
-function RecordPaymentModal({
-    customer,
-    onSave,
-    onClose,
-}: {
-    customer: CreditCustomer
-    onSave: (data: Partial<CreditPayment>) => Promise<void>
-    onClose: () => void
-}) {
-    const [loading, setLoading] = useState(false)
-    const [formData, setFormData] = useState({
-        amount: 0,
-        payment_method: "cash",
-        reference_number: "",
-        notes: "",
-        received_by: "Admin",
-    })
-
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault()
-        if (formData.amount <= 0) {
-            toast.error("Invalid", "Amount must be greater than 0")
-            return
-        }
-        setLoading(true)
-        try {
-            await onSave({
-                credit_customer_id: customer.credit_customer_id,
-                ...formData,
-            })
-            onClose()
-        } catch (error: unknown) {
-            toast.error("Error", getErrorMessage(error, "Failed to record payment"))
-        }
-        setLoading(false)
-    }
-
-    return (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-in zoom-in-95 duration-200">
-                <div className="p-5 border-b border-gray-100 flex items-center justify-between">
-                    <div>
-                        <h2 className="text-lg font-bold text-gray-900">Record Payment</h2>
-                        <p className="text-sm text-gray-500">{customer.customer_name}</p>
-                    </div>
-                    <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-xl">
-                        <X className="w-5 h-5 text-gray-400" />
-                    </button>
-                </div>
-
-                {/* Outstanding Balance Summary */}
-                <div className="mx-5 mt-4 p-4 bg-gradient-to-r from-red-50 to-orange-50 rounded-xl border border-red-200">
-                    <p className="text-sm text-red-600 font-medium">Outstanding Balance</p>
-                    <p className="text-2xl font-bold text-red-700">{formatCurrency(customer.outstanding_balance)}</p>
-                </div>
-
-                <form onSubmit={handleSubmit} className="p-5 space-y-4">
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">💰 Payment Amount (KES) *</label>
-                        <input
-                            type="number"
-                            step="0.01"
-                            value={formData.amount || ""}
-                            onChange={(e) => setFormData({ ...formData, amount: parseFloat(e.target.value) || 0 })}
-                            placeholder="Enter payment amount"
-                            className="w-full px-4 py-3 text-xl font-bold border-2 border-green-300 rounded-xl focus:border-green-500 outline-none text-center bg-white"
-                            autoFocus
-                            required
-                        />
-                        {formData.amount > 0 && (
-                            <p className="text-xs text-green-600 mt-1 text-center">
-                                New balance: {formatCurrency(Math.max(0, customer.outstanding_balance - formData.amount))}
-                            </p>
-                        )}
-                    </div>
-
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">Payment Method</label>
-                        <div className="grid grid-cols-3 gap-2">
-                            {[
-                                { val: "cash", label: "💵 Cash" },
-                                { val: "mpesa", label: "📱 M-Pesa" },
-                                { val: "bank", label: "🏦 Bank" },
-                            ].map((m) => (
-                                <button
-                                    key={m.val}
-                                    type="button"
-                                    onClick={() => setFormData({ ...formData, payment_method: m.val })}
-                                    className={`p-2.5 rounded-xl border-2 text-center text-sm font-medium transition-all ${formData.payment_method === m.val
-                                        ? "border-purple-500 bg-purple-50 text-purple-700"
-                                        : "border-gray-200 text-gray-600 hover:border-gray-300"
-                                        }`}
-                                >
-                                    {m.label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">📋 Reference / Receipt No.</label>
-                        <input
-                            type="text"
-                            value={formData.reference_number}
-                            onChange={(e) => setFormData({ ...formData, reference_number: e.target.value })}
-                            placeholder="e.g. M-Pesa receipt or bank ref"
-                            className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                        />
-                    </div>
-
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">📝 Notes (Optional)</label>
-                        <textarea
-                            value={formData.notes}
-                            onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                            placeholder="Any additional notes..."
-                            rows={2}
-                            className="w-full px-3 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none resize-none"
-                        />
-                    </div>
-
-                    <div className="flex gap-3 pt-2">
-                        <Button type="button" variant="outline" onClick={onClose} className="flex-1">Cancel</Button>
-                        <Button type="submit" loading={loading} variant="success" className="flex-1">
-                            <CheckCircle className="w-4 h-4" /> Record Payment
-                        </Button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    )
-}
-
-// ==================== MAIN PAGE ====================
-
-export default function CreditCustomersPage() {
-    const [activeTab, setActiveTab] = useState<TabType>("customers")
-    const [customers, setCustomers] = useState<CreditCustomer[]>([])
-    const [creditSales, setCreditSales] = useState<CreditSale[]>([])
-    const [creditPayments, setCreditPayments] = useState<CreditPayment[]>([])
-    const [loading, setLoading] = useState(true)
-    const [searchQuery, setSearchQuery] = useState("")
-
-    // Modals
-    const [showCustomerModal, setShowCustomerModal] = useState(false)
-    const [editingCustomer, setEditingCustomer] = useState<CreditCustomer | null>(null)
-    const [showPaymentModal, setShowPaymentModal] = useState(false)
-    const [paymentCustomer, setPaymentCustomer] = useState<CreditCustomer | null>(null)
-
-    // Statement filters
-    const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null)
-
-    useEffect(() => {
-        fetchData()
-    }, [])
-
-    const fetchData = async () => {
-        setLoading(true)
-        try {
-            if (!isSupabaseConfigured() || !supabase) {
-                toast.error("Database Error", "Supabase not configured")
-                setLoading(false)
-                return
-            }
-
-            const [customersRes, salesRes, paymentsRes] = await Promise.all([
-                supabase.from("credit_customers").select("*").order("customer_name"),
-                supabase.from("sales").select("*").eq("transaction_status", "CREDIT").order("created_at", { ascending: false }).limit(500),
-                supabase.from("credit_payments").select("*").order("created_at", { ascending: false }).limit(500),
-            ])
-
-            if (customersRes.error) {
-                // Table might not exist yet
-                console.warn("credit_customers table error:", customersRes.error.message)
-                toast.error("Setup Required", "Please run the credit_customers SQL migration in Supabase first. Check the supabase_migration_credit_customers.sql file.")
-                setLoading(false)
-                return
-            }
-
-            setCustomers(customersRes.data || [])
-            setCreditSales(salesRes.data || [])
-            setCreditPayments(paymentsRes.data || [])
-        } catch (error) {
-            console.error("Error:", error)
-            toast.error("Error", "Failed to load data")
-        }
-        setLoading(false)
-    }
-
-    // ==================== HANDLERS ====================
-
-    const handleSaveCustomer = async (data: Partial<CreditCustomer> & { opening_balance?: number }) => {
-        if (!supabase) throw new Error("Database not configured")
-
-        // Extract opening_balance from data, don't send it to DB as a column
-        const { opening_balance, ...customerData } = data as any
-
-        if (editingCustomer) {
-            const updatePayload: any = { ...customerData, updated_at: new Date().toISOString() }
-            // When editing, opening_balance updates the outstanding_balance
-            if (opening_balance !== undefined) {
-                updatePayload.outstanding_balance = opening_balance
-            }
-            const { error } = await supabase
-                .from("credit_customers")
-                .update(updatePayload)
-                .eq("credit_customer_id", editingCustomer.credit_customer_id)
-            if (error) throw error
-            toast.success("Updated", `${data.customer_name} updated`)
-        } else {
-            // For new customers, set outstanding_balance = opening_balance
-            const insertPayload: any = { ...customerData }
-            if (opening_balance && opening_balance > 0) {
-                insertPayload.outstanding_balance = opening_balance
-            }
-            const { error } = await supabase.from("credit_customers").insert([insertPayload])
-            if (error) throw error
-            toast.success("Added", `${data.customer_name} registered as credit customer`)
-        }
-        setEditingCustomer(null)
-        fetchData()
-    }
-
-    const handleDeleteCustomer = async (customer: CreditCustomer) => {
-        if (!supabase) return
-        if (!confirm(`Delete ${customer.customer_name}? This cannot be undone.`)) return
-
-        const { error } = await supabase
-            .from("credit_customers")
-            .delete()
-            .eq("credit_customer_id", customer.credit_customer_id)
-
-        if (error) {
-            toast.error("Error", error.message)
-        } else {
-            toast.success("Deleted", `${customer.customer_name} removed`)
-            fetchData()
-        }
-    }
-
-    const handleToggleActive = async (customer: CreditCustomer) => {
-        if (!supabase) return
-        const { error } = await supabase
-            .from("credit_customers")
-            .update({ is_active: !customer.is_active, updated_at: new Date().toISOString() })
-            .eq("credit_customer_id", customer.credit_customer_id)
-
-        if (error) {
-            toast.error("Error", error.message)
-        } else {
-            fetchData()
-        }
-    }
-
-    const handleRecordPayment = async (data: Partial<CreditPayment>) => {
-        if (!supabase || !data.credit_customer_id) throw new Error("Invalid data")
-
-        // Insert payment
-        const { error: payError } = await supabase.from("credit_payments").insert([data])
-        if (payError) throw payError
-
-        // Update outstanding balance
-        const customer = customers.find(c => c.credit_customer_id === data.credit_customer_id)
-        if (customer) {
-            const newBalance = Math.max(0, customer.outstanding_balance - (data.amount || 0))
-            const { error: updateError } = await supabase
-                .from("credit_customers")
-                .update({ outstanding_balance: newBalance, updated_at: new Date().toISOString() })
-                .eq("credit_customer_id", data.credit_customer_id)
-            if (updateError) throw updateError
-        }
-
-        toast.success("Payment Recorded", `${formatCurrency(data.amount || 0)} received from ${customer?.customer_name}`)
-        fetchData()
-    }
-
-    // ==================== COMPUTED DATA ====================
-
-    const filteredCustomers = customers.filter(c =>
-        c.customer_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.phone?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.email?.toLowerCase().includes(searchQuery.toLowerCase())
+    toast.success(
+      "Credit Payment Recorded",
+      `${formatCurrency(payload.amount)} collected from ${payload.customer.customer_name}`
     )
 
-    const filteredCreditSales = creditSales.filter(s => {
-        if (searchQuery) {
-            const q = searchQuery.toLowerCase()
-            return (
-                s.customer_mobile_no?.toLowerCase().includes(q) ||
-                s.sale_id_no?.toLowerCase().includes(q)
-            )
-        }
-        return true
-    })
+    if (insertedPayment) {
+      setReceiptData({
+        payment: insertedPayment as CreditPaymentRow,
+        customer: payload.customer,
+        newBalance,
+      })
+    }
 
-    const totalOutstanding = customers.reduce((sum, c) => sum + c.outstanding_balance, 0)
-    const totalCreditSalesAmount = creditSales.reduce((sum, s) => sum + (s.total_amount || s.amount || 0), 0)
-    const totalPaymentsReceived = creditPayments.reduce((sum, p) => sum + p.amount, 0)
+    await fetchData(true)
+  }
 
-    // Statement for selected customer
-    const selectedCustomer = customers.find(c => c.credit_customer_id === selectedCustomerId)
-
-    const customerStatement = useMemo(() => {
-        if (!selectedCustomerId) return []
-
-        // Get credit sales for this customer (matched by name)
-        const customerName = selectedCustomer?.customer_name?.toLowerCase()
-        const sales = creditSales
-            .filter(s => s.customer_mobile_no?.toLowerCase() === customerName)
-            .map(s => ({
-                date: s.sale_time || s.created_at,
-                type: "debit" as const,
-                description: `Credit Sale - ${s.sale_id_no}`,
-                amount: s.total_amount || s.amount,
-                reference: s.sale_id_no,
-            }))
-
-        // Get payments for this customer
-        const payments = creditPayments
-            .filter(p => p.credit_customer_id === selectedCustomerId)
-            .map(p => ({
-                date: p.created_at,
-                type: "credit" as const,
-                description: `Payment (${p.payment_method})${p.reference_number ? ` - ${p.reference_number}` : ""}`,
-                amount: p.amount,
-                reference: p.reference_number || "-",
-            }))
-
-        // Combine and sort chronologically
-        const combined = [...sales, ...payments].sort(
-            (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-        )
-
-        // Calculate running balance
-        let balance = 0
-        return combined.map(entry => {
-            if (entry.type === "debit") {
-                balance += entry.amount
-            } else {
-                balance -= entry.amount
-            }
-            return { ...entry, balance: Math.max(0, balance) }
+  const handleSyncCustomerBalance = async (acc: EnrichedCreditAccount) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase
+        .from("credit_customers")
+        .update({
+          outstanding_balance: acc.effectiveBalance,
+          updated_at: new Date().toISOString(),
         })
-    }, [selectedCustomerId, creditSales, creditPayments, selectedCustomer])
+        .eq("credit_customer_id", acc.customer.credit_customer_id)
+      if (error) throw error
+      toast.success(
+        "Ledger Synced",
+        `${acc.customer.customer_name.trim()} updated to ${formatCurrency(acc.effectiveBalance)}`
+      )
+      await fetchData(true)
+    } catch (error) {
+      toast.error("Sync Failed", getErrorMessage(error, "Could not sync balance"))
+    }
+  }
 
-    // ==================== TABS ====================
+  const handleSyncAllStale = async () => {
+    if (!supabase) return
+    const stale = ledgerSummary.accounts.filter((a) => a.isOutOfSync)
+    if (stale.length === 0) return
+    setSyncingAll(true)
+    try {
+      for (const acc of stale) {
+        const { error } = await supabase
+          .from("credit_customers")
+          .update({
+            outstanding_balance: acc.effectiveBalance,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("credit_customer_id", acc.customer.credit_customer_id)
+        if (error) throw error
+      }
+      toast.success("All Ledgers Reconciled", `${stale.length} account(s) synced to live POS + payment balances`)
+      await fetchData(true)
+    } catch (error) {
+      toast.error("Batch Sync Failed", getErrorMessage(error, "Could not reconcile all accounts"))
+    } finally {
+      setSyncingAll(false)
+    }
+  }
 
-    const tabs = [
-        { id: "customers" as TabType, label: "Customers", icon: Users, count: customers.length },
-        { id: "transactions" as TabType, label: "Credit Sales", icon: CreditCard, count: creditSales.length },
-        { id: "statements" as TabType, label: "Statements & Payments", icon: FileText, count: null },
+  const handleRegisterDebtor = async (d: UnregisteredDebtorSummary) => {
+    if (!supabase) return
+    try {
+      const { data: created, error } = await supabase
+        .from("credit_customers")
+        .insert([
+          {
+            customer_name: d.name,
+            phone: null,
+            credit_limit: 0,
+            outstanding_balance: d.totalAmountKes,
+            is_active: true,
+          },
+        ])
+        .select()
+        .single()
+      if (error) throw error
+      toast.success("Debtor Registered", `${d.name} added (${formatCurrency(d.totalAmountKes)} balance)`)
+      await fetchData(true)
+      if (created) {
+        setPaymentModalCustomer(created as CreditCustomerRow)
+        setShowReceivePaymentModal(true)
+      }
+    } catch (error) {
+      toast.error("Registration Failed", getErrorMessage(error, "Could not register debtor"))
+    }
+  }
+
+  const handleVoidPayment = async (p: CreditPaymentRow) => {
+    if (!supabase) return
+    if (!confirm(`Delete payment #${p.credit_payment_id} of ${formatCurrency(p.amount)}?`)) return
+    try {
+      const { error } = await supabase
+        .from("credit_payments")
+        .delete()
+        .eq("credit_payment_id", p.credit_payment_id)
+      if (error) throw error
+
+      const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
+      if (cust) {
+        await supabase
+          .from("credit_customers")
+          .update({
+            outstanding_balance: Number(cust.outstanding_balance || 0) + Number(p.amount || 0),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("credit_customer_id", p.credit_customer_id)
+      }
+      toast.success("Payment Voided", `Restored ${formatCurrency(p.amount)} back to account balance`)
+      await fetchData(true)
+    } catch (error) {
+      toast.error("Void Failed", getErrorMessage(error, "Could not remove payment"))
+    }
+  }
+
+  // ==================== EXPORTS ====================
+
+  const exportToExcel = () => {
+    let html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+      body{font-family:'Segoe UI',Tahoma,sans-serif}
+      .header{background:linear-gradient(135deg,#071b45,#5b21b6);color:#fff;padding:18px;text-align:center}
+      table{width:100%;border-collapse:collapse;margin-top:10px}
+      th{background:#1e3a8a;color:#fff;padding:10px 8px;text-align:left;font-size:11px;text-transform:uppercase}
+      td{padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px}
+      tr:nth-child(even){background:#f8fafc}
+    </style></head><body>
+    <div class="header"><h1>ALPHA ENERGY · CREDIT CUSTOMERS PORTFOLIO</h1><p>Generated ${new Date().toLocaleString()}</p></div>
+    <table><thead><tr>
+      <th>Account ID</th><th>Customer Name</th><th>Phone</th><th>Email</th>
+      <th>Credit Limit</th><th>POS Fuel Purchases</th><th>Total Settled</th>
+      <th>True Balance Due</th><th>DB Stored</th><th>Status</th><th>Health</th>
+    </tr></thead><tbody>`
+
+    ledgerSummary.accounts.forEach((a) => {
+      const c = a.customer
+      html += `<tr>
+        <td>ACCT-${String(c.credit_customer_id).padStart(3, "0")}</td>
+        <td><b>${c.customer_name}</b></td>
+        <td>${c.phone || "—"}</td>
+        <td>${c.email || "—"}</td>
+        <td>${c.credit_limit > 0 ? formatCurrency(c.credit_limit) : "Unlimited"}</td>
+        <td>${formatCurrency(a.totalCreditSalesKes)}</td>
+        <td>${formatCurrency(a.totalPaidKes)}</td>
+        <td><b>${formatCurrency(a.effectiveBalance)}</b></td>
+        <td>${formatCurrency(a.dbStoredBalance)}</td>
+        <td>${c.is_active ? "Active" : "Suspended"}</td>
+        <td>${a.healthTier.toUpperCase()}</td>
+      </tr>`
+    })
+    html += `</tbody></table></body></html>`
+
+    const blob = new Blob([html], { type: "application/vnd.ms-excel" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `Alpha_Energy_Credit_Customers_${new Date().toISOString().slice(0, 10)}.xls`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success("Excel Exported", `${ledgerSummary.accounts.length} credit customer accounts exported`)
+  }
+
+  const exportToCsv = () => {
+    const headers = [
+      "Account_ID",
+      "Customer_Name",
+      "Phone",
+      "Email",
+      "Credit_Limit_KES",
+      "POS_Sales_KES",
+      "Total_Paid_KES",
+      "True_Balance_Due_KES",
+      "DB_Stored_Balance_KES",
+      "Out_Of_Sync",
+      "Active",
+      "Health",
     ]
+    const csvRows = [
+      headers.join(","),
+      ...ledgerSummary.accounts.map((a) =>
+        [
+          `"ACCT-${String(a.customer.credit_customer_id).padStart(3, "0")}"`,
+          `"${a.customer.customer_name.trim()}"`,
+          `"${a.customer.phone || ""}"`,
+          `"${a.customer.email || ""}"`,
+          a.customer.credit_limit || 0,
+          a.totalCreditSalesKes,
+          a.totalPaidKes,
+          a.effectiveBalance,
+          a.dbStoredBalance,
+          a.isOutOfSync ? "YES" : "NO",
+          a.customer.is_active ? "ACTIVE" : "SUSPENDED",
+          `"${a.healthTier}"`,
+        ].join(",")
+      ),
+    ]
+    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `alpha-credit-customers-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success("CSV Exported", `${ledgerSummary.accounts.length} accounts exported`)
+  }
 
-    return (
-        <DashboardLayout>
-            <div className="space-y-6">
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                    <div>
-                        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-3">
-                            <div className="p-2 bg-purple-100 rounded-xl">
-                                <Building2 className="w-6 h-6 text-purple-600" />
-                            </div>
-                            Credit Customers
-                        </h1>
-                        <p className="text-gray-500 mt-1">Manage credit accounts, track balances & receive payments</p>
-                    </div>
-                    <div className="flex gap-2">
-                        <Button variant="outline" onClick={fetchData} className="gap-2">
-                            <RefreshCw className="w-4 h-4" /> Refresh
-                        </Button>
-                        {activeTab === "customers" && (
-                            <Button onClick={() => { setEditingCustomer(null); setShowCustomerModal(true) }} className="gap-2 !bg-purple-600 hover:!bg-purple-700">
-                                <Plus className="w-4 h-4" /> Add Customer
-                            </Button>
-                        )}
-                    </div>
+  const hasFilters =
+    datePreset !== "all" || dateFrom !== "" || dateTo !== "" || selectedStationId !== null || searchQuery.trim() !== ""
+
+  return (
+    <DashboardLayout>
+      <div className="space-y-5">
+        {/* 1. EXECUTIVE PEARL HEADER */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(91,33,182,0.28)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #6d28d9 52%, #059669 100%)" }}
+              >
+                <Building2 className="w-6 h-6 text-emerald-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                    Credit Customers &amp; Fleet Accounts Hub
+                  </h1>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 text-[10.5px] font-extrabold">
+                    <ShieldCheck className="w-3 h-3" />
+                    {kpis.totalAccounts} Accounts · {kpis.owingAccounts} Owing
+                  </span>
+                  {kpis.outOfSyncCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10.5px] font-extrabold">
+                      <AlertTriangle className="w-3 h-3" />
+                      {kpis.outOfSyncCount} Balance Out of Sync
+                    </span>
+                  )}
                 </div>
-
-                {/* Summary Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <Card className="border-l-4 border-l-purple-500">
-                        <CardContent className="p-4">
-                            <div className="flex items-center justify-between">
-                                <div>
-                                    <p className="text-sm text-gray-500">Total Customers</p>
-                                    <p className="text-2xl font-bold text-gray-900">{customers.length}</p>
-                                </div>
-                                <div className="p-3 bg-purple-100 rounded-xl">
-                                    <Users className="w-6 h-6 text-purple-600" />
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
-                    <Card className="border-l-4 border-l-red-500">
-                        <CardContent className="p-4">
-                            <div className="flex items-center justify-between">
-                                <div>
-                                    <p className="text-sm text-gray-500">Total Outstanding</p>
-                                    <p className="text-2xl font-bold text-red-600">{formatCurrency(totalOutstanding)}</p>
-                                </div>
-                                <div className="p-3 bg-red-100 rounded-xl">
-                                    <TrendingDown className="w-6 h-6 text-red-600" />
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
-                    <Card className="border-l-4 border-l-blue-500">
-                        <CardContent className="p-4">
-                            <div className="flex items-center justify-between">
-                                <div>
-                                    <p className="text-sm text-gray-500">Total Credit Sales</p>
-                                    <p className="text-2xl font-bold text-blue-600">{formatCurrency(totalCreditSalesAmount)}</p>
-                                </div>
-                                <div className="p-3 bg-blue-100 rounded-xl">
-                                    <CreditCard className="w-6 h-6 text-blue-600" />
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
-                    <Card className="border-l-4 border-l-green-500">
-                        <CardContent className="p-4">
-                            <div className="flex items-center justify-between">
-                                <div>
-                                    <p className="text-sm text-gray-500">Payments Received</p>
-                                    <p className="text-2xl font-bold text-green-600">{formatCurrency(totalPaymentsReceived)}</p>
-                                </div>
-                                <div className="p-3 bg-green-100 rounded-xl">
-                                    <TrendingUp className="w-6 h-6 text-green-600" />
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
-                </div>
-
-                {/* Tab Navigation */}
-                <div className="flex gap-1 bg-gray-100 p-1 rounded-xl">
-                    {tabs.map((tab) => (
-                        <button
-                            key={tab.id}
-                            onClick={() => setActiveTab(tab.id)}
-                            className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === tab.id
-                                ? "bg-white text-purple-700 shadow-sm"
-                                : "text-gray-500 hover:text-gray-700"
-                                }`}
-                        >
-                            <tab.icon className="w-4 h-4" />
-                            {tab.label}
-                            {tab.count !== null && (
-                                <span className={`px-2 py-0.5 rounded-full text-xs ${activeTab === tab.id ? "bg-purple-100 text-purple-700" : "bg-gray-200 text-gray-500"}`}>
-                                    {tab.count}
-                                </span>
-                            )}
-                        </button>
-                    ))}
-                </div>
-
-                {/* Search */}
-                {activeTab !== "statements" && (
-                    <div className="flex items-center gap-3">
-                        <div className="relative flex-1">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                            <input
-                                type="text"
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder={activeTab === "customers" ? "Search customers..." : "Search credit sales..."}
-                                className="w-full pl-10 pr-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none"
-                            />
-                        </div>
-                    </div>
-                )}
-
-                {loading ? (
-                    <div className="flex items-center justify-center py-20">
-                        <Loader2 className="w-8 h-8 text-purple-500 animate-spin" />
-                    </div>
-                ) : (
-                    <>
-                        {/* =============== CUSTOMERS TAB =============== */}
-                        {activeTab === "customers" && (
-                            <Card>
-                                <CardContent className="p-0">
-                                    <div className="overflow-x-auto">
-                                        <table className="w-full">
-                                            <thead>
-                                                <tr className="bg-gray-50 border-b border-gray-200">
-                                                    <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">#</th>
-                                                    <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Customer</th>
-                                                    <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Phone</th>
-                                                    <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Credit Limit</th>
-                                                    <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Outstanding</th>
-                                                    <th className="text-center px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Status</th>
-                                                    <th className="text-center px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Actions</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {filteredCustomers.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={7} className="px-4 py-12 text-center text-gray-400">
-                                                            <Building2 className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-                                                            <p className="font-medium">No credit customers yet</p>
-                                                            <p className="text-sm">Click &quot;Add Customer&quot; to register one</p>
-                                                        </td>
-                                                    </tr>
-                                                ) : (
-                                                    filteredCustomers.map((customer, i) => (
-                                                        <tr key={customer.credit_customer_id} className="border-b border-gray-100 hover:bg-gray-50">
-                                                            <td className="px-4 py-3 text-sm text-gray-400">{i + 1}</td>
-                                                            <td className="px-4 py-3">
-                                                                <div>
-                                                                    <p className="font-semibold text-gray-900">{customer.customer_name}</p>
-                                                                    {customer.email && <p className="text-xs text-gray-400">{customer.email}</p>}
-                                                                </div>
-                                                            </td>
-                                                            <td className="px-4 py-3 text-sm text-gray-600">{customer.phone || "-"}</td>
-                                                            <td className="px-4 py-3 text-sm text-right font-medium text-gray-700">
-                                                                {customer.credit_limit > 0 ? formatCurrency(customer.credit_limit) : "Unlimited"}
-                                                            </td>
-                                                            <td className="px-4 py-3 text-right">
-                                                                <span className={`font-bold ${customer.outstanding_balance > 0 ? "text-red-600" : "text-green-600"}`}>
-                                                                    {formatCurrency(customer.outstanding_balance)}
-                                                                </span>
-                                                            </td>
-                                                            <td className="px-4 py-3 text-center">
-                                                                <button
-                                                                    onClick={() => handleToggleActive(customer)}
-                                                                    className={`px-2.5 py-1 rounded-full text-xs font-semibold ${customer.is_active
-                                                                        ? "bg-green-100 text-green-700"
-                                                                        : "bg-gray-100 text-gray-500"
-                                                                        }`}
-                                                                >
-                                                                    {customer.is_active ? "Active" : "Inactive"}
-                                                                </button>
-                                                            </td>
-                                                            <td className="px-4 py-3">
-                                                                <div className="flex items-center justify-center gap-1">
-                                                                    <button
-                                                                        onClick={() => { setPaymentCustomer(customer); setShowPaymentModal(true) }}
-                                                                        className="p-1.5 hover:bg-green-50 rounded-lg text-green-600"
-                                                                        title="Record Payment"
-                                                                    >
-                                                                        <DollarSign className="w-4 h-4" />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => { setSelectedCustomerId(customer.credit_customer_id); setActiveTab("statements") }}
-                                                                        className="p-1.5 hover:bg-blue-50 rounded-lg text-blue-600"
-                                                                        title="View Statement"
-                                                                    >
-                                                                        <Eye className="w-4 h-4" />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => { setEditingCustomer(customer); setShowCustomerModal(true) }}
-                                                                        className="p-1.5 hover:bg-purple-50 rounded-lg text-purple-600"
-                                                                        title="Edit"
-                                                                    >
-                                                                        <Edit className="w-4 h-4" />
-                                                                    </button>
-                                                                    <button
-                                                                        onClick={() => handleDeleteCustomer(customer)}
-                                                                        className="p-1.5 hover:bg-red-50 rounded-lg text-red-500"
-                                                                        title="Delete"
-                                                                    >
-                                                                        <Trash2 className="w-4 h-4" />
-                                                                    </button>
-                                                                </div>
-                                                            </td>
-                                                        </tr>
-                                                    ))
-                                                )}
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </CardContent>
-                            </Card>
-                        )}
-
-                        {/* =============== TRANSACTIONS TAB =============== */}
-                        {activeTab === "transactions" && (
-                            <Card>
-                                <CardContent className="p-0">
-                                    <div className="overflow-x-auto">
-                                        <table className="w-full">
-                                            <thead>
-                                                <tr className="bg-gray-50 border-b border-gray-200">
-                                                    <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Date</th>
-                                                    <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Receipt</th>
-                                                    <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Customer</th>
-                                                    <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Amount</th>
-                                                    <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Liters</th>
-                                                    <th className="text-center px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Status</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {filteredCreditSales.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={6} className="px-4 py-12 text-center text-gray-400">
-                                                            <CreditCard className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-                                                            <p className="font-medium">No credit sales yet</p>
-                                                            <p className="text-sm">Credit sales from the POS will appear here</p>
-                                                        </td>
-                                                    </tr>
-                                                ) : (
-                                                    filteredCreditSales.map((sale) => (
-                                                        <tr key={sale.sale_id} className="border-b border-gray-100 hover:bg-gray-50">
-                                                            <td className="px-4 py-3 text-sm text-gray-600">
-                                                                {formatDateTime(sale.sale_time || sale.created_at)}
-                                                            </td>
-                                                            <td className="px-4 py-3 text-sm font-mono font-semibold text-purple-600">
-                                                                {sale.sale_id_no}
-                                                            </td>
-                                                            <td className="px-4 py-3 text-sm font-medium text-gray-900">
-                                                                {sale.customer_mobile_no || "-"}
-                                                            </td>
-                                                            <td className="px-4 py-3 text-sm text-right font-bold text-gray-900">
-                                                                {formatCurrency(sale.total_amount || sale.amount)}
-                                                            </td>
-                                                            <td className="px-4 py-3 text-sm text-right text-gray-600">
-                                                                {sale.liters_sold ? `${sale.liters_sold.toFixed(2)} L` : "-"}
-                                                            </td>
-                                                            <td className="px-4 py-3 text-center">
-                                                                <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-purple-100 text-purple-700">
-                                                                    CREDIT
-                                                                </span>
-                                                            </td>
-                                                        </tr>
-                                                    ))
-                                                )}
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </CardContent>
-                            </Card>
-                        )}
-
-                        {/* =============== STATEMENTS TAB =============== */}
-                        {activeTab === "statements" && (
-                            <div className="space-y-4">
-                                {/* Customer Selector */}
-                                <Card>
-                                    <CardContent className="p-4">
-                                        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-                                            <div className="flex-1 w-full">
-                                                <label className="block text-sm font-medium text-gray-700 mb-1">Select Customer</label>
-                                                <select
-                                                    value={selectedCustomerId || ""}
-                                                    onChange={(e) => setSelectedCustomerId(e.target.value ? parseInt(e.target.value) : null)}
-                                                    className="w-full px-3 py-2.5 border border-gray-200 rounded-xl bg-white focus:ring-2 focus:ring-purple-500"
-                                                >
-                                                    <option value="">-- Select a credit customer --</option>
-                                                    {customers.map((c) => (
-                                                        <option key={c.credit_customer_id} value={c.credit_customer_id}>
-                                                            {c.customer_name} — Outstanding: {formatCurrency(c.outstanding_balance)}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </div>
-                                            {selectedCustomer && (
-                                                <Button
-                                                    onClick={() => { setPaymentCustomer(selectedCustomer); setShowPaymentModal(true) }}
-                                                    variant="success"
-                                                    className="gap-2 whitespace-nowrap"
-                                                >
-                                                    <DollarSign className="w-4 h-4" /> Record Payment
-                                                </Button>
-                                            )}
-                                        </div>
-                                    </CardContent>
-                                </Card>
-
-                                {selectedCustomer && (
-                                    <>
-                                        {/* Customer Summary */}
-                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                            <Card className="bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200">
-                                                <CardContent className="p-4 text-center">
-                                                    <p className="text-sm text-purple-600 font-medium">Customer</p>
-                                                    <p className="text-lg font-bold text-purple-900">{selectedCustomer.customer_name}</p>
-                                                    {selectedCustomer.phone && <p className="text-sm text-purple-500">{selectedCustomer.phone}</p>}
-                                                </CardContent>
-                                            </Card>
-                                            <Card className="bg-gradient-to-br from-red-50 to-red-100 border-red-200">
-                                                <CardContent className="p-4 text-center">
-                                                    <p className="text-sm text-red-600 font-medium">Outstanding Balance</p>
-                                                    <p className="text-2xl font-bold text-red-700">{formatCurrency(selectedCustomer.outstanding_balance)}</p>
-                                                </CardContent>
-                                            </Card>
-                                            <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200">
-                                                <CardContent className="p-4 text-center">
-                                                    <p className="text-sm text-blue-600 font-medium">Credit Limit</p>
-                                                    <p className="text-2xl font-bold text-blue-700">
-                                                        {selectedCustomer.credit_limit > 0 ? formatCurrency(selectedCustomer.credit_limit) : "Unlimited"}
-                                                    </p>
-                                                </CardContent>
-                                            </Card>
-                                        </div>
-
-                                        {/* Statement Table */}
-                                        <Card>
-                                            <CardHeader>
-                                                <CardTitle className="text-lg flex items-center gap-2">
-                                                    <FileText className="w-5 h-5 text-purple-500" />
-                                                    Account Statement
-                                                </CardTitle>
-                                            </CardHeader>
-                                            <CardContent className="p-0">
-                                                <div className="overflow-x-auto">
-                                                    <table className="w-full">
-                                                        <thead>
-                                                            <tr className="bg-gray-50 border-b border-gray-200">
-                                                                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Date</th>
-                                                                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Description</th>
-                                                                <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Debit</th>
-                                                                <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Credit</th>
-                                                                <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase">Balance</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody>
-                                                            {customerStatement.length === 0 ? (
-                                                                <tr>
-                                                                    <td colSpan={5} className="px-4 py-12 text-center text-gray-400">
-                                                                        <FileText className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-                                                                        <p className="font-medium">No transactions found</p>
-                                                                    </td>
-                                                                </tr>
-                                                            ) : (
-                                                                customerStatement.map((entry, idx) => (
-                                                                    <tr key={idx} className={`border-b border-gray-100 ${entry.type === "credit" ? "bg-green-50/50" : ""}`}>
-                                                                        <td className="px-4 py-3 text-sm text-gray-600">
-                                                                            {formatDateTime(entry.date)}
-                                                                        </td>
-                                                                        <td className="px-4 py-3 text-sm text-gray-900">
-                                                                            {entry.description}
-                                                                        </td>
-                                                                        <td className="px-4 py-3 text-sm text-right font-medium text-red-600">
-                                                                            {entry.type === "debit" ? formatCurrency(entry.amount) : ""}
-                                                                        </td>
-                                                                        <td className="px-4 py-3 text-sm text-right font-medium text-green-600">
-                                                                            {entry.type === "credit" ? formatCurrency(entry.amount) : ""}
-                                                                        </td>
-                                                                        <td className="px-4 py-3 text-sm text-right font-bold text-gray-900">
-                                                                            {formatCurrency(entry.balance)}
-                                                                        </td>
-                                                                    </tr>
-                                                                ))
-                                                            )}
-                                                        </tbody>
-                                                    </table>
-                                                </div>
-                                            </CardContent>
-                                        </Card>
-                                    </>
-                                )}
-                            </div>
-                        )}
-                    </>
-                )}
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Manage corporate fleet profiles, receive settlements, reconcile DB debt balances &amp; print customer statements
+                </p>
+              </div>
             </div>
 
-            {/* Modals */}
-            {showCustomerModal && (
-                <CustomerFormModal
-                    customer={editingCustomer}
-                    onSave={handleSaveCustomer}
-                    onClose={() => { setShowCustomerModal(false); setEditingCustomer(null) }}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden 2xl:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/credit-sales"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition"
+                >
+                  <CreditCard className="w-3.5 h-3.5" /> Credit Sales
+                </Link>
+                <Link
+                  href="/dashboard/credit-payments"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
+                >
+                  <Wallet className="w-3.5 h-3.5" /> Collections
+                </Link>
+                <Link
+                  href="/dashboard/sales"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#f4f8ff] hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                >
+                  <Fuel className="w-3.5 h-3.5" /> Sales POS
+                </Link>
+              </div>
+
+              {kpis.outOfSyncCount > 0 && (
+                <Button
+                  type="button"
+                  onClick={handleSyncAllStale}
+                  disabled={syncingAll}
+                  className="rounded-full gap-1.5 text-xs font-bold !bg-amber-500 hover:!bg-amber-600 text-white shadow-sm"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingAll ? "animate-spin" : ""}`} />
+                  Sync Stale ({kpis.outOfSyncCount})
+                </Button>
+              )}
+
+              <Button
+                type="button"
+                onClick={() => {
+                  setPaymentModalCustomer(null)
+                  setShowReceivePaymentModal(true)
+                }}
+                className="rounded-full gap-1.5 text-xs font-bold !bg-emerald-600 hover:!bg-emerald-700 text-white shadow-sm"
+              >
+                <HandCoins className="w-3.5 h-3.5" /> Receive Payment
+              </Button>
+
+              <Button
+                type="button"
+                onClick={() => {
+                  setEditingCustomer(null)
+                  setShowCustomerModal(true)
+                }}
+                className="rounded-full gap-1.5 text-xs font-bold !bg-purple-600 hover:!bg-purple-700 text-white shadow-sm"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Customer
+              </Button>
+
+              <Button
+                variant="outline"
+                onClick={exportToExcel}
+                className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={exportToCsv}
+                className="rounded-full gap-1.5 text-xs font-bold border-blue-200 text-blue-700 hover:bg-blue-50"
+              >
+                <Download className="w-3.5 h-3.5" /> CSV
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => fetchData(true)}
+                disabled={refreshing}
+                className="rounded-full gap-1.5 text-xs font-bold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              </Button>
+            </div>
+          </div>
+
+          {/* Filter Bar */}
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 mr-1">
+                <Filter className="w-3.5 h-3.5 text-purple-600" /> Window:
+              </span>
+              {(
+                [
+                  { id: "today", label: "Today" },
+                  { id: "7d", label: "7 Days" },
+                  { id: "30d", label: "30 Days" },
+                  { id: "90d", label: "90 Days" },
+                  { id: "all", label: "All Time" },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyPreset(p.id)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                    datePreset === p.id
+                      ? "bg-slate-900 text-white shadow-sm"
+                      : "bg-[#f4f7fc] text-slate-600 hover:bg-purple-50 hover:text-purple-700"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+
+              <select
+                value={selectedStationId ?? ""}
+                onChange={(e) => setSelectedStationId(e.target.value ? Number(e.target.value) : null)}
+                className="ml-1 px-3 py-1 rounded-full border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-700 outline-none"
+              >
+                <option value="">All Stations</option>
+                {stations.map((s) => (
+                  <option key={s.station_id} value={s.station_id}>
+                    {s.station_name}
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Global search customer, receipt, phone..."
+                  className="pl-8 pr-3 py-1 rounded-full border border-slate-200 bg-[#f8fbff] text-xs font-medium outline-none focus:border-purple-500 w-56"
                 />
+              </div>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyPreset("all")
+                    setSelectedStationId(null)
+                    setSearchQuery("")
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
+              {[
+                { id: "all" as const, label: "All Views" },
+                { id: "grid" as const, label: "Ledgers Only" },
+                { id: "analytics" as const, label: "Charts Only" },
+              ].map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setViewSection(v.id)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                    viewSection === v.id
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-500 hover:text-slate-900"
+                  }`}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 2. 6-CARD DATA-DRIVEN ULTRA HERO KPI STRIP */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+          <UltraHeroCard
+            variant="purple"
+            icon={<Users className="w-4 h-4" />}
+            label="Fleet Accounts"
+            value={kpis.totalAccounts}
+            badge={`${kpis.activeAccounts} Active`}
+            sublabel="Registered corporate profiles"
+            trendSeries={kpiSeries.accounts}
+          />
+          <UltraHeroCard
+            variant="rose"
+            icon={<Wallet className="w-4 h-4" />}
+            label="True Receivables"
+            value={formatCurrency(kpis.totalReceivables)}
+            badge={`${kpis.owingAccounts} Owing`}
+            sublabel="Live POS sales - payments"
+            trendSeries={kpiSeries.receivables}
+            onClick={() => {
+              const firstOwing = ledgerSummary.accounts.find((a) => a.effectiveBalance > 0)?.customer || null
+              setPaymentModalCustomer(firstOwing)
+              setShowReceivePaymentModal(true)
+            }}
+          />
+          <UltraHeroCard
+            variant="blue"
+            icon={<CreditCard className="w-4 h-4" />}
+            label="Credit Dispatched"
+            value={formatCurrency(kpis.totalSalesKes)}
+            badge={`${filteredSales.length} Orders`}
+            sublabel={`${kpis.totalLiters.toFixed(0)} L fueled on credit`}
+            trendSeries={kpiSeries.sales}
+          />
+          <UltraHeroCard
+            variant="emerald"
+            icon={<HandCoins className="w-4 h-4" />}
+            label="Total Settled"
+            value={formatCurrency(kpis.totalPaidKes)}
+            badge={`${kpis.collectionRate}% Rate`}
+            sublabel={`${filteredPayments.length} receipts posted`}
+            trendSeries={kpiSeries.collections}
+          />
+          <UltraHeroCard
+            variant="amber"
+            icon={<BarChart3 className="w-4 h-4" />}
+            label="Limit Risk"
+            value={kpis.riskCount}
+            badge={`${kpis.avgLimitUtil}% Cap Used`}
+            sublabel="Near or over credit ceiling"
+            trendSeries={kpiSeries.utilization}
+          />
+          <UltraHeroCard
+            variant="cyan"
+            icon={<RefreshCw className="w-4 h-4" />}
+            label="DB Sync Queue"
+            value={kpis.outOfSyncCount}
+            badge={kpis.outOfSyncCount > 0 ? "Needs Sync" : "100% Synced"}
+            sublabel="Accounts needing ledger update"
+            trendSeries={kpiSeries.outOfSync}
+            onClick={handleSyncAllStale}
+          />
+        </div>
+
+        {/* 3. ANALYTICS & TOP DEBTORS ROW */}
+        {(viewSection === "all" || viewSection === "analytics") && (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+            <div className="xl:col-span-7">
+              <CreditFlowTrendChart data={dailyFlow} />
+            </div>
+            <div className="xl:col-span-5">
+              <ReceivablesHealthAndDebtorsCard
+                accounts={ledgerSummary.accounts}
+                totalIssuedAll={kpis.totalSalesKes}
+                totalCollectedAll={kpis.totalPaidKes}
+                activeHealth={activeHealth}
+                onSelectHealth={(t) => setActiveHealth(t)}
+                onReceivePayment={(cust) => {
+                  setPaymentModalCustomer(cust)
+                  setShowReceivePaymentModal(true)
+                }}
+                onOpenStatement={(cust) => setStatementCustomer(cust)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* 4. HUB MODULE NAVIGATION + MASSIVE GRIDS */}
+        {(viewSection === "all" || viewSection === "grid") && (
+          <div className="space-y-4">
+            {/* Master Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white/95 backdrop-blur-xl rounded-[20px] border border-white shadow-sm p-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "directory" as const, label: "Customer Directory & Actions", count: ledgerSummary.accounts.length, icon: Users },
+                  { id: "sales" as const, label: "Credit Sales Tickets", count: filteredSales.length, icon: CreditCard },
+                  { id: "payments" as const, label: "Payments Received", count: filteredPayments.length, icon: HandCoins },
+                  { id: "unregistered" as const, label: "Unregistered Debtors", count: ledgerSummary.unregisteredDebtors.length, icon: UserPlus },
+                ].map((t) => {
+                  const Icon = t.icon
+                  const active = hubTab === t.id
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setHubTab(t.id)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                        active
+                          ? "bg-slate-900 text-white shadow-sm"
+                          : "text-slate-600 hover:bg-[#f4f7fc] hover:text-slate-900"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {t.label}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                          active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {t.count}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 pr-2 text-xs">
+                {customers[0] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const topDebtor =
+                        ledgerSummary.accounts.find((a) => a.effectiveBalance > 0)?.customer || customers[0]
+                      setStatementCustomer(topDebtor)
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Quick Statement Viewer
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Directory Tab vs Credit Ledger Tabs */}
+            {hubTab === "directory" ? (
+              <CustomerDirectoryGrid
+                loading={loading}
+                accounts={
+                  activeHealth === "all"
+                    ? ledgerSummary.accounts
+                    : ledgerSummary.accounts.filter((a) => a.healthTier === activeHealth)
+                }
+                onReceivePayment={(cust) => {
+                  setPaymentModalCustomer(cust)
+                  setShowReceivePaymentModal(true)
+                }}
+                onOpenStatement={(cust) => setStatementCustomer(cust)}
+                onSyncAccount={handleSyncCustomerBalance}
+                onEditCustomer={(cust) => {
+                  setEditingCustomer(cust)
+                  setShowCustomerModal(true)
+                }}
+                onToggleActive={handleToggleActive}
+                onDeleteCustomer={handleDeleteCustomer}
+                onAddCustomer={() => {
+                  setEditingCustomer(null)
+                  setShowCustomerModal(true)
+                }}
+              />
+            ) : (
+              <CreditMassiveDataGrid
+                loading={loading}
+                activeTab={hubTab as CreditLedgerTab}
+                onTabChange={(t) => setHubTab(t as HubTab)}
+                enrichedSales={filteredSales}
+                accounts={ledgerSummary.accounts}
+                payments={filteredPayments}
+                customers={customers}
+                unregisteredDebtors={ledgerSummary.unregisteredDebtors}
+                onReceivePayment={(cust) => {
+                  setPaymentModalCustomer(cust)
+                  setShowReceivePaymentModal(true)
+                }}
+                onOpenStatement={(cust) => setStatementCustomer(cust)}
+                onViewSaleInvoice={(sale) => setInvoiceSale(sale)}
+                onPrintSaleInvoiceDirect={(sale) => {
+                  const cust = sale.matchedCustomer || null
+                  const acc = cust
+                    ? ledgerSummary.accounts.find((a) => a.customer.credit_customer_id === cust.credit_customer_id)
+                    : null
+                  printDetailedCreditInvoice(sale, acc)
+                }}
+                onRegisterDebtor={handleRegisterDebtor}
+                onViewPaymentReceipt={(p) => {
+                  const cust = customers.find((c) => c.credit_customer_id === p.credit_customer_id)
+                  const acc = cust
+                    ? ledgerSummary.accounts.find((a) => a.customer.credit_customer_id === cust.credit_customer_id)
+                    : undefined
+                  setReceiptData({
+                    payment: p,
+                    customer: cust,
+                    newBalance: acc ? acc.effectiveBalance : Number(cust?.outstanding_balance || 0),
+                  })
+                }}
+                onVoidPayment={handleVoidPayment}
+              />
             )}
-            {showPaymentModal && paymentCustomer && (
-                <RecordPaymentModal
-                    customer={paymentCustomer}
-                    onSave={handleRecordPayment}
-                    onClose={() => { setShowPaymentModal(false); setPaymentCustomer(null) }}
-                />
-            )}
-        </DashboardLayout>
-    )
+          </div>
+        )}
+      </div>
+
+      {/* 5. MODALS */}
+      {showCustomerModal && (
+        <UltraCustomerFormModal
+          customer={editingCustomer}
+          onSave={handleSaveCustomer}
+          onClose={() => {
+            setShowCustomerModal(false)
+            setEditingCustomer(null)
+          }}
+        />
+      )}
+
+      {showReceivePaymentModal && (
+        <ReceiveCreditPaymentModal
+          customers={customers}
+          accounts={ledgerSummary.accounts}
+          enrichedSales={enrichedAllSales}
+          initialCustomerId={paymentModalCustomer?.credit_customer_id ?? null}
+          defaultReceivedBy={currentUserName}
+          onSavePayment={handleSavePayment}
+          onSyncCustomerBalance={handleSyncCustomerBalance}
+          onClose={() => {
+            setShowReceivePaymentModal(false)
+            setPaymentModalCustomer(null)
+          }}
+        />
+      )}
+
+      {statementCustomer && (
+        <CustomerStatementModal
+          customers={customers}
+          initialCustomer={statementCustomer}
+          enrichedSales={enrichedAllSales}
+          payments={creditPayments}
+          onReceivePayment={(c) => {
+            setStatementCustomer(null)
+            setPaymentModalCustomer(c)
+            setShowReceivePaymentModal(true)
+          }}
+          onClose={() => setStatementCustomer(null)}
+        />
+      )}
+
+      {invoiceSale && (
+        <CreditSaleInvoiceModal
+          sale={invoiceSale}
+          account={
+            invoiceSale.matchedCustomer
+              ? ledgerSummary.accounts.find(
+                  (a) => a.customer.credit_customer_id === invoiceSale.matchedCustomer!.credit_customer_id
+                ) || null
+              : null
+          }
+          onReceivePayment={(c) => {
+            setInvoiceSale(null)
+            setPaymentModalCustomer(c)
+            setShowReceivePaymentModal(true)
+          }}
+          onOpenStatement={(c) => {
+            setInvoiceSale(null)
+            setStatementCustomer(c)
+          }}
+          onClose={() => setInvoiceSale(null)}
+        />
+      )}
+
+      {receiptData && (
+        <PaymentReceiptViewModal
+          payment={receiptData.payment}
+          customer={receiptData.customer}
+          newBalance={receiptData.newBalance}
+          onClose={() => setReceiptData(null)}
+        />
+      )}
+    </DashboardLayout>
+  )
 }
