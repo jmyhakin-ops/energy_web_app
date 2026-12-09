@@ -48,6 +48,7 @@ import {
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { PosBottomTaskbar } from "./pos-bottom-taskbar"
+import { AlphaEnergyBrandIcon } from "@/components/ui/alpha-energy-icon"
 
 interface NavItem {
   label: string
@@ -393,9 +394,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           }`}
         >
           <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="flex-shrink-0 w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-blue-600 flex items-center justify-center text-white font-black shadow-[0_4px_16px_rgba(34,197,94,0.38)] ring-1 ring-emerald-300/35">
-              <Fuel size={18} strokeWidth={2.4} />
-            </div>
+            <AlphaEnergyBrandIcon size={36} showGlow={false} />
 
             {!sidebarCollapsed && (
               <div className="min-w-0 flex-1">

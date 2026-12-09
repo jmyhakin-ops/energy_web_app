@@ -27,6 +27,7 @@ import {
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { PosBottomTaskbar } from "@/components/layout/pos-bottom-taskbar"
+import { AlphaEnergyBrandIcon, AlphaEnergySecureMark } from "@/components/ui/alpha-energy-icon"
 
 const OTP_LENGTH = 6
 
@@ -296,20 +297,20 @@ export default function LoginPage() {
             className="lg:col-span-6 space-y-5"
           >
             {/* Brand Header Lockup */}
-            <div className="flex items-center gap-3.5">
+            <div className="flex items-center gap-4">
               <button
                 type="button"
                 onClick={handleSecretClick}
-                className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 via-emerald-500 to-teal-600 flex items-center justify-center shadow-[0_10px_28px_rgba(16,185,129,0.45)] ring-1 ring-white/30 transition-transform active:scale-95 shrink-0"
+                className="group relative rounded-[18px] transition-transform duration-200 hover:scale-[1.04] active:scale-95 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                 title="AlphaEnergy Enterprise POS"
               >
-                <Fuel className="w-8 h-8 text-[#041527]" strokeWidth={2.5} />
+                <AlphaEnergyBrandIcon size={62} showGlow />
               </button>
               <div>
                 <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white leading-none">
                   Alpha<span className="text-emerald-400">Energy</span>
                 </h1>
-                <p className="text-[11px] sm:text-xs font-extrabold tracking-[0.18em] text-slate-300 uppercase mt-1">
+                <p className="text-[11px] sm:text-xs font-extrabold tracking-[0.18em] text-slate-300 uppercase mt-1.5">
                   ENTERPRISE FUEL POS SYSTEM
                 </p>
               </div>
@@ -375,9 +376,7 @@ export default function LoginPage() {
                 >
                   {/* Secure Access Mini Header */}
                   <div className="flex items-center gap-3 pb-1">
-                    <div className="w-10 h-10 rounded-xl bg-[#0b1f3b] text-white flex items-center justify-center shadow-md shrink-0">
-                      <Lock className="w-4 h-4 text-emerald-300" />
-                    </div>
+                    <AlphaEnergySecureMark size={40} />
                     <div>
                       <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">
                         SECURE ACCESS

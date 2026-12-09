@@ -22,6 +22,7 @@ import {
   Sparkles,
 } from "lucide-react"
 import { PosBottomTaskbar } from "@/components/layout/pos-bottom-taskbar"
+import { AlphaEnergyBrandIcon } from "@/components/ui/alpha-energy-icon"
 
 export default function HomePage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -32,12 +33,10 @@ export default function HomePage() {
       <header className="fixed top-0 left-0 right-0 z-50 bg-white/90 backdrop-blur-xl border-b border-gray-100">
         <div className="max-w-7xl mx-auto px-6 lg:px-8">
           <div className="flex items-center justify-between h-20">
-            <Link href="/" className="flex items-center gap-3">
+            <Link href="/" className="flex items-center gap-3 group">
               <div className="relative">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 via-blue-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-blue-500/30">
-                  <Fuel className="w-6 h-6 text-white" />
-                </div>
-                <div className="absolute -bottom-1 -right-1 w-4 h-4 bg-green-500 rounded-full border-2 border-white" />
+                <AlphaEnergyBrandIcon size={44} showGlow={false} className="transition-transform group-hover:scale-105" />
+                <div className="absolute -bottom-0.5 -right-0.5 z-20 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-white" />
               </div>
               <div>
                 <span className="font-bold text-xl text-gray-900">Alpha Energy</span>
