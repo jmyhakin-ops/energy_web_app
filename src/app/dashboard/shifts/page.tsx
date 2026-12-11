@@ -23,6 +23,8 @@ import {
   Printer,
   Sparkles,
   FileText,
+  Lock,
+  Unlock,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Button } from "@/components/ui/button"
@@ -32,6 +34,7 @@ import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime } from "@/lib/utils"
 import { DipReadingRow, TankRefillRow, TankSaleRow } from "@/lib/shift-intelligence"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { loadCreditorC2BSettings, saveCreditorC2BSettings } from "@/lib/creditor-c2b-settings"
 import {
   StartShiftModal,
   EndShiftModal,
@@ -201,6 +204,24 @@ export default function ShiftsPage() {
   const [showEndModal, setShowEndModal] = useState(false)
   const [selectedShift, setSelectedShift] = useState<PumpShift | null>(null)
   const [inspectShift, setInspectShift] = useState<PumpShift | null>(null)
+  const [autoLockOnClose, setAutoLockOnClose] = useState(true)
+
+  useEffect(() => {
+    setAutoLockOnClose(loadCreditorC2BSettings().autoLockAttendantOnShiftClose)
+  }, [])
+
+  const toggleAutoLockOnClose = () => {
+    const next = !autoLockOnClose
+    setAutoLockOnClose(next)
+    const prev = loadCreditorC2BSettings()
+    saveCreditorC2BSettings({ ...prev, autoLockAttendantOnShiftClose: next })
+    toast.success(
+      next ? "Shift-Close Auto-Lock Enabled" : "Shift-Close Auto-Lock Paused",
+      next
+        ? "Attendants are locked & Android pop-ups blocked when their last shift closes until next shift starts"
+        : "Attendants stay unlocked after shift close unless locked manually"
+    )
+  }
 
   const fetchData = useCallback(async () => {
     try {
@@ -217,7 +238,7 @@ export default function ShiftsPage() {
           .select("*, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code, price_per_liter)")
           .eq("is_active", true),
         supabase.from("shifts").select("*").order("shift_id"),
-        supabase.from("users_new").select("user_id, full_name").eq("is_active", true).order("full_name"),
+        supabase.from("users_new").select("user_id, full_name, is_active, role_id").order("full_name"),
         supabase
           .from("pump_shifts")
           .select(
@@ -301,7 +322,24 @@ export default function ShiftsPage() {
     if (!supabase) throw new Error("No database configured")
     const { error } = await supabase.from("pump_shifts").insert([data])
     if (error) throw error
-    toast.success("Shift Started", "Forecourt pump shift is now live")
+
+    // Auto-unlock Pump Attendant POS access & Android alerts when a new shift starts
+    const attId = Number(data.attendant_id || 0)
+    let unlockedAttendant = false
+    if (attId > 0) {
+      const targetUser = users.find((u) => u.user_id === attId)
+      if (!targetUser || targetUser.is_active === false) {
+        await supabase.from("users_new").update({ is_active: true }).eq("user_id", attId)
+        unlockedAttendant = true
+      }
+    }
+
+    toast.success(
+      unlockedAttendant ? "Shift Started · Attendant Unlocked" : "Shift Started",
+      unlockedAttendant
+        ? "Pump shift is live and attendant POS & notifications are now enabled"
+        : "Forecourt pump shift is now live"
+    )
     fetchData()
   }
 
@@ -332,7 +370,37 @@ export default function ShiftsPage() {
       }
     }
 
-    toast.success("Shift Reconciled", `${formatCurrency(Number(data.amount_received || 0))} recorded`)
+    // Lock Pump Attendant & block Android pop-up alerts if they have no remaining active open shifts
+    let lockedMessage = ""
+    if (autoLockOnClose && selectedShift.attendant_id) {
+      const { data: openRemaining } = await supabase
+        .from("pump_shifts")
+        .select("pump_shift_id")
+        .eq("attendant_id", selectedShift.attendant_id)
+        .eq("is_closed", false)
+        .limit(1)
+
+      if (!openRemaining || openRemaining.length === 0) {
+        const { data: userRow } = await supabase
+          .from("users_new")
+          .select("user_id, role_id, full_name")
+          .eq("user_id", selectedShift.attendant_id)
+          .single()
+
+        if (userRow && userRow.role_id === 2) {
+          await supabase
+            .from("users_new")
+            .update({ is_active: false })
+            .eq("user_id", selectedShift.attendant_id)
+          lockedMessage = ` · ${userRow.full_name} locked from POS & pop-ups until next shift`
+        }
+      }
+    }
+
+    toast.success(
+      "Shift Reconciled",
+      `${formatCurrency(Number(data.amount_received || 0))} recorded${lockedMessage}`
+    )
     fetchData()
   }
 
@@ -590,6 +658,20 @@ export default function ShiftsPage() {
                   </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={toggleAutoLockOnClose}
+                title="Automatically lock pump attendant POS access & block Android pop-up alerts when their shift closes until a new shift starts"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition ${
+                  autoLockOnClose
+                    ? "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+                    : "bg-slate-100 text-slate-600 border-slate-200"
+                }`}
+              >
+                {autoLockOnClose ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                {autoLockOnClose ? "Shift-Close Lock ON" : "Shift-Close Lock OFF"}
+              </button>
 
               <Button variant="outline" size="sm" onClick={handleExportCsv}>
                 <Download className="w-3.5 h-3.5 text-slate-600" /> Export

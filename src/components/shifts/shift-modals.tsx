@@ -85,6 +85,8 @@ export interface Shift {
 export interface AttendantUser {
   user_id: number
   full_name: string
+  is_active?: boolean
+  role_id?: number
 }
 
 export interface PumpShift {
@@ -471,6 +473,7 @@ export function StartShiftModal({
               {users.map((u) => (
                 <option key={u.user_id} value={u.user_id}>
                   {u.full_name}
+                  {u.is_active === false ? " [Locked · Auto-Unlocks on Start]" : ""}
                 </option>
               ))}
             </select>

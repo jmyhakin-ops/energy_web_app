@@ -1,15 +1,22 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Building2, Bell, Shield, Smartphone, Database, Save, CheckCircle, User, Palette, Globe, Landmark } from "lucide-react"
+import { Building2, Bell, Shield, Smartphone, Database, Save, CheckCircle, User, Palette, Globe, Landmark, Timer, Lock } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
+import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
     DEFAULT_CREDITOR_C2B_SETTINGS,
+    MAX_APK_C2B_VISIBILITY_SECONDS,
+    MIN_APK_C2B_VISIBILITY_SECONDS,
+    clampApkVisibilitySeconds,
+    extractApkVisibilityFromStations,
+    formatApkVisibilityWindow,
     loadCreditorC2BSettings,
     saveCreditorC2BSettings,
+    syncApkVisibilityToSupabase,
     type CreditorC2BSettings,
 } from "@/lib/creditor-c2b-settings"
 
@@ -63,9 +70,25 @@ export default function SettingsPage() {
     })
 
     const [creditorC2B, setCreditorC2B] = useState<CreditorC2BSettings>(DEFAULT_CREDITOR_C2B_SETTINGS)
+    const [syncingTimeout, setSyncingTimeout] = useState(false)
 
     useEffect(() => {
-        setCreditorC2B(loadCreditorC2BSettings())
+        const local = loadCreditorC2BSettings()
+        setCreditorC2B(local)
+        if (isSupabaseConfigured() && supabase) {
+            supabase
+                .from("stations")
+                .select("last_sync_at")
+                .eq("is_active", true)
+                .then(({ data }) => {
+                    const liveSec = data ? extractApkVisibilityFromStations(data) : null
+                    if (liveSec !== null) {
+                        const synced = { ...local, apkC2bVisibilitySeconds: liveSec }
+                        setCreditorC2B(synced)
+                        saveCreditorC2BSettings(synced)
+                    }
+                })
+        }
     }, [])
 
     const updateCreditorC2B = (patch: Partial<CreditorC2BSettings>) => {
@@ -77,13 +100,43 @@ export default function SettingsPage() {
         toast.success("Creditor C2B Setting Saved", "Policy updated across Web C2B Center")
     }
 
-    const handleSave = () => {
+    const applyApkVisibilityTimeout = async (rawSeconds: number) => {
+        const clamped = clampApkVisibilitySeconds(rawSeconds)
+        setCreditorC2B((prev) => {
+            const next = { ...prev, apkC2bVisibilitySeconds: clamped }
+            saveCreditorC2BSettings(next)
+            return next
+        })
+        if (!isSupabaseConfigured() || !supabase) {
+            toast.success("Saved Locally", `Mobile APK window set to ${formatApkVisibilityWindow(clamped)}`)
+            return
+        }
+        setSyncingTimeout(true)
+        try {
+            await syncApkVisibilityToSupabase(supabase, clamped)
+            toast.success(
+                "Mobile APK Timer Synced",
+                `Unlinked C2B payments now hide in Mobile APK after ${formatApkVisibilityWindow(clamped)} (Web App still shows all)`
+            )
+        } catch {
+            toast.error("Sync Failed", "Saved locally but could not push APK timer to Supabase stations")
+        } finally {
+            setSyncingTimeout(false)
+        }
+    }
+
+    const handleSave = async () => {
         saveCreditorC2BSettings(creditorC2B)
         toast.loading("Saving...")
-        setTimeout(() => {
-            toast.dismiss()
-            toast.success("Saved!", "Changes applied")
-        }, 800)
+        if (isSupabaseConfigured() && supabase) {
+            try {
+                await syncApkVisibilityToSupabase(supabase, creditorC2B.apkC2bVisibilitySeconds)
+            } catch {
+                // non-fatal
+            }
+        }
+        toast.dismiss()
+        toast.success("Saved!", "Changes applied & synced")
     }
 
     return (
@@ -189,6 +242,97 @@ export default function SettingsPage() {
                             checked={creditorC2B.autoLinkCreditorC2b}
                             onChange={(val) => updateCreditorC2B({ autoLinkCreditorC2b: val })}
                         />
+                    </div>
+                </SettingsSection>
+
+                {/* Mobile APK C2B Visibility Timer & Shift-Close Lockout */}
+                <SettingsSection
+                    icon={<Timer className="w-5 h-5" />}
+                    title="Mobile APK Queue Timer & Shift Lockout"
+                    description="Discourage attendant linking delays (max 3 mins on APK) and block off-shift Android pop-up alerts"
+                >
+                    <div className="space-y-4">
+                        <div className="p-4 bg-blue-50/80 rounded-xl border border-blue-200 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <p className="text-sm font-bold text-slate-900">
+                                        Mobile APK Unlinked Transaction Display Time (Maximum 3 Mins)
+                                    </p>
+                                    <p className="text-xs text-slate-600 mt-0.5">
+                                        Transactions older than this limit are <strong>hidden completely in the Mobile APK only</strong> (they always stay visible in Web App for managers).
+                                    </p>
+                                </div>
+                                <span className="px-3 py-1 rounded-full bg-blue-700 text-white text-xs font-extrabold">
+                                    Active: {formatApkVisibilityWindow(creditorC2B.apkC2bVisibilitySeconds)}
+                                </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                                {[
+                                    { sec: 30, label: "30 sec" },
+                                    { sec: 60, label: "1 min" },
+                                    { sec: 90, label: "1.5 mins" },
+                                    { sec: 120, label: "2 mins" },
+                                    { sec: 180, label: "3 mins (MAX)" },
+                                ].map((preset) => (
+                                    <button
+                                        key={preset.sec}
+                                        type="button"
+                                        disabled={syncingTimeout}
+                                        onClick={() => applyApkVisibilityTimeout(preset.sec)}
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                                            creditorC2B.apkC2bVisibilitySeconds === preset.sec
+                                                ? "bg-blue-700 text-white border-blue-700 shadow-sm"
+                                                : "bg-white text-slate-700 border-slate-200 hover:border-blue-400"
+                                        }`}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                                <label className="text-xs font-bold text-slate-700">
+                                    Custom Seconds ({MIN_APK_C2B_VISIBILITY_SECONDS}s – {MAX_APK_C2B_VISIBILITY_SECONDS}s max):
+                                </label>
+                                <input
+                                    type="number"
+                                    min={MIN_APK_C2B_VISIBILITY_SECONDS}
+                                    max={MAX_APK_C2B_VISIBILITY_SECONDS}
+                                    value={creditorC2B.apkC2bVisibilitySeconds}
+                                    onChange={(e) => {
+                                        const val = parseInt(e.target.value, 10)
+                                        setCreditorC2B((prev) => ({
+                                            ...prev,
+                                            apkC2bVisibilitySeconds: Number.isFinite(val)
+                                                ? Math.min(MAX_APK_C2B_VISIBILITY_SECONDS, Math.max(MIN_APK_C2B_VISIBILITY_SECONDS, val))
+                                                : MAX_APK_C2B_VISIBILITY_SECONDS,
+                                        }))
+                                    }}
+                                    className="w-24 px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs font-mono font-bold text-slate-900"
+                                />
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={syncingTimeout}
+                                    onClick={() => applyApkVisibilityTimeout(creditorC2B.apkC2bVisibilitySeconds)}
+                                >
+                                    <Save className="w-3.5 h-3.5" /> {syncingTimeout ? "Syncing..." : "Sync Timer to APKs"}
+                                </Button>
+                            </div>
+                        </div>
+
+                        <div className="space-y-2">
+                            <Toggle
+                                label="Lock Pump Attendant & Block Android Pop-Up Notifications When Shift Closes (Until Next Shift Starts)"
+                                checked={creditorC2B.autoLockAttendantOnShiftClose}
+                                onChange={(val) => updateCreditorC2B({ autoLockAttendantOnShiftClose: val })}
+                            />
+                            <p className="text-[11px] text-slate-500 px-1 flex items-center gap-1.5">
+                                <Lock className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                Closing an attendant&apos;s last active shift in Web Shift Management automatically locks their POS access and suppresses all C2B &amp; FCM alerts on Android until you start their next shift.
+                            </p>
+                        </div>
                     </div>
                 </SettingsSection>
 

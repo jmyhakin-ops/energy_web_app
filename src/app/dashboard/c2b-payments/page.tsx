@@ -35,8 +35,10 @@ import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   DEFAULT_CREDITOR_C2B_SETTINGS,
+  extractApkVisibilityFromStations,
   loadCreditorC2BSettings,
   saveCreditorC2BSettings,
+  syncApkVisibilityToSupabase,
   type CreditorC2BSettings,
 } from "@/lib/creditor-c2b-settings"
 import {
@@ -235,7 +237,7 @@ export default function C2BPaymentsPage() {
           supabase.from("c2b_transactions").select("*").order("created_at", { ascending: false }).limit(500),
           supabase
             .from("stations")
-            .select("station_id, station_name, station_code, mpesa_till_number")
+            .select("station_id, station_name, station_code, mpesa_till_number, last_sync_at")
             .eq("is_active", true)
             .order("station_name"),
           supabase
@@ -309,7 +311,17 @@ export default function C2BPaymentsPage() {
           totalUnlinked: pxUnlinkedCountRes.count || 0,
           totalLinked: pxLinkedCountRes.count || 0,
         })
-        setStations((stRes.data as C2BStationMeta[]) || [])
+        const loadedStations = (stRes.data as Array<C2BStationMeta & { last_sync_at?: string | null }>) || []
+        setStations(loadedStations)
+        const remoteVisibilitySec = extractApkVisibilityFromStations(loadedStations)
+        if (remoteVisibilitySec !== null) {
+          setCreditorSettings((prev) => {
+            if (prev.apkC2bVisibilitySeconds === remoteVisibilitySec) return prev
+            const next = { ...prev, apkC2bVisibilitySeconds: remoteVisibilitySec }
+            saveCreditorC2BSettings(next)
+            return next
+          })
+        }
         setPumps((pumpRes.data as C2BPumpMeta[]) || [])
         setFuelTypes((fuelRes.data as C2BFuelTypeMeta[]) || [])
         setShifts((shiftRes.data as C2BShiftMeta[]) || [])
@@ -1208,6 +1220,35 @@ export default function C2BPaymentsPage() {
                 </button>
               )}
 
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border bg-blue-50 text-blue-800 border-blue-200">
+                <Clock className="w-3.5 h-3.5 text-blue-600" />
+                <span>APK Show:</span>
+                <select
+                  aria-label="Mobile APK Unlinked Visibility Timer"
+                  value={creditorSettings.apkC2bVisibilitySeconds}
+                  onChange={async (e) => {
+                    const nextSec = Number(e.target.value)
+                    try {
+                      const saved = await syncApkVisibilityToSupabase(supabase, nextSec)
+                      updateCreditorSettings({ apkC2bVisibilitySeconds: saved })
+                      toast.success(
+                        "APK Visibility Window Synced",
+                        `Unlinked C2B payments now hide on Mobile APK after ${saved}s (Web App shows all)`
+                      )
+                    } catch {
+                      toast.error("Sync Failed", "Could not sync APK window to database")
+                    }
+                  }}
+                  className="bg-transparent font-extrabold text-blue-900 outline-none cursor-pointer"
+                >
+                  <option value={30}>30 sec</option>
+                  <option value={60}>1 min</option>
+                  <option value={90}>1.5 mins</option>
+                  <option value={120}>2 mins</option>
+                  <option value={180}>3 mins (MAX)</option>
+                </select>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setLivePoll((v) => !v)}
@@ -1523,6 +1564,7 @@ export default function C2BPaymentsPage() {
             unlinkedCount={stats.unlinkedCount}
             creditorPendingCount={stats.creditorPendingCount}
             linkedCount={stats.linkedCount}
+            apkVisibilitySeconds={creditorSettings.apkC2bVisibilitySeconds}
             onInspectTxn={setInspectTxn}
             onOpenBulkLink={(selected) => setBulkLinkTxns(selected)}
             onExportExcel={exportToExcel}

@@ -40,6 +40,7 @@ export function C2BMassiveDataGrid({
   unlinkedCount,
   creditorPendingCount = 0,
   linkedCount,
+  apkVisibilitySeconds = 180,
   onInspectTxn,
   onOpenBulkLink,
   onExportExcel,
@@ -52,6 +53,7 @@ export function C2BMassiveDataGrid({
   unlinkedCount: number
   creditorPendingCount?: number
   linkedCount: number
+  apkVisibilitySeconds?: number
   onInspectTxn: (txn: EnrichedC2BTransaction) => void
   onOpenBulkLink: (txns: EnrichedC2BTransaction[]) => void
   onExportExcel: () => void
@@ -537,7 +539,20 @@ export function C2BMassiveDataGrid({
                         ) : row.matchedCreditor ? (
                           <span className="text-[10.5px] text-amber-700 font-bold">Web Creditor Pending</span>
                         ) : (
-                          <span className="text-[10.5px] text-orange-600 font-bold">Needs POS Sale</span>
+                          <div>
+                            <span className="text-[10.5px] text-orange-600 font-bold block">Needs POS Sale</span>
+                            {row.eventIso &&
+                            Number.isFinite(Date.parse(row.eventIso)) &&
+                            Date.now() - Date.parse(row.eventIso) > apkVisibilitySeconds * 1000 ? (
+                              <span className="text-[9.5px] font-bold text-indigo-600">
+                                Hidden on APK (&gt;{Math.round(apkVisibilitySeconds)}s) · Web Only
+                              </span>
+                            ) : (
+                              <span className="text-[9.5px] font-semibold text-emerald-600">
+                                Visible on APK queue
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
 

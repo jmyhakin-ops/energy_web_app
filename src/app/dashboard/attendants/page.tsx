@@ -557,8 +557,10 @@ export default function AttendantStationsPage() {
       const { error } = await supabase.from("users_new").update({ is_active: newStatus }).eq("user_id", targetUser.user_id)
       if (error) throw error
       toast.success(
-        newStatus ? "POS Access Unlocked" : "POS Access Locked",
-        `${targetUser.full_name} PIN & password login ${newStatus ? "enabled" : "blocked"}`
+        newStatus ? "POS Access & Alerts Unlocked" : "POS Access & Alerts Locked",
+        `${targetUser.full_name} login & Android pop-up notifications ${
+          newStatus ? "enabled" : "blocked until next shift starts"
+        }`
       )
       fetchData()
     } catch (error: unknown) {
