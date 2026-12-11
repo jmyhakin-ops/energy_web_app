@@ -40,6 +40,8 @@ import com.energyapp.ui.components.LoadingDialog
 import com.energyapp.ui.theme.*
 import com.energyapp.ui.components.*
 import com.energyapp.data.remote.models.PumpShiftResponse
+import com.energyapp.data.remote.models.StartShiftBaseline
+import com.energyapp.data.remote.models.formatExactPriceKes
 import com.energyapp.data.remote.C2BTransactionResponse
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -110,11 +112,13 @@ fun SalesScreen(
                 if (uiState.pumps.isEmpty()) {
                     NoPumpsWarning()
                 } else {
-                    // Fuel Type / Pump Switcher Dropdown (shows fuel type + price + pump)
+                    // Fuel Type / Pump Switcher Dropdown (shows fuel type + exact price + live tank stock)
                     if (uiState.pumps.isNotEmpty()) {
+                        val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
                         FuelTypePumpSwitcher(
                             pumps = uiState.pumps,
                             selectedPump = uiState.selectedPump,
+                            tankStock = activeTank,
                             onPumpSelect = { viewModel.selectPump(it) }
                         )
                     }
@@ -128,7 +132,6 @@ fun SalesScreen(
                         onTransactionSelect = viewModel::selectC2BTransaction,
                         onRefresh = viewModel::refreshC2BTransactions,
                         onLinkPayment = viewModel::linkC2BPayment,
-                        onLinkAll = viewModel::linkAllC2BTransactions,
                         isProcessing = uiState.isProcessing
                     )
 
@@ -164,59 +167,21 @@ fun SalesScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AuroraPillButton(
-                            text = "Record Cash",
-                            onClick = {
-                                viewModel.setPaymentMethod(PaymentMethod.CASH)
-                                viewModel.processPayment()
-                            },
-                            icon = Icons.Rounded.Payments,
-                            enabled = !uiState.isProcessing && hasAmount,
-                            gradientColors = listOf(AuroraAmber, AuroraAmberBright),
-                            modifier = Modifier.weight(1f)
-                        )
-                        AuroraPillButton(
-                            text = "Fleet / Credit",
-                            onClick = {
-                                viewModel.setPaymentMethod(PaymentMethod.CREDIT)
-                                viewModel.toggleCreditDialog()
-                            },
-                            icon = Icons.Rounded.CreditCard,
-                            enabled = !uiState.isProcessing && hasAmount,
-                            gradientColors = listOf(AuroraNavy, AuroraBlue),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    AuroraPillButton(
+                        text = "Record Cash",
+                        onClick = {
+                            viewModel.setPaymentMethod(PaymentMethod.CASH)
+                            viewModel.processPayment()
+                        },
+                        icon = Icons.Rounded.Payments,
+                        enabled = !uiState.isProcessing && hasAmount,
+                        gradientColors = listOf(AuroraAmber, AuroraAmberBright),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-                QuickActionsBar(
-                    onClear = viewModel::clearForm,
-                    onRefresh = {
-                        viewModel.refresh()
-                        viewModel.refreshC2BTransactions()
-                    },
-                    onReconcile = viewModel::openReconcileDialog
-                )
             }
         }
         }
-    }
-    // Credit Sale Dialog
-    if (uiState.showCreditDialog) {
-        CreditSaleDialog(
-            customerName = uiState.creditCustomerName,
-            onCustomerNameChange = viewModel::onCreditCustomerNameChange,
-            creditCustomers = uiState.creditCustomers,
-            onSelectCustomer = viewModel::selectCreditCustomer,
-            amount = uiState.amount,
-            litersSold = uiState.litersSold,
-            onConfirm = viewModel::processCreditPayment,
-            onDismiss = viewModel::toggleCreditDialog
-        )
     }
 
 
@@ -1237,6 +1202,7 @@ fun PaymentSuccessDialog(
 fun FuelTypePumpSwitcher(
     pumps: List<Pump>,
     selectedPump: Pump?,
+    tankStock: StartShiftBaseline? = null,
     onPumpSelect: (Pump) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1249,7 +1215,7 @@ fun FuelTypePumpSwitcher(
         shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Auto-hidden ultra-slim toggle strip; tap to reveal Super Petrol / Pump / Rate & selector
+            // Auto-hidden ultra-slim toggle strip; tap to reveal Super Petrol / Pump / Rate / Tank Stock & selector
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1264,11 +1230,12 @@ fun FuelTypePumpSwitcher(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("⛽", fontSize = 13.sp)
+                    val tankLabel = tankStock?.let { " • Tank ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
                     Text(
                         text = if (expanded) {
                             selectedPump?.fuelTypeName ?: "Select Fuel"
                         } else {
-                            "${selectedPump?.pumpName ?: "Pump"} • ${selectedPump?.fuelTypeName ?: "Fuel"}"
+                            "${selectedPump?.pumpName ?: "Pump"} • ${selectedPump?.fuelTypeName ?: "Fuel"}$tankLabel"
                         },
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -1317,7 +1284,7 @@ fun FuelTypePumpSwitcher(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 selectedPump?.fuelTypeName ?: "Select Fuel",
                                 fontSize = 13.5.sp,
@@ -1325,11 +1292,19 @@ fun FuelTypePumpSwitcher(
                                 color = AuroraNavy
                             )
                             Text(
-                                "${selectedPump?.pumpName ?: "—"} • KES ${String.format("%.2f", selectedPump?.pricePerLiter ?: 0.0)}/L",
+                                "${selectedPump?.pumpName ?: "—"} • ${formatExactPriceKes(selectedPump?.pricePerLiter ?: 0.0)}/L",
                                 fontSize = 11.5.sp,
                                 color = AuroraEmerald,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            if (tankStock != null) {
+                                Text(
+                                    text = "Tank Stock: ${String.format("%,.1f", tankStock.autoOpeningDipLiters)} L${tankStock.latestRefillCode?.let { " • Source $it" } ?: ""}",
+                                    fontSize = 10.5.sp,
+                                    color = AuroraBlue,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                         Text(
                             text = "ACTIVE",
@@ -1388,7 +1363,7 @@ fun FuelTypePumpSwitcher(
                                     }
                                 }
                                 Text(
-                                    "KES ${String.format("%.2f", pump.pricePerLiter)}/L",
+                                    "${formatExactPriceKes(pump.pricePerLiter)}/L",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isSelected) AuroraEmerald else TextSecondary
@@ -1636,7 +1611,6 @@ fun C2BTransactionGrid(
     onTransactionSelect: (com.energyapp.data.remote.C2BTransactionResponse?) -> Unit,
     onRefresh: () -> Unit,
     onLinkPayment: () -> Unit,
-    onLinkAll: () -> Unit = {},
     isProcessing: Boolean
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -1655,7 +1629,6 @@ fun C2BTransactionGrid(
         }
     }
 
-    val totalAmount = filteredTransactions.sumOf { it.amount }
     val infiniteTransition = rememberInfiniteTransition(label = "c2bPulse")
     val pulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.4f,
@@ -1761,7 +1734,7 @@ fun C2BTransactionGrid(
                                 )
                             }
                             Text(
-                                text = "${filteredTransactions.size} • KES ${String.format(java.util.Locale.US, "%,.0f", totalAmount)}",
+                                text = "Tap payment to link",
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AuroraEmerald,
@@ -1775,37 +1748,6 @@ fun C2BTransactionGrid(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (filteredTransactions.size > 1) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.Transparent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Brush.horizontalGradient(listOf(AuroraEmerald, AuroraMint)))
-                                    .clickable(enabled = !isProcessing) { onLinkAll() }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.5.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.DoneAll,
-                                        contentDescription = "Link All",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(10.dp)
-                                    )
-                                    Text(
-                                        text = "Link All (${filteredTransactions.size})",
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
                         if (transactions.isNotEmpty()) {
                             Surface(
                                 shape = CircleShape,
@@ -1827,33 +1769,6 @@ fun C2BTransactionGrid(
                                         imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
                                         contentDescription = "Search Till",
                                         tint = AuroraBlue,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = CircleShape,
-                            color = AuroraSoftBlue,
-                            border = androidx.compose.foundation.BorderStroke(0.6.dp, Color(0xFFBFDBFE)),
-                            modifier = Modifier
-                                .size(25.dp)
-                                .clip(CircleShape)
-                                .clickable { onRefresh() }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(11.dp),
-                                        strokeWidth = 1.6.dp,
-                                        color = AuroraBlue
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh Till Feed",
-                                        tint = AuroraNavy,
                                         modifier = Modifier.size(13.dp)
                                     )
                                 }
@@ -2143,12 +2058,7 @@ fun C2BTransactionCard(
                                 if (isSelected) {
                                     Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
                                 } else {
-                                    Text(
-                                        text = "$index",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = AuroraNavy
-                                    )
+                                    Icon(Icons.Rounded.Payments, null, tint = AuroraNavy, modifier = Modifier.size(12.dp))
                                 }
                             }
 

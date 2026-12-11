@@ -17,6 +17,9 @@ val AuroraNavyDark = Color(0xFF041D29)
 val AuroraNavy = Color(0xFF071B45)
 val AuroraNavyDeep = Color(0xFF041130)
 val AuroraNavySlate = Color(0xFF0F294A)
+val PosLoginNavy = Color(0xFF071426)
+val PosTaskbarNavy = Color(0xFF060F1E)
+val PosButtonNavy = Color(0xFF0D2240)
 
 // Aurora Vibrant Brand Accents
 val AuroraBlue = Color(0xFF2563EB)

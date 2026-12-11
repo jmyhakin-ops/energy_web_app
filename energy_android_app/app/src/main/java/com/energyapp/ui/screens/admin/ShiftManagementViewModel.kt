@@ -3,8 +3,12 @@ package com.energyapp.ui.screens.admin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.energyapp.data.remote.SupabaseApiService
+import com.energyapp.data.remote.models.CloseShiftBaseline
 import com.energyapp.data.remote.models.CloseShiftRequest
+import com.energyapp.data.remote.models.DipReadingRequest
 import com.energyapp.data.remote.models.OpenShiftRequest
+import com.energyapp.data.remote.models.PumpShiftResponse
+import com.energyapp.data.remote.models.StartShiftBaseline
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -16,7 +20,9 @@ data class Pump(
     val pumpId: Int,
     val pumpName: String,
     val isShiftOpen: Boolean,
-    val pumpShiftId: Int? = null
+    val pumpShiftId: Int? = null,
+    val stationId: Int = 0,
+    val fuelTypeId: Int? = null
 )
 
 data class Shift(
@@ -27,10 +33,26 @@ data class Shift(
 data class ShiftManagementUiState(
     val pumps: List<Pump> = emptyList(),
     val shifts: List<Shift> = emptyList(),
+    val openShiftsByPumpId: Map<Int, PumpShiftResponse> = emptyMap(),
     val selectedPump: Pump? = null,
     val selectedShift: Shift? = null,
     val openingMeterReading: String = "",
+    val openingDipReading: String = "",
+    val openingCashFloat: String = "0",
+    val openingSalesDisplay: String = "0",
+    val baseline: StartShiftBaseline? = null,
+    val isLoadingBaseline: Boolean = false,
+    val activeClosePump: Pump? = null,
+    val activeCloseShift: PumpShiftResponse? = null,
+    val closeBaseline: CloseShiftBaseline? = null,
+    val isLoadingCloseBaseline: Boolean = false,
     val closingMeterReading: String = "",
+    val closingDipReading: String = "",
+    val closingCashFloat: String = "0",
+    val closingTotalSales: String = "",
+    val closingAmountReceived: String = "",
+    val closingExpenses: String = "0",
+    val closeAuditNote: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null
@@ -74,7 +96,9 @@ class ShiftManagementViewModel @Inject constructor(
                         pumpId = pump.pumpId,
                         pumpName = pump.pumpName,
                         isShiftOpen = openShift != null,
-                        pumpShiftId = openShift?.pumpShiftId
+                        pumpShiftId = openShift?.pumpShiftId,
+                        stationId = pump.stationId ?: 0,
+                        fuelTypeId = pump.fuelTypeId
                     )
                 }
 
@@ -82,10 +106,12 @@ class ShiftManagementViewModel @Inject constructor(
                 val shiftsResult = apiService.getShifts()
                 val shiftResponses = shiftsResult.getOrNull() ?: emptyList()
                 val shifts = shiftResponses.map { Shift(it.shiftId, it.shiftName) }
+                val openShiftsMap = openShifts.filter { !it.isClosed }.associateBy { it.pumpId }
 
                 _uiState.value = _uiState.value.copy(
                     pumps = pumps,
-                    shifts = shifts
+                    shifts = shifts,
+                    openShiftsByPumpId = openShiftsMap
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
@@ -96,7 +122,25 @@ class ShiftManagementViewModel @Inject constructor(
     }
 
     fun selectPump(pump: Pump) {
-        _uiState.value = _uiState.value.copy(selectedPump = pump, error = null)
+        _uiState.value = _uiState.value.copy(selectedPump = pump, isLoadingBaseline = true, error = null)
+        viewModelScope.launch {
+            apiService.getStartShiftBaseline(pump.stationId, pump.pumpId, pump.fuelTypeId)
+                .onSuccess { b ->
+                    if (_uiState.value.selectedPump?.pumpId == pump.pumpId) {
+                        _uiState.value = _uiState.value.copy(
+                            baseline = b,
+                            isLoadingBaseline = false,
+                            openingMeterReading = plainDec(b.autoOpeningMeter),
+                            openingDipReading = plainDec(b.autoOpeningDipLiters),
+                            openingCashFloat = plainDec(b.autoCashFloat),
+                            openingSalesDisplay = plainDec(b.autoSalesDisplay)
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.value = _uiState.value.copy(isLoadingBaseline = false)
+                }
+        }
     }
 
     fun selectShift(shift: Shift) {
@@ -107,8 +151,128 @@ class ShiftManagementViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(openingMeterReading = reading, error = null)
     }
 
+    fun onOpeningDipReadingChange(reading: String) {
+        _uiState.value = _uiState.value.copy(openingDipReading = reading, error = null)
+    }
+
+    fun onOpeningCashFloatChange(value: String) {
+        _uiState.value = _uiState.value.copy(openingCashFloat = value, error = null)
+    }
+
+    fun syncPhysicalToAuto() {
+        val b = _uiState.value.baseline ?: return
+        _uiState.value = _uiState.value.copy(
+            openingMeterReading = plainDec(b.autoOpeningMeter),
+            openingDipReading = plainDec(b.autoOpeningDipLiters),
+            openingCashFloat = plainDec(b.autoCashFloat),
+            openingSalesDisplay = plainDec(b.autoSalesDisplay)
+        )
+    }
+
+    private fun plainDec(v: Double): String {
+        if (v == 0.0) return "0"
+        return java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+    }
+
+    fun prepareCloseShift(pump: Pump) {
+        val shift = _uiState.value.openShiftsByPumpId[pump.pumpId]
+        _uiState.value = _uiState.value.copy(
+            activeClosePump = pump,
+            activeCloseShift = shift,
+            closeBaseline = null,
+            isLoadingCloseBaseline = shift != null,
+            closingMeterReading = shift?.let { plainDec(it.openingReading) } ?: "",
+            closingDipReading = shift?.openingDipstickReading?.let { plainDec(it) } ?: "",
+            closingCashFloat = shift?.openingCashFloat?.let { plainDec(it) } ?: "0",
+            closingTotalSales = "",
+            closingAmountReceived = "",
+            closingExpenses = "0",
+            closeAuditNote = "",
+            error = null
+        )
+        if (shift == null) return
+        viewModelScope.launch {
+            apiService.getCloseShiftBaseline(shift, pump.fuelTypeId, pump.stationId)
+                .onSuccess { cb ->
+                    if (_uiState.value.activeClosePump?.pumpId == pump.pumpId) {
+                        _uiState.value = _uiState.value.copy(
+                            closeBaseline = cb,
+                            isLoadingCloseBaseline = false,
+                            closingMeterReading = plainDec(cb.autoClosingMeter),
+                            closingDipReading = plainDec(cb.expectedClosingDipLiters),
+                            closingCashFloat = plainDec(shift.openingCashFloat ?: 0.0),
+                            closingTotalSales = plainDec(cb.posTotalAmount),
+                            closingAmountReceived = plainDec(cb.cashSales)
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.value = _uiState.value.copy(isLoadingCloseBaseline = false)
+                }
+        }
+    }
+
+    fun dismissCloseShift() {
+        _uiState.value = _uiState.value.copy(
+            activeClosePump = null,
+            activeCloseShift = null,
+            closeBaseline = null,
+            isLoadingCloseBaseline = false,
+            error = null
+        )
+    }
+
     fun onClosingMeterReadingChange(reading: String) {
         _uiState.value = _uiState.value.copy(closingMeterReading = reading, error = null)
+    }
+
+    fun onClosingDipReadingChange(value: String) {
+        _uiState.value = _uiState.value.copy(closingDipReading = value, error = null)
+    }
+
+    fun onClosingCashFloatChange(value: String) {
+        _uiState.value = _uiState.value.copy(closingCashFloat = value, error = null)
+    }
+
+    fun onClosingTotalSalesChange(value: String) {
+        _uiState.value = _uiState.value.copy(closingTotalSales = value, error = null)
+    }
+
+    fun onClosingAmountReceivedChange(value: String) {
+        _uiState.value = _uiState.value.copy(closingAmountReceived = value, error = null)
+    }
+
+    fun onClosingExpensesChange(value: String) {
+        _uiState.value = _uiState.value.copy(closingExpenses = value, error = null)
+    }
+
+    fun onCloseAuditNoteChange(value: String) {
+        _uiState.value = _uiState.value.copy(closeAuditNote = value, error = null)
+    }
+
+    fun syncClosePhysicalToExpected() {
+        val cb = _uiState.value.closeBaseline ?: return
+        val shift = _uiState.value.activeCloseShift
+        _uiState.value = _uiState.value.copy(
+            closingMeterReading = plainDec(cb.autoClosingMeter),
+            closingDipReading = plainDec(cb.expectedClosingDipLiters),
+            closingCashFloat = plainDec(shift?.openingCashFloat ?: 0.0),
+            closingTotalSales = plainDec(cb.posTotalAmount),
+            closingAmountReceived = plainDec(cb.cashSales)
+        )
+    }
+
+    fun matchCloseExpectedCash() {
+        val state = _uiState.value
+        val cb = state.closeBaseline
+        val shift = state.activeCloseShift
+        val meterVal = state.closingMeterReading.toDoubleOrNull() ?: (shift?.openingReading ?: 0.0)
+        val totalLiters = maxOf(0.0, meterVal - (shift?.openingReading ?: 0.0))
+        val exactRate = cb?.exactFuelPrice ?: (shift?.fuelPricePerLiter ?: 0.0)
+        val totalSalesVal = state.closingTotalSales.toDoubleOrNull() ?: (cb?.posTotalAmount ?: (totalLiters * exactRate))
+        val expensesVal = state.closingExpenses.toDoubleOrNull() ?: 0.0
+        val expectedCash = maxOf(0.0, totalSalesVal - (cb?.mpesaSales ?: 0.0) - (cb?.creditSales ?: 0.0) - expensesVal)
+        _uiState.value = state.copy(closingAmountReceived = plainDec(expectedCash), error = null)
     }
 
     fun openShift() {
@@ -131,10 +295,20 @@ class ShiftManagementViewModel @Inject constructor(
             return
         }
 
-        if (reading == null || reading <= 0) {
+        if (reading == null || reading < 0) {
             _uiState.value = _uiState.value.copy(error = "Please enter a valid meter reading")
             return
         }
+
+        val state = _uiState.value
+        val physicalDip = state.openingDipReading.toDoubleOrNull() ?: (state.baseline?.autoOpeningDipLiters ?: 0.0)
+        val physicalFloat = state.openingCashFloat.toDoubleOrNull() ?: 0.0
+        val physicalSalesDisp = state.openingSalesDisplay.toDoubleOrNull() ?: 0.0
+        val exactRate = state.baseline?.exactFuelPrice ?: 0.0
+        val autoMeter = state.baseline?.autoOpeningMeter ?: 0.0
+        val autoDip = state.baseline?.autoOpeningDipLiters ?: 0.0
+        val autoFloat = state.baseline?.autoCashFloat ?: 0.0
+        val autoSalesDisp = state.baseline?.autoSalesDisplay ?: 0.0
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
@@ -142,24 +316,68 @@ class ShiftManagementViewModel @Inject constructor(
             try {
                 // Use API 24+ compatible date formatting
                 val currentTime = dateFormatter.format(Date())
+                val auditJson = org.json.JSONObject().apply {
+                    put("version", 1)
+                    put("autoMeter", autoMeter)
+                    put("physicalMeter", reading)
+                    put("meterDiff", reading - autoMeter)
+                    put("autoDipLiters", autoDip)
+                    put("physicalDipLiters", physicalDip)
+                    put("dipDiffLiters", physicalDip - autoDip)
+                    put("autoCashFloat", autoFloat)
+                    put("physicalCashFloat", physicalFloat)
+                    put("floatDiff", physicalFloat - autoFloat)
+                    put("autoSalesDisplay", autoSalesDisp)
+                    put("physicalSalesDisplay", physicalSalesDisp)
+                    put("salesDisplayDiff", physicalSalesDisp - autoSalesDisp)
+                    put("exactFuelPrice", exactRate)
+                    put("baselineSource", state.baseline?.let { "${it.dipAnchorLabel} (${it.dipAnchorLiters} L) + Refills (${it.refillsSinceAnchor} L) - Sales (${it.salesSinceAnchor} L)" } ?: "Admin Start")
+                    if (!state.baseline?.latestRefillCode.isNullOrBlank()) put("latestRefillCode", state.baseline?.latestRefillCode)
+                    put("recordedAt", currentTime)
+                }
 
                 val request = OpenShiftRequest(
                     pumpId = pump.pumpId,
                     shiftId = shift.shiftId,
                     attendantId = userId,
+                    stationId = if (pump.stationId > 0) pump.stationId else null,
                     openingReading = reading,
-                    openingTime = currentTime
+                    openingTime = currentTime,
+                    openingCashFloat = physicalFloat,
+                    openingDipstickReading = physicalDip,
+                    openingSalesAmount = physicalSalesDisp,
+                    fuelPricePerLiter = exactRate,
+                    handoverNotes = "[OPEN_AUDIT]${auditJson}[/OPEN_AUDIT]"
                 )
 
                 val result = apiService.openShift(request)
 
                 if (result.isSuccess) {
+                    if (physicalDip > 0 || autoDip > 0) {
+                        val dipDiff = physicalDip - autoDip
+                        try {
+                            apiService.saveDipReading(
+                                DipReadingRequest(
+                                    stationId = if (pump.stationId > 0) pump.stationId else 1,
+                                    fuelTypeId = pump.fuelTypeId ?: 1,
+                                    readingLiters = physicalDip,
+                                    readingType = "shift_open",
+                                    recordedBy = userId,
+                                    notes = "Admin shift open ${pump.pumpName}: Physical $physicalDip L vs Auto $autoDip L (Diff ${if (dipDiff >= 0) "+" else ""}${String.format(Locale.US, "%.2f", dipDiff)} L)"
+                                )
+                            )
+                        } catch (_: Exception) { /* non-critical */ }
+                    }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         successMessage = "Shift opened successfully for ${pump.pumpName}",
                         selectedPump = null,
                         selectedShift = null,
-                        openingMeterReading = ""
+                        openingMeterReading = "",
+                        openingDipReading = "",
+                        openingCashFloat = "0",
+                        openingSalesDisplay = "0",
+                        baseline = null
                     )
                     loadData()
                 } else {
@@ -178,12 +396,47 @@ class ShiftManagementViewModel @Inject constructor(
     }
 
     fun closeShift(pumpShiftId: Int) {
-        val reading = _uiState.value.closingMeterReading.toDoubleOrNull()
+        val state = _uiState.value
+        val shift = state.activeCloseShift?.takeIf { it.pumpShiftId == pumpShiftId }
+            ?: state.openShiftsByPumpId.values.find { it.pumpShiftId == pumpShiftId }
+        val pump = state.activeClosePump?.takeIf { it.pumpShiftId == pumpShiftId }
+            ?: state.pumps.find { it.pumpShiftId == pumpShiftId }
+        val reading = state.closingMeterReading.toDoubleOrNull()
+        val openingMeter = shift?.openingReading ?: 0.0
 
-        if (reading == null || reading <= 0) {
-            _uiState.value = _uiState.value.copy(error = "Please enter a valid meter reading")
+        if (reading == null || reading < openingMeter) {
+            _uiState.value = _uiState.value.copy(
+                error = if (shift != null) {
+                    "Closing reading cannot be less than opening reading ($openingMeter)"
+                } else {
+                    "Please enter a valid meter reading"
+                }
+            )
             return
         }
+
+        val totalLiters = maxOf(0.0, reading - openingMeter)
+        val cb = state.closeBaseline
+        val exactRate = cb?.exactFuelPrice ?: (shift?.fuelPricePerLiter ?: 0.0)
+        val totalSalesVal = state.closingTotalSales.toDoubleOrNull()
+            ?: cb?.posTotalAmount
+            ?: (totalLiters * exactRate)
+        val mpesaSales = cb?.mpesaSales ?: 0.0
+        val creditSales = cb?.creditSales ?: 0.0
+        val expensesVal = state.closingExpenses.toDoubleOrNull() ?: 0.0
+        val expectedCash = maxOf(0.0, totalSalesVal - mpesaSales - creditSales - expensesVal)
+        val amountReceivedVal = state.closingAmountReceived.toDoubleOrNull() ?: expectedCash
+        val cashVariance = amountReceivedVal - expectedCash
+        val closingDipVal = state.closingDipReading.toDoubleOrNull()
+        val closingFloatVal = state.closingCashFloat.toDoubleOrNull()
+        val openDip = shift?.openingDipstickReading ?: 0.0
+        val midRefills = cb?.midShiftRefillsLiters ?: 0.0
+        val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) {
+            maxOf(0.0, openDip + midRefills - totalLiters)
+        } else 0.0
+        val tankVariance = if (closingDipVal != null && (openDip > 0.0 || midRefills > 0.0)) {
+            closingDipVal - expectedCloseDip
+        } else 0.0
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
@@ -191,21 +444,87 @@ class ShiftManagementViewModel @Inject constructor(
             try {
                 // Use API 24+ compatible date formatting
                 val currentTime = dateFormatter.format(Date())
+                val closeAuditJson = org.json.JSONObject().apply {
+                    put("version", 1)
+                    put("autoClosingMeter", cb?.autoClosingMeter ?: (openingMeter + totalLiters))
+                    put("physicalClosingMeter", reading)
+                    put("meterSoldLiters", totalLiters)
+                    put("posRecordedLiters", cb?.posRecordedLiters ?: totalLiters)
+                    put("meterVsPosDiffLiters", totalLiters - (cb?.posRecordedLiters ?: totalLiters))
+                    put("expectedClosingDipLiters", expectedCloseDip)
+                    put("physicalClosingDipLiters", closingDipVal ?: 0.0)
+                    put("tankVarianceLiters", tankVariance)
+                    put("midShiftRefillsLiters", midRefills)
+                    put("posSalesCount", cb?.posSalesCount ?: 0)
+                    put("posTotalAmount", cb?.posTotalAmount ?: totalSalesVal)
+                    put("declaredTotalSales", totalSalesVal)
+                    put("expectedCashSales", expectedCash)
+                    put("physicalCashCollected", amountReceivedVal)
+                    put("cashVariance", cashVariance)
+                    put("exactFuelPrice", exactRate)
+                    put("recordedAt", currentTime)
+                }
+
+                val preservedOpenAudit = Regex("\\[OPEN_AUDIT][\\s\\S]*?\\[/OPEN_AUDIT]")
+                    .find(shift?.handoverNotes ?: "")?.value
+                val noteRemark = state.closeAuditNote.trim()
+                val handoverMerged = listOfNotNull(
+                    preservedOpenAudit,
+                    "[CLOSE_AUDIT]${closeAuditJson}[/CLOSE_AUDIT]",
+                    noteRemark.ifEmpty { null }
+                ).joinToString("\n")
 
                 val request = CloseShiftRequest(
                     closingReading = reading,
                     closingTime = currentTime,
-                    amountReceived = 0.0,
+                    amountReceived = amountReceivedVal,
+                    totalLiters = totalLiters,
+                    totalSales = totalSalesVal,
+                    cashSales = expectedCash,
+                    mpesaSales = mpesaSales,
+                    creditSales = creditSales,
+                    shiftExpenses = expensesVal,
+                    closingDipstickReading = closingDipVal,
+                    closingCashFloat = closingFloatVal,
+                    actualCashCollected = amountReceivedVal,
+                    cashVariance = cashVariance,
+                    handoverNotes = handoverMerged,
                     isClosed = true
                 )
 
                 val result = apiService.closeShift(pumpShiftId, request)
 
                 if (result.isSuccess) {
+                    if (closingDipVal != null && closingDipVal > 0.0) {
+                        val sId = shift?.stationId ?: (pump?.stationId?.takeIf { it > 0 } ?: 1)
+                        val fId = pump?.fuelTypeId ?: 1
+                        val pLabel = pump?.pumpName ?: "Pump ${shift?.pumpId ?: ""}"
+                        try {
+                            apiService.saveDipReading(
+                                DipReadingRequest(
+                                    stationId = sId,
+                                    fuelTypeId = fId,
+                                    readingLiters = closingDipVal,
+                                    readingType = "shift_close",
+                                    recordedBy = userId,
+                                    notes = "Admin shift close $pLabel: Physical $closingDipVal L vs Expected $expectedCloseDip L (Var ${if (tankVariance >= 0) "+" else ""}${String.format(Locale.US, "%.2f", tankVariance)} L)"
+                                )
+                            )
+                        } catch (_: Exception) { /* non-critical */ }
+                    }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        successMessage = "Shift closed successfully",
-                        closingMeterReading = ""
+                        successMessage = "Shift closed & reconciled${pump?.let { " for ${it.pumpName}" } ?: ""}",
+                        activeClosePump = null,
+                        activeCloseShift = null,
+                        closeBaseline = null,
+                        closingMeterReading = "",
+                        closingDipReading = "",
+                        closingCashFloat = "0",
+                        closingTotalSales = "",
+                        closingAmountReceived = "",
+                        closingExpenses = "0",
+                        closeAuditNote = ""
                     )
                     loadData()
                 } else {

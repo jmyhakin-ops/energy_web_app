@@ -132,8 +132,12 @@ data class OpenShiftRequest(
     val openingCashFloat: Double = 0.0,
     @SerializedName("opening_dipstick_reading")
     val openingDipstickReading: Double? = null,
+    @SerializedName("opening_sales_amount")
+    val openingSalesAmount: Double = 0.0,
     @SerializedName("fuel_price_per_liter")
-    val fuelPricePerLiter: Double = 0.0
+    val fuelPricePerLiter: Double = 0.0,
+    @SerializedName("handover_notes")
+    val handoverNotes: String? = null
 )
 
 data class CloseShiftRequest(
@@ -155,6 +159,8 @@ data class CloseShiftRequest(
     val creditSales: Double = 0.0,
     @SerializedName("shift_expenses")
     val shiftExpenses: Double = 0.0,
+    @SerializedName("closing_dipstick_reading")
+    val closingDipstickReading: Double? = null,
     @SerializedName("closing_cash_float")
     val closingCashFloat: Double? = null,
     @SerializedName("actual_cash_collected")
@@ -186,18 +192,26 @@ data class PumpShiftResponse(
     val openingTime: String,
     @SerializedName("opening_cash_float")
     val openingCashFloat: Double? = null,
+    @SerializedName("opening_dipstick_reading")
+    val openingDipstickReading: Double? = null,
     @SerializedName("fuel_price_per_liter")
     val fuelPricePerLiter: Double? = null,
     @SerializedName("closing_reading")
     val closingReading: Double?,
     @SerializedName("closing_time")
     val closingTime: String?,
+    @SerializedName("closing_dipstick_reading")
+    val closingDipstickReading: Double? = null,
+    @SerializedName("closing_cash_float")
+    val closingCashFloat: Double? = null,
     @SerializedName("total_cash_sales")
     val totalCashSales: Double? = null,
     @SerializedName("total_mpesa_sales")
     val totalMpesaSales: Double? = null,
     @SerializedName("total_sales")
     val totalSales: Double? = null,
+    @SerializedName("handover_notes")
+    val handoverNotes: String? = null,
     @SerializedName("is_closed")
     val isClosed: Boolean
 )
@@ -480,7 +494,7 @@ data class UserStationAssignment(
     val isPrimaryStation: Boolean
 )
 
-// ==================== Dip Readings ====================
+// ==================== Dip Readings & Refill Tank Stock ====================
 data class DipReadingRequest(
     @SerializedName("station_id")
     val stationId: Int,
@@ -495,3 +509,85 @@ data class DipReadingRequest(
     @SerializedName("notes")
     val notes: String? = null
 )
+
+data class DipReadingResponse(
+    @SerializedName("dip_reading_id")
+    val dipReadingId: Int = 0,
+    @SerializedName("station_id")
+    val stationId: Int = 0,
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int = 0,
+    @SerializedName("reading_liters")
+    val readingLiters: Double = 0.0,
+    @SerializedName("reading_type")
+    val readingType: String? = null,
+    @SerializedName("notes")
+    val notes: String? = null,
+    @SerializedName("created_at")
+    val createdAt: String? = null
+)
+
+data class FuelRefillResponse(
+    @SerializedName("refill_id")
+    val refillId: Int = 0,
+    @SerializedName("refill_code")
+    val refillCode: String? = null,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int? = null,
+    @SerializedName("pump_id")
+    val pumpId: Int? = null,
+    @SerializedName("supplier_name")
+    val supplierName: String? = null,
+    @SerializedName("quantity_liters")
+    val quantityLiters: Double = 0.0,
+    @SerializedName("cost_per_liter")
+    val costPerLiter: Double? = null,
+    @SerializedName("delivery_date")
+    val deliveryDate: String? = null,
+    @SerializedName("created_at")
+    val createdAt: String? = null
+)
+
+data class StartShiftBaseline(
+    val autoOpeningMeter: Double = 0.0,
+    val meterSourceLabel: String = "Initial meter",
+    val autoOpeningDipLiters: Double = 0.0,
+    val dipAnchorLiters: Double = 0.0,
+    val dipAnchorLabel: String = "Book Stock (Refills − Sales)",
+    val refillsSinceAnchor: Double = 0.0,
+    val salesSinceAnchor: Double = 0.0,
+    val latestRefillCode: String? = null,
+    val latestRefillLiters: Double = 0.0,
+    val autoCashFloat: Double = 0.0,
+    val autoSalesDisplay: Double = 0.0,
+    val exactFuelPrice: Double = 0.0
+)
+
+data class CloseShiftBaseline(
+    val posSalesCount: Int = 0,
+    val posRecordedLiters: Double = 0.0,
+    val posTotalAmount: Double = 0.0,
+    val mpesaSales: Double = 0.0,
+    val creditSales: Double = 0.0,
+    val cashSales: Double = 0.0,
+    val autoClosingMeter: Double = 0.0,
+    val expectedClosingDipLiters: Double = 0.0,
+    val midShiftRefillsLiters: Double = 0.0,
+    val latestMidShiftRefillCode: String? = null,
+    val exactFuelPrice: Double = 0.0
+)
+
+/** Format exact unrounded rate strings (e.g., 227.97 stays KES 227.97, 227.975 stays KES 227.975). */
+fun formatExactPriceKes(price: Double, minDecimals: Int = 2): String {
+    if (!price.isFinite() || price <= 0.0) return "KES 0.${"0".repeat(minDecimals)}"
+    val cleaned = java.math.BigDecimal.valueOf(price).stripTrailingZeros()
+    val plain = cleaned.toPlainString()
+    val dotIdx = plain.indexOf('.')
+    val intPart = if (dotIdx == -1) plain else plain.substring(0, dotIdx)
+    val fracPart = if (dotIdx == -1) "" else plain.substring(dotIdx + 1)
+    val paddedFrac = if (fracPart.length >= minDecimals) fracPart else fracPart.padEnd(minDecimals, '0')
+    val intFormatted = intPart.toLongOrNull()?.let { String.format(java.util.Locale.US, "%,d", it) } ?: intPart
+    return "KES $intFormatted.$paddedFrac"
+}

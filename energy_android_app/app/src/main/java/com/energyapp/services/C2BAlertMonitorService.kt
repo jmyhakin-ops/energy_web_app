@@ -8,8 +8,10 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.ServiceCompat
+import com.energyapp.data.remote.CreditCustomerResponse
 import com.energyapp.data.remote.SupabaseApiService
 import com.energyapp.util.C2BNotificationTracker
+import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.NotificationHelper
 import com.energyapp.util.PreferencesManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -33,6 +35,8 @@ class C2BAlertMonitorService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
+    private var cachedCreditors: List<CreditCustomerResponse> = emptyList()
+    private var lastCreditorRefreshMs: Long = 0L
 
     companion object {
         private const val TAG = "C2BAlertMonitor"
@@ -102,9 +106,18 @@ class C2BAlertMonitorService : Service() {
                         break
                     }
 
+                    val nowMs = System.currentTimeMillis()
+                    if (cachedCreditors.isEmpty() || nowMs - lastCreditorRefreshMs > 60_000L) {
+                        supabaseApiService.getCreditCustomers().getOrNull()?.let {
+                            cachedCreditors = it
+                            lastCreditorRefreshMs = nowMs
+                        }
+                    }
+
                     val result = supabaseApiService.getUnlinkedC2BTransactions()
                     if (result.isSuccess) {
-                        val txs = result.getOrThrow()
+                        val rawTxs = result.getOrThrow()
+                        val txs = CreditorC2BFilter.filterOutCreditors(rawTxs, cachedCreditors)
                         val newlyArrived = C2BNotificationTracker.filterNewlyArrived(
                             applicationContext,
                             txs

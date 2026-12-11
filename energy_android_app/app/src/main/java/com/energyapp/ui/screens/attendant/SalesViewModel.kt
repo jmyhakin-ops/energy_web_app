@@ -13,7 +13,9 @@ import com.energyapp.data.remote.TransactionStatusEvent
 import com.energyapp.data.remote.models.FuelTypeResponse
 import com.energyapp.data.remote.models.PumpShiftResponse
 import com.energyapp.data.remote.models.CreateSaleRequest
+import com.energyapp.data.remote.models.StartShiftBaseline
 import com.energyapp.util.C2BNotificationTracker
+import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.MpesaConfig
 import com.energyapp.util.NotificationHelper
 import com.energyapp.util.PosSoundPlayer
@@ -131,7 +133,9 @@ data class SalesUiState(
     val isLoadingReconcile: Boolean = false,
     val isReconciling: Boolean = false,
     val reconcileError: String? = null,
-    val reconcileSuccess: String? = null
+    val reconcileSuccess: String? = null,
+    // Underground tank stock & refill telemetry per fuelTypeId
+    val tankStockByFuelType: Map<Int, StartShiftBaseline> = emptyMap()
 )
 
 /**
@@ -303,6 +307,7 @@ class SalesViewModel @Inject constructor(
                     )
                     
                     generateReceiptNumber(salesCount)
+                    pumps.firstOrNull()?.let { refreshTankStockForPump(it, assignedStationId) }
 
                     Log.d(TAG, "✅ Loaded ${pumps.size} pumps, ${fuelTypes.size} fuel types, ${shifts.size} shifts")
                     Log.d(TAG, "✅ Station: $assignedStationName, Shift: $currentShift, User: ${_uiState.value.loggedInUserName}")
@@ -348,16 +353,29 @@ class SalesViewModel @Inject constructor(
     }
 
     fun selectPump(pump: Pump) {
-    _uiState.value = _uiState.value.copy(
-        selectedPump = pump, 
-        pricePerLiter = pump.pricePerLiter,
-        currentShiftName = pump.shiftName,
-        error = null
-    )
-    // Recalculate liters with new price
-    calculateLiters(_uiState.value.amount)
-    Log.d(TAG, "Pump selected: ${pump.pumpName}, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
-}
+        _uiState.value = _uiState.value.copy(
+            selectedPump = pump,
+            pricePerLiter = pump.pricePerLiter,
+            currentShiftName = pump.shiftName,
+            error = null
+        )
+        // Recalculate liters with new price
+        calculateLiters(_uiState.value.amount)
+        refreshTankStockForPump(pump, _uiState.value.assignedStationId)
+        Log.d(TAG, "Pump selected: ${pump.pumpName}, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
+    }
+
+    private fun refreshTankStockForPump(pump: Pump, stationId: Int) {
+        val ftId = pump.fuelTypeId ?: return
+        viewModelScope.launch {
+            supabaseApiService.getStartShiftBaseline(stationId, pump.pumpId, ftId)
+                .onSuccess { baseline ->
+                    _uiState.value = _uiState.value.copy(
+                        tankStockByFuelType = _uiState.value.tankStockByFuelType + (ftId to baseline)
+                    )
+                }
+        }
+    }
 
 /**
  * Switch to a different fuel type — auto-selects the first pump with that fuel type
@@ -397,7 +415,12 @@ fun switchToFuelType(fuelTypeId: Int) {
     }
 
     fun onCreditCustomerNameChange(name: String) {
-        _uiState.value = _uiState.value.copy(creditCustomerName = name, validationError = null, error = null)
+        _uiState.value = _uiState.value.copy(
+            creditCustomerName = name,
+            selectedCreditCustomerId = null,
+            validationError = null,
+            error = null
+        )
     }
 
     fun selectCreditCustomer(customer: com.energyapp.data.remote.CreditCustomerResponse) {
@@ -434,17 +457,11 @@ fun switchToFuelType(fuelTypeId: Int) {
     fun processCreditPayment() {
         Log.d(TAG, "🏢 Processing credit sale...")
 
-        _uiState.value = _uiState.value.copy(
-            error = null,
-            validationError = null,
-            successMessage = null,
-            showCreditDialog = false
-        )
-
-        // Validate basic inputs (skip mobile validation for credit)
-        val pump = _uiState.value.selectedPump
-        val amountStr = _uiState.value.amount.trim()
-        val creditCustomer = _uiState.value.creditCustomerName.trim()
+        val currentState = _uiState.value
+        val pump = currentState.selectedPump
+        val amountStr = currentState.amount.trim()
+        val creditCustomer = currentState.creditCustomerName.trim()
+        val selectedCustomerId = currentState.selectedCreditCustomerId
 
         val validationError = when {
             pump == null -> "No pump with open shift available"
@@ -458,13 +475,24 @@ fun switchToFuelType(fuelTypeId: Int) {
 
         if (validationError != null) {
             Log.w(TAG, "⚠️ Credit validation failed: $validationError")
-            _uiState.value = _uiState.value.copy(validationError = validationError)
+            _uiState.value = currentState.copy(
+                showCreditDialog = false,
+                validationError = validationError,
+                error = validationError
+            )
             return
         }
 
+        _uiState.value = currentState.copy(
+            error = null,
+            validationError = null,
+            successMessage = null,
+            showCreditDialog = false
+        )
+
         val amount = amountStr.toDoubleOrNull() ?: return
-        val litersSold = _uiState.value.litersSold
-        val pricePerLiter = _uiState.value.pricePerLiter
+        val litersSold = currentState.litersSold
+        val pricePerLiter = currentState.pricePerLiter
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isProcessing = true)
@@ -481,68 +509,77 @@ fun switchToFuelType(fuelTypeId: Int) {
                 var saleIdNo = _uiState.value.receiptNumber
                 Log.d(TAG, "📝 Fresh receipt for credit sale: $saleIdNo (count=$freshCount)")
 
-                var result = supabaseApiService.createSale(
-                    com.energyapp.data.remote.models.CreateSaleRequest(
-                        saleIdNo = saleIdNo,
-                        pumpShiftId = shiftId,
-                        pumpId = pump.pumpId,
-                        attendantId = userId,
-                        amount = amount,
-                        customerMobileNo = creditCustomer,
-                        transactionStatus = "CREDIT",
-                        stationId = _uiState.value.assignedStationId,
-                        fuelTypeId = pump.fuelTypeId,
-                        litersSold = litersSold,
-                        pricePerLiter = pricePerLiter,
-                        totalAmount = amount,
-                        paymentMethod = "credit",
-                        saleTime = currentTime
-                    )
+                fun buildCreditSaleRequest(receiptNo: String) = com.energyapp.data.remote.models.CreateSaleRequest(
+                    saleIdNo = receiptNo,
+                    pumpShiftId = shiftId,
+                    pumpId = pump.pumpId,
+                    attendantId = userId,
+                    amount = amount,
+                    customerMobileNo = creditCustomer,
+                    transactionStatus = "CREDIT",
+                    stationId = _uiState.value.assignedStationId,
+                    fuelTypeId = pump.fuelTypeId,
+                    litersSold = litersSold,
+                    pricePerLiter = pricePerLiter,
+                    totalAmount = amount,
+                    paymentMethod = "credit",
+                    saleTime = currentTime
                 )
+
+                var result = supabaseApiService.createSale(buildCreditSaleRequest(saleIdNo))
 
                 // Auto-retry on 409 duplicate key
                 if (result.isFailure) {
                     val errMsg = result.exceptionOrNull()?.message ?: ""
                     if (errMsg.contains("409") || errMsg.contains("duplicate") || errMsg.contains("23505")) {
-                        Log.w(TAG, "⚠️ 409 duplicate key on credit sale, retrying...")
+                        Log.w(TAG, "⚠️ 409 duplicate key on credit sale ($saleIdNo), retrying...")
                         val retryCountResult = supabaseApiService.getLatestSalesCount()
-                        val retryCount = retryCountResult.getOrNull() ?: (freshCount + 1)
+                        val retryCount = (retryCountResult.getOrNull() ?: freshCount).coerceAtLeast(freshCount + 1)
                         _uiState.value = _uiState.value.copy(salesCount = retryCount)
                         generateReceiptNumber(retryCount)
                         saleIdNo = _uiState.value.receiptNumber
+                        result = supabaseApiService.createSale(buildCreditSaleRequest(saleIdNo))
 
-                        result = supabaseApiService.createSale(
-                            com.energyapp.data.remote.models.CreateSaleRequest(
-                                saleIdNo = saleIdNo,
-                                pumpShiftId = shiftId,
-                                pumpId = pump.pumpId,
-                                attendantId = userId,
-                                amount = amount,
-                                customerMobileNo = creditCustomer,
-                                transactionStatus = "CREDIT",
-                                stationId = _uiState.value.assignedStationId,
-                                fuelTypeId = pump.fuelTypeId,
-                                litersSold = litersSold,
-                                pricePerLiter = pricePerLiter,
-                                totalAmount = amount,
-                                paymentMethod = "credit",
-                                saleTime = currentTime
-                            )
-                        )
+                        // Final guaranteed-unique receipt fallback if lagged count still collides
+                        if (result.isFailure) {
+                            val retryErr = result.exceptionOrNull()?.message ?: ""
+                            if (retryErr.contains("409") || retryErr.contains("duplicate") || retryErr.contains("23505")) {
+                                val uniqueSuffix = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
+                                saleIdNo = "RCP-CR$uniqueSuffix"
+                                _uiState.value = _uiState.value.copy(receiptNumber = saleIdNo)
+                                Log.w(TAG, "⚠️ Second 409 collision, using unique fallback receipt: $saleIdNo")
+                                result = supabaseApiService.createSale(buildCreditSaleRequest(saleIdNo))
+                            }
+                        }
                     }
                 }
 
                 if (result.isSuccess) {
                     val newSalesCount = _uiState.value.salesCount + 1
-                    val usedReceipt = _uiState.value.receiptNumber
+                    val usedReceipt = saleIdNo
+                    val debtResult = supabaseApiService.addCreditSaleDebt(
+                        customerId = selectedCustomerId,
+                        customerIdentifier = creditCustomer,
+                        amountAdded = amount
+                    )
+                    loadCreditCustomers()
+
+                    val debtSummaryLine = if (debtResult.isSuccess) {
+                        val updatedBal = debtResult.getOrNull() ?: amount
+                        "\nUpdated Debt: KES ${String.format("%,.2f", updatedBal)}"
+                    } else {
+                        "\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update balance"}"
+                    }
+
                     Log.d(TAG, "✅ Credit sale recorded successfully: $usedReceipt for $creditCustomer")
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
-                        successMessage = "🏢 Credit Sale Recorded!\nCustomer: $creditCustomer\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L",
+                        successMessage = "🏢 Credit Sale Recorded!\nCustomer: $creditCustomer\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L$debtSummaryLine",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount
                     )
                     generateReceiptNumber(newSalesCount)
+                    refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                 } else {
                     throw Exception(result.exceptionOrNull()?.message ?: "Failed to record credit sale")
                 }
@@ -564,6 +601,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             litersSold = 0.0,
             customerMobile = "",
             creditCustomerName = "",
+            selectedCreditCustomerId = null,
             showCreditDialog = false,
             error = null,
             validationError = null,
@@ -718,6 +756,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         salesCount = newSalesCount
                     )
                     generateReceiptNumber(newSalesCount)
+                    refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                 } else {
                     throw Exception(result.exceptionOrNull()?.message ?: "Failed to record sale")
                 }
@@ -1365,7 +1404,13 @@ fun switchToFuelType(fuelTypeId: Int) {
                     try {
                         val result = supabaseApiService.getUnlinkedC2BTransactions()
                         if (result.isSuccess) {
-                            val freshTx = result.getOrThrow()
+                            val rawTx = result.getOrThrow()
+                            val creditors = _uiState.value.creditCustomers.ifEmpty {
+                                supabaseApiService.getCreditCustomers().getOrNull()?.also {
+                                    _uiState.value = _uiState.value.copy(creditCustomers = it)
+                                } ?: emptyList()
+                            }
+                            val freshTx = CreditorC2BFilter.filterOutCreditors(rawTx, creditors)
                             processUnlinkedC2BTransactions(freshTx)
                             val currentIds = _uiState.value.c2bTransactions.map { it.id }
                             val freshIds = freshTx.map { it.id }
@@ -1518,8 +1563,14 @@ fun switchToFuelType(fuelTypeId: Int) {
             try {
                 val result = supabaseApiService.getUnlinkedC2BTransactions()
                 if (result.isSuccess) {
-                    val txs = result.getOrThrow()
-                    Log.d(TAG, "📥 Loaded ${txs.size} unlinked C2B transactions (latest first)")
+                    val rawTxs = result.getOrThrow()
+                    val creditors = _uiState.value.creditCustomers.ifEmpty {
+                        supabaseApiService.getCreditCustomers().getOrNull()?.also {
+                            _uiState.value = _uiState.value.copy(creditCustomers = it)
+                        } ?: emptyList()
+                    }
+                    val txs = CreditorC2BFilter.filterOutCreditors(rawTxs, creditors)
+                    Log.d(TAG, "📥 Loaded ${txs.size} visible unlinked C2B transactions (filtered creditors)")
                     processUnlinkedC2BTransactions(txs)
                     val preservedSel = _uiState.value.selectedC2BTransaction?.id?.let { id -> txs.find { it.id == id } }
                     _uiState.value = _uiState.value.copy(
@@ -1665,6 +1716,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         c2bTransactions = remaining
                     )
                     generateReceiptNumber(newSalesCount)
+                    refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                     loadC2BTransactions()
                 } else {
                     throw Exception(result.exceptionOrNull()?.message ?: "Failed to link C2B payment")
@@ -1822,9 +1874,15 @@ fun switchToFuelType(fuelTypeId: Int) {
                 val shiftsResult = supabaseApiService.getPastClosedShiftsForStation(stationId)
                 val pastShifts = shiftsResult.getOrNull() ?: emptyList()
 
-                // Load unlinked C2B transactions for this station
+                // Load unlinked C2B transactions for this station (excluding saved creditors)
                 val c2bResult = supabaseApiService.getUnlinkedC2BTransactions(stationId, null)
-                val unlinkedC2B = c2bResult.getOrNull() ?: emptyList()
+                val rawUnlinkedC2B = c2bResult.getOrNull() ?: emptyList()
+                val creditors = _uiState.value.creditCustomers.ifEmpty {
+                    supabaseApiService.getCreditCustomers().getOrNull()?.also {
+                        _uiState.value = _uiState.value.copy(creditCustomers = it)
+                    } ?: emptyList()
+                }
+                val unlinkedC2B = CreditorC2BFilter.filterOutCreditors(rawUnlinkedC2B, creditors)
 
                 _uiState.value = _uiState.value.copy(
                     reconcilePastShifts = pastShifts,

@@ -95,15 +95,16 @@ fun AttendantDashboardScreen(
     val borderLight = AuroraBorder
     val textMuted = TextSecondary
 
-    BackHandler(enabled = uiState.showStartShiftDialog) {
-        viewModel.hideStartShiftDialog()
+    BackHandler(enabled = uiState.showStartShiftDialog || uiState.showCloseShiftDialog) {
+        if (uiState.showCloseShiftDialog) viewModel.hideCloseShiftDialog()
+        else viewModel.hideStartShiftDialog()
     }
 
     AuroraScreenCanvas {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                // EXACT AlphaChurch Floating Pearl-White Header — NEVER blocked during Start Shift!
+                // EXACT AlphaChurch Floating Pearl-White Header — NEVER blocked during Start/Close Shift!
                 if (uiState.showStartShiftDialog) {
                     AuroraTopBanner(
                         title = "Open Dispenser Shift",
@@ -119,6 +120,25 @@ fun AttendantDashboardScreen(
                                 tint = AuroraNavy,
                                 containerColor = AuroraSoftBlue,
                                 borderColor = AuroraBorderBlue
+                            )
+                        }
+                    )
+                } else if (uiState.showCloseShiftDialog && uiState.selectedPumpShiftToClose != null) {
+                    val closingPumpName = uiState.pumps.find { it.pumpId == uiState.selectedPumpShiftToClose!!.pumpId }?.pumpName ?: "Pump"
+                    AuroraTopBanner(
+                        title = "Close $closingPumpName Shift",
+                        subtitle = "Reconciliation & Handover • ${uiState.assignedStationName.ifBlank { "Station" }}",
+                        onNavigateBack = { viewModel.hideCloseShiftDialog() },
+                        badgeText = "CLOSE SHIFT",
+                        badgeColor = AuroraRose,
+                        actions = {
+                            AuroraHeaderIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Cancel Close Shift",
+                                onClick = { viewModel.hideCloseShiftDialog() },
+                                tint = AuroraRose,
+                                containerColor = AuroraSoftRose,
+                                borderColor = Color(0xFFFECDD3)
                             )
                         }
                     )
@@ -152,6 +172,11 @@ fun AttendantDashboardScreen(
                     openingReading = uiState.openingReading,
                     openingSalesReading = uiState.openingSalesReading,
                     openingDipReading = uiState.openingDipReading,
+                    openingCashFloat = uiState.openingCashFloat,
+                    fuelPricePerLiter = uiState.fuelPricePerLiter,
+                    openingAuditNote = uiState.openingAuditNote,
+                    baseline = uiState.baseline,
+                    isLoadingBaseline = uiState.isLoadingBaseline,
                     customHour = uiState.customOpeningHour,
                     customMinute = uiState.customOpeningMinute,
                     isLoading = uiState.isShiftLoading,
@@ -161,9 +186,48 @@ fun AttendantDashboardScreen(
                     onReadingChanged = { viewModel.updateOpeningReading(it) },
                     onSalesReadingChanged = { viewModel.updateOpeningSalesReading(it) },
                     onDipReadingChanged = { viewModel.updateOpeningDipReading(it) },
+                    onCashFloatChanged = { viewModel.updateOpeningCashFloat(it) },
+                    onAuditNoteChanged = { viewModel.updateOpeningAuditNote(it) },
+                    onSyncPhysicalToAuto = { viewModel.syncPhysicalToAuto() },
                     onTimeChanged = { h, m -> viewModel.updateCustomOpeningTime(h, m) },
                     onStart = { viewModel.startShift() },
                     onDismiss = { viewModel.hideStartShiftDialog() },
+                    modifier = Modifier.padding(paddingValues)
+                )
+            } else if (uiState.showCloseShiftDialog && uiState.selectedPumpShiftToClose != null) {
+                val pumpName = uiState.pumps.find { it.pumpId == uiState.selectedPumpShiftToClose!!.pumpId }?.pumpName ?: "Pump"
+                ExecutiveCloseShiftScreenContent(
+                    activeShift = uiState.selectedPumpShiftToClose!!,
+                    pumpName = pumpName,
+                    closingReading = uiState.closingReading,
+                    closingSalesReading = uiState.closingSalesReading,
+                    closingDipReading = uiState.closingDipReading,
+                    closingCashFloat = uiState.closingCashFloat,
+                    closeAuditNote = uiState.closeAuditNote,
+                    closeBaseline = uiState.closeBaseline,
+                    totalSalesAmount = uiState.totalSalesAmount,
+                    amountReceived = uiState.amountReceived,
+                    shiftExpenses = uiState.shiftExpenses,
+                    customHour = uiState.customClosingHour,
+                    customMinute = uiState.customClosingMinute,
+                    mpesaSales = uiState.shiftMpesaSales,
+                    creditSales = uiState.shiftCreditSales,
+                    cashSales = uiState.shiftCashSales,
+                    isLoadingSales = uiState.isLoadingShiftSales,
+                    isLoading = uiState.isShiftLoading,
+                    errorMessage = uiState.error,
+                    onClosingReadingChanged = { viewModel.updateClosingReading(it) },
+                    onClosingSalesReadingChanged = { viewModel.updateClosingSalesReading(it) },
+                    onClosingDipReadingChanged = { viewModel.updateClosingDipReading(it) },
+                    onClosingCashFloatChanged = { viewModel.updateClosingCashFloat(it) },
+                    onAuditNoteChanged = { viewModel.updateCloseAuditNote(it) },
+                    onSyncPhysicalToExpected = { viewModel.syncClosePhysicalToExpected() },
+                    onTotalSalesChanged = { viewModel.updateTotalSalesAmount(it) },
+                    onAmountReceivedChanged = { viewModel.updateAmountReceived(it) },
+                    onExpensesChanged = { viewModel.updateShiftExpenses(it) },
+                    onTimeChanged = { h, m -> viewModel.updateCustomClosingTime(h, m) },
+                    onClose = { viewModel.closeShift() },
+                    onDismiss = { viewModel.hideCloseShiftDialog() },
                     modifier = Modifier.padding(paddingValues)
                 )
             } else {
@@ -275,39 +339,6 @@ fun AttendantDashboardScreen(
                 Spacer(modifier = Modifier.height(14.dp))
             }
             }
-        }
-
-        // ══════════════════════════════════════════════════════════════════
-        // 8. SUPER-PREMIUM CLOSE SHIFT DIALOG
-        // ══════════════════════════════════════════════════════════════════
-        if (uiState.showCloseShiftDialog && uiState.selectedPumpShiftToClose != null) {
-            val pumpName = uiState.pumps.find { it.pumpId == uiState.selectedPumpShiftToClose!!.pumpId }?.pumpName ?: "Pump"
-            ExecutiveCloseShiftDialog(
-                activeShift = uiState.selectedPumpShiftToClose!!,
-                pumpName = pumpName,
-                closingReading = uiState.closingReading,
-                closingSalesReading = uiState.closingSalesReading,
-                closingDipReading = uiState.closingDipReading,
-                totalSalesAmount = uiState.totalSalesAmount,
-                amountReceived = uiState.amountReceived,
-                shiftExpenses = uiState.shiftExpenses,
-                customHour = uiState.customClosingHour,
-                customMinute = uiState.customClosingMinute,
-                mpesaSales = uiState.shiftMpesaSales,
-                creditSales = uiState.shiftCreditSales,
-                cashSales = uiState.shiftCashSales,
-                isLoadingSales = uiState.isLoadingShiftSales,
-                isLoading = uiState.isShiftLoading,
-                onClosingReadingChanged = { viewModel.updateClosingReading(it) },
-                onClosingSalesReadingChanged = { viewModel.updateClosingSalesReading(it) },
-                onClosingDipReadingChanged = { viewModel.updateClosingDipReading(it) },
-                onTotalSalesChanged = { viewModel.updateTotalSalesAmount(it) },
-                onAmountReceivedChanged = { viewModel.updateAmountReceived(it) },
-                onExpensesChanged = { viewModel.updateShiftExpenses(it) },
-                onTimeChanged = { h, m -> viewModel.updateCustomClosingTime(h, m) },
-                onClose = { viewModel.closeShift() },
-                onDismiss = { viewModel.hideCloseShiftDialog() }
-            )
         }
     }
 }
@@ -807,6 +838,11 @@ fun ExecutiveStartShiftScreenContent(
     openingReading: String,
     openingSalesReading: String = "",
     openingDipReading: String = "",
+    openingCashFloat: String = "0",
+    fuelPricePerLiter: Double = 0.0,
+    openingAuditNote: String = "",
+    baseline: StartShiftBaseline? = null,
+    isLoadingBaseline: Boolean = false,
     customHour: Int,
     customMinute: Int,
     isLoading: Boolean,
@@ -816,6 +852,9 @@ fun ExecutiveStartShiftScreenContent(
     onReadingChanged: (String) -> Unit,
     onSalesReadingChanged: (String) -> Unit = {},
     onDipReadingChanged: (String) -> Unit = {},
+    onCashFloatChanged: (String) -> Unit = {},
+    onAuditNoteChanged: (String) -> Unit = {},
+    onSyncPhysicalToAuto: () -> Unit = {},
     onTimeChanged: (Int, Int) -> Unit,
     onStart: () -> Unit,
     onDismiss: () -> Unit,
@@ -1028,8 +1067,22 @@ fun ExecutiveStartShiftScreenContent(
                 }
             }
 
-            // STEP 3: OPENING TOTALIZERS, READINGS & SHIFT CLOCK
+            // STEP 3: AUTOMATIC SYSTEM VS PHYSICAL READINGS & LIVE VARIANCE
             AuroraGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
+                val physMeter = openingReading.toDoubleOrNull() ?: 0.0
+                val autoMeter = baseline?.autoOpeningMeter ?: 0.0
+                val meterDiff = if (baseline != null) physMeter - autoMeter else 0.0
+
+                val physDip = openingDipReading.toDoubleOrNull() ?: 0.0
+                val autoDip = baseline?.autoOpeningDipLiters ?: 0.0
+                val dipDiff = if (baseline != null) physDip - autoDip else 0.0
+
+                val physFloat = openingCashFloat.toDoubleOrNull() ?: 0.0
+                val autoFloat = baseline?.autoCashFloat ?: 0.0
+                val floatDiff = if (baseline != null) physFloat - autoFloat else 0.0
+
+                val rate = fuelPricePerLiter.takeIf { it > 0.0 } ?: (baseline?.exactFuelPrice ?: 0.0)
+
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1045,92 +1098,295 @@ fun ExecutiveStartShiftScreenContent(
                         ) {
                             AuroraStatusBadge(text = "STEP 3", color = AuroraEmerald)
                             Text(
-                                text = "Opening Totalizers & Clock",
+                                text = "Auto vs Physical & Diff",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.5.sp,
                                 color = AuroraNavy
                             )
                         }
+                        if (isLoadingBaseline) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AuroraBlue)
+                        } else if (baseline != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = AuroraSoftBlue,
+                                border = BorderStroke(1.dp, AuroraBorderBlue),
+                                modifier = Modifier.clickable { onSyncPhysicalToAuto() }
+                            ) {
+                                Text(
+                                    text = "↻ Sync Auto",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = AuroraBlue,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Live Underground Tank & Refill Supply Telemetry Banner
+                    if (baseline != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.Transparent,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Brush.horizontalGradient(listOf(AuroraNavyDark, AuroraNavy, Color(0xFF065F46))))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Tank & Refill Telemetry",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    )
+                                    Text(
+                                        text = baseline.latestRefillCode?.let { "$it (+${String.format("%,.0f", baseline.latestRefillLiters)} L)" }
+                                            ?: formatExactPriceKes(rate) + "/L",
+                                        color = Color(0xFFA7F3D0),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.12f)
+                                    ) {
+                                        Column(Modifier.padding(7.dp)) {
+                                            Text("Base Dip", color = Color(0xFFBAE6FD), fontSize = 9.sp)
+                                            Text("${String.format("%,.0f", baseline.dipAnchorLiters)} L", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.12f)
+                                    ) {
+                                        Column(Modifier.padding(7.dp)) {
+                                            Text("+ Refills", color = Color(0xFFA7F3D0), fontSize = 9.sp)
+                                            Text("+${String.format("%,.0f", baseline.refillsSinceAnchor)} L", color = Color(0xFF6EE7B7), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.12f)
+                                    ) {
+                                        Column(Modifier.padding(7.dp)) {
+                                            Text("− Sales", color = Color(0xFFFDE68A), fontSize = 9.sp)
+                                            Text("−${String.format("%,.0f", baseline.salesSinceAnchor)} L", color = Color(0xFFFCD34D), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1.1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF10B981).copy(alpha = 0.35f)
+                                    ) {
+                                        Column(Modifier.padding(7.dp)) {
+                                            Text("Expected", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            Text("${String.format("%,.1f", baseline.autoOpeningDipLiters)} L", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. Dispenser Meter: Auto vs Physical + Diff
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFF8FAFF),
+                        border = BorderStroke(1.dp, AuroraBorderBlue),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("1. Pump Meter Reading (L)", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = AuroraNavy)
+                                val meterDiffColor = when {
+                                    kotlin.math.abs(meterDiff) < 0.01 -> AuroraEmerald
+                                    kotlin.math.abs(meterDiff) < 5.0 -> AuroraAmber
+                                    else -> AuroraRose
+                                }
+                                AuroraStatusBadge(
+                                    text = if (baseline == null) "AUTO READY"
+                                    else "DIFF: ${if (meterDiff >= 0) "+" else ""}${String.format("%.2f", meterDiff)} L",
+                                    color = meterDiffColor
+                                )
+                            }
+                            if (baseline != null) {
+                                Text(
+                                    text = "Auto Close Reading: ${String.format("%,.2f", autoMeter)} L (${baseline.meterSourceLabel})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextSecondary
+                                )
+                            }
+                            OutlinedTextField(
+                                value = openingReading,
+                                onValueChange = onReadingChanged,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Physical Meter Totalizer Reading *", fontSize = 11.5.sp) },
+                                placeholder = { Text("0.00", fontSize = 12.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = AuroraEmerald,
+                                    unfocusedBorderColor = AuroraBorderBlue,
+                                    focusedContainerColor = Color.White,
+                                    unfocusedContainerColor = Color.White
+                                )
+                            )
+                        }
+                    }
+
+                    // 2. Tank Dipstick Level: Auto vs Physical + Diff
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFF0FDF4),
+                        border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("2. Tank Dipstick Level (L)", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = Color(0xFF065F46))
+                                val dipBadgeText = when {
+                                    baseline == null -> "TANK READY"
+                                    kotlin.math.abs(dipDiff) < 1.0 -> "BALANCED 0.00 L"
+                                    dipDiff > 0 -> "SURPLUS +${String.format("%.2f", dipDiff)} L"
+                                    else -> "SHORTAGE ${String.format("%.2f", dipDiff)} L"
+                                }
+                                val dipDiffColor = when {
+                                    kotlin.math.abs(dipDiff) < 1.0 -> AuroraEmerald
+                                    dipDiff > 0 -> AuroraBlue
+                                    else -> AuroraRose
+                                }
+                                AuroraStatusBadge(text = dipBadgeText, color = dipDiffColor)
+                            }
+                            if (baseline != null) {
+                                val diffKes = if (rate > 0.0) dipDiff * rate else 0.0
+                                Text(
+                                    text = "Auto Expected: ${String.format("%,.2f", autoDip)} L • Impact: ${if (diffKes >= 0) "+" else "-"}${formatExactPriceKes(kotlin.math.abs(diffKes))}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF047857)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = openingDipReading,
+                                onValueChange = onDipReadingChanged,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Physical Tank Dipstick Reading (L)", fontSize = 11.5.sp) },
+                                placeholder = { Text("Enter physical dip rod measurement", fontSize = 12.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = AuroraEmerald,
+                                    unfocusedBorderColor = Color(0xFFA7F3D0),
+                                    focusedContainerColor = Color.White,
+                                    unfocusedContainerColor = Color.White
+                                )
+                            )
+                        }
+                    }
+
+                    // 3. Cash Float & Sales Display & Locked Exact Fuel Tariff
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = openingCashFloat,
+                            onValueChange = onCashFloatChanged,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Physical Float (Auto ${String.format("%,.0f", autoFloat)})", fontSize = 10.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AuroraBlue,
+                                unfocusedBorderColor = AuroraBorderBlue,
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color(0xFFF8FAFF)
+                            )
+                        )
+                        OutlinedTextField(
+                            value = openingSalesReading,
+                            onValueChange = onSalesReadingChanged,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Sales Display (KES)", fontSize = 10.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AuroraBlue,
+                                unfocusedBorderColor = AuroraBorderBlue,
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color(0xFFF8FAFF)
+                            )
+                        )
+                    }
+
+                    if (rate > 0.0) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFF0FDF4),
+                            border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Locked Pump Tariff (No Rounding)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF065F46))
+                                Text("${formatExactPriceKes(rate)}/L", fontSize = 12.5.sp, fontWeight = FontWeight.Black, color = Color(0xFF047857))
+                            }
+                        }
+                    }
+
+                    if (floatDiff != 0.0) {
+                        Text(
+                            text = "Float Variance: ${if (floatDiff >= 0) "+" else ""}KES ${String.format("%,.0f", floatDiff)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (floatDiff < 0) AuroraRose else AuroraBlue
+                        )
                     }
 
                     OutlinedTextField(
-                        value = openingReading,
-                        onValueChange = onReadingChanged,
+                        value = openingAuditNote,
+                        onValueChange = onAuditNoteChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Litres Meter Totalizer Reading", fontSize = 12.sp) },
-                        placeholder = { Text("0.00", fontSize = 12.sp) },
-                        leadingIcon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(AuroraSoftEmerald),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.WaterDrop, null, tint = AuroraEmerald, modifier = Modifier.size(17.dp))
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(14.dp),
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AuroraEmerald,
-                            unfocusedBorderColor = AuroraBorderBlue,
-                            focusedContainerColor = Color.White,
-                            unfocusedContainerColor = Color(0xFFF8FAFF)
-                        )
-                    )
-
-                    OutlinedTextField(
-                        value = openingSalesReading,
-                        onValueChange = onSalesReadingChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Opening Sales Amount (KES on display)", fontSize = 12.sp) },
-                        placeholder = { Text("0.00", fontSize = 12.sp) },
-                        leadingIcon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(AuroraSoftBlue),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.AttachMoney, null, tint = AuroraBlue, modifier = Modifier.size(17.dp))
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(14.dp),
+                        label = { Text("Opening Variance Remark (Optional)", fontSize = 11.sp) },
+                        placeholder = { Text("e.g., Meter seal & dip rod checked", fontSize = 11.5.sp) },
+                        shape = RoundedCornerShape(12.dp),
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = AuroraBlue,
-                            unfocusedBorderColor = AuroraBorderBlue,
-                            focusedContainerColor = Color.White,
-                            unfocusedContainerColor = Color(0xFFF8FAFF)
-                        )
-                    )
-
-                    OutlinedTextField(
-                        value = openingDipReading,
-                        onValueChange = onDipReadingChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Tank Dip Reading (Level in Litres)", fontSize = 12.sp) },
-                        placeholder = { Text("0.00", fontSize = 12.sp) },
-                        leadingIcon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(AuroraSoftCyan),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Opacity, null, tint = AuroraCyan, modifier = Modifier.size(17.dp))
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(14.dp),
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AuroraCyan,
                             unfocusedBorderColor = AuroraBorderBlue,
                             focusedContainerColor = Color.White,
                             unfocusedContainerColor = Color(0xFFF8FAFF)
@@ -1235,15 +1491,18 @@ fun ExecutiveStartShiftScreenContent(
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// SUPER-PREMIUM CLOSE SHIFT DIALOG
+// SUPER-ULTRA CLOSE SHIFT SCREEN (MATCHING START SHIFT AUTO VS PHYSICAL ENGINE)
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
-fun ExecutiveCloseShiftDialog(
+fun ExecutiveCloseShiftScreenContent(
     activeShift: PumpShiftResponse,
     pumpName: String = "Pump",
     closingReading: String,
     closingSalesReading: String = "",
     closingDipReading: String = "",
+    closingCashFloat: String = "0",
+    closeAuditNote: String = "",
+    closeBaseline: CloseShiftBaseline? = null,
     totalSalesAmount: String,
     amountReceived: String,
     shiftExpenses: String,
@@ -1254,20 +1513,50 @@ fun ExecutiveCloseShiftDialog(
     cashSales: Double = 0.0,
     isLoadingSales: Boolean,
     isLoading: Boolean,
+    errorMessage: String? = null,
     onClosingReadingChanged: (String) -> Unit,
     onClosingSalesReadingChanged: (String) -> Unit = {},
     onClosingDipReadingChanged: (String) -> Unit = {},
+    onClosingCashFloatChanged: (String) -> Unit = {},
+    onAuditNoteChanged: (String) -> Unit = {},
+    onSyncPhysicalToExpected: () -> Unit = {},
     onTotalSalesChanged: (String) -> Unit,
     onAmountReceivedChanged: (String) -> Unit,
     onExpensesChanged: (String) -> Unit,
     onTimeChanged: (Int, Int) -> Unit,
     onClose: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val totalSalesVal = totalSalesAmount.toDoubleOrNull() ?: 0.0
+    val exactPrice = closeBaseline?.exactFuelPrice?.takeIf { it > 0.0 } ?: (activeShift.fuelPricePerLiter ?: 0.0)
     val closingReadingVal = closingReading.toDoubleOrNull() ?: activeShift.openingReading
     val totalLiters = maxOf(0.0, closingReadingVal - activeShift.openingReading)
+    val estimatedMeterValue = if (totalLiters > 0 && exactPrice > 0) totalLiters * exactPrice else 0.0
+
+    val posLiters = closeBaseline?.posRecordedLiters ?: 0.0
+    val autoCloseMeter = closeBaseline?.autoClosingMeter ?: (activeShift.openingReading + posLiters)
+    val meterDiffFromAuto = closingReadingVal - autoCloseMeter
+    val meterVsPosDiff = totalLiters - posLiters
+
+    val openDip = activeShift.openingDipstickReading ?: 0.0
+    val midRefills = closeBaseline?.midShiftRefillsLiters ?: 0.0
+    val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) maxOf(0.0, openDip + midRefills - totalLiters) else 0.0
+    val physCloseDip = closingDipReading.toDoubleOrNull() ?: 0.0
+    val hasDipVar = physCloseDip > 0.0 && (openDip > 0.0 || midRefills > 0.0)
+    val tankVariance = if (hasDipVar) physCloseDip - expectedCloseDip else 0.0
+
+    val autoCloseFloat = activeShift.openingCashFloat ?: 0.0
+    val physCloseFloat = closingCashFloat.toDoubleOrNull() ?: autoCloseFloat
+    val closeFloatDiff = physCloseFloat - autoCloseFloat
+
+    val posTotalSales = closeBaseline?.posTotalAmount ?: 0.0
+    val declaredSalesVal = totalSalesAmount.toDoubleOrNull() ?: 0.0
+    val salesVsPosDiff = declaredSalesVal - posTotalSales
+    val expensesVal = shiftExpenses.toDoubleOrNull() ?: 0.0
+    val expectedCashHandover = maxOf(0.0, declaredSalesVal - mpesaSales - creditSales - expensesVal)
+    val amountReceivedVal = amountReceived.toDoubleOrNull() ?: 0.0
+    val cashVariance = amountReceivedVal - expectedCashHandover
 
     val durationMs = System.currentTimeMillis() - try {
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
@@ -1277,130 +1566,139 @@ fun ExecutiveCloseShiftDialog(
     val hours = (durationMs / (1000 * 60 * 60)).toInt()
     val minutes = ((durationMs % (1000 * 60 * 60)) / (1000 * 60)).toInt()
 
-    val amountReceivedVal = amountReceived.toDoubleOrNull() ?: 0.0
-    val variance = amountReceivedVal - cashSales
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
     ) {
-        Surface(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = Color.White,
-            shadowElevation = 8.dp
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+            // Top Dark Navy -> Rose Reconciliation Telemetry Strip
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.5f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Header (Aurora Deep Royal Navy -> Crimson)
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(AuroraNavyDark, AuroraNavy, Color(0xFF881337))
-                            )
-                        )
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .background(Brush.horizontalGradient(listOf(AuroraNavyDark, AuroraNavy, Color(0xFF881337))))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$pumpName · Shift #${activeShift.pumpShiftId}",
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Duration: ${hours}h ${minutes}m • Rate: ${formatExactPriceKes(exactPrice)}/L",
+                                color = Color(0xFFFECDD3),
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (closeBaseline != null) {
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFFB91C1C),
-                                modifier = Modifier.size(36.dp)
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.clickable { onSyncPhysicalToExpected() }
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Stop,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column {
                                 Text(
-                                    text = "CLOSE $pumpName SHIFT",
+                                    text = "↻ Sync Expected",
                                     color = Color.White,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 15.sp,
-                                    letterSpacing = 0.8.sp
-                                )
-                                Text(
-                                    text = "Reconciliation • Duration: ${hours}h ${minutes}m",
-                                    color = Color(0xFFFECACA),
-                                    fontSize = 10.sp
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                         }
+                    }
 
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(Modifier.weight(1f), shape = RoundedCornerShape(10.dp), color = Color.White.copy(alpha = 0.12f)) {
+                            Column(Modifier.padding(7.dp)) {
+                                Text("Open Dip", color = Color(0xFFBAE6FD), fontSize = 9.sp)
+                                Text("${String.format("%,.0f", openDip)} L", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        Surface(Modifier.weight(1f), shape = RoundedCornerShape(10.dp), color = Color.White.copy(alpha = 0.12f)) {
+                            Column(Modifier.padding(7.dp)) {
+                                Text("+ Refills", color = Color(0xFFA7F3D0), fontSize = 9.sp)
+                                Text("+${String.format("%,.0f", midRefills)} L", color = Color(0xFF6EE7B7), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        Surface(Modifier.weight(1f), shape = RoundedCornerShape(10.dp), color = Color.White.copy(alpha = 0.12f)) {
+                            Column(Modifier.padding(7.dp)) {
+                                Text("− Meter L", color = Color(0xFFFDE68A), fontSize = 9.sp)
+                                Text("−${String.format("%,.1f", totalLiters)} L", color = Color(0xFFFCD34D), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        Surface(Modifier.weight(1.1f), shape = RoundedCornerShape(10.dp), color = Color(0xFF10B981).copy(alpha = 0.35f)) {
+                            Column(Modifier.padding(7.dp)) {
+                                Text("Exp Close", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("${String.format("%,.1f", expectedCloseDip)} L", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
+            }
 
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    color = AuroraSoftRose,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, AuroraRose.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Meter comparison
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFF8FAFC),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                        modifier = Modifier.fillMaxWidth()
+                    Text(errorMessage, color = AuroraRose, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(12.dp))
+                }
+            }
+
+            // STEP 1: CLOSING METER (AUTO POS VS PHYSICAL DISPENSER)
+            AuroraGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text("Opening Totalizer", fontSize = 10.sp, color = Color(0xFF64748B))
-                                Text(
-                                    text = String.format("%,.2f L", activeShift.openingReading),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF0F172A)
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("Opening Sales (KES)", fontSize = 10.sp, color = Color(0xFF64748B))
-                                Text(
-                                    text = if (activeShift.openingSalesAmount > 0)
-                                        String.format("%,.2f", activeShift.openingSalesAmount)
-                                    else "Not recorded",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF0F172A)
-                                )
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AuroraStatusBadge(text = "STEP 1", color = AuroraBlue)
+                            Text("Closing Meter (Auto vs Physical)", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, color = AuroraNavy)
                         }
+                        AuroraStatusBadge(
+                            text = "vs POS: ${if (meterVsPosDiff >= 0) "+" else ""}${String.format("%.2f", meterVsPosDiff)} L",
+                            color = if (kotlin.math.abs(meterVsPosDiff) < 0.5) AuroraEmerald else AuroraAmber
+                        )
                     }
 
-                    // Closing readings
+                    Text(
+                        text = "Open: ${String.format("%,.2f", activeShift.openingReading)} L • Auto Close: ${String.format("%,.2f", autoCloseMeter)} L • Meter Diff: ${if (meterDiffFromAuto >= 0) "+" else ""}${String.format("%.2f", meterDiffFromAuto)} L",
+                        fontSize = 11.sp,
+                        color = if (kotlin.math.abs(meterDiffFromAuto) < 0.01) Color(0xFF047857) else AuroraAmber,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = closingReading,
                             onValueChange = onClosingReadingChanged,
                             modifier = Modifier.weight(1f),
-                            label = { Text("Closing Litres", fontSize = 11.sp) },
-                            placeholder = { Text("0.00", fontSize = 11.sp) },
+                            label = { Text("Physical Close Meter *", fontSize = 11.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = RoundedCornerShape(12.dp),
                             singleLine = true
@@ -1409,189 +1707,280 @@ fun ExecutiveCloseShiftDialog(
                             value = closingSalesReading,
                             onValueChange = onClosingSalesReadingChanged,
                             modifier = Modifier.weight(1f),
-                            label = { Text("Closing Sales (KES)", fontSize = 11.sp) },
-                            placeholder = { Text("0.00", fontSize = 11.sp) },
+                            label = { Text("Display Sales (KES)", fontSize = 11.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = RoundedCornerShape(12.dp),
                             singleLine = true
                         )
                     }
 
-                    OutlinedTextField(
-                        value = closingDipReading,
-                        onValueChange = onClosingDipReadingChanged,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Closing Tank Dip Reading (Litres)", fontSize = 11.sp) },
-                        placeholder = { Text("0.00", fontSize = 11.sp) },
-                        leadingIcon = { Icon(Icons.Rounded.Opacity, null, modifier = Modifier.size(16.dp)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    // Volume & Total Calculation
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFEFF6FF),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE))
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text("Volume Sold", color = Color(0xFF1D4ED8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    String.format("%,.2f L", totalLiters),
-                                    color = Color(0xFF1D4ED8),
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 15.sp
-                                )
+                        Surface(Modifier.weight(1f), shape = RoundedCornerShape(12.dp), color = AuroraSoftBlue) {
+                            Column(Modifier.padding(10.dp)) {
+                                Text("Meter Volume Sold", color = AuroraBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(String.format("%,.2f L", totalLiters), color = AuroraNavy, fontWeight = FontWeight.Black, fontSize = 14.sp)
                             }
                         }
                         Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFECFDF5),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0))
+                            Modifier
+                                .weight(1.2f)
+                                .clickable(enabled = estimatedMeterValue > 0.0) {
+                                    onTotalSalesChanged(String.format(Locale.US, "%.2f", estimatedMeterValue))
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = AuroraSoftEmerald
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text("Reconciled Total", color = Color(0xFF065F46), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "KES ${String.format("%,.0f", totalSalesVal)}",
-                                    color = Color(0xFF065F46),
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 15.sp
-                                )
+                            Column(Modifier.padding(10.dp)) {
+                                Text("Tap to Apply Meter Value", color = AuroraEmerald, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(formatExactPriceKes(estimatedMeterValue), color = Color(0xFF065F46), fontWeight = FontWeight.Black, fontSize = 14.sp)
                             }
                         }
                     }
+                }
+            }
 
-                    // Total Pump Sales Manual Input
-                    OutlinedTextField(
-                        value = totalSalesAmount,
-                        onValueChange = onTotalSalesChanged,
+            // STEP 2: CLOSING TANK DIPSTICK & FLOAT VARIANCE
+            AuroraGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Declared Total Sales (KES)", fontSize = 11.sp) },
-                        placeholder = { Text("Enter declared pump sales") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    // Breakdown
-                    if (isLoadingSales) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Loading sales data...", color = Color(0xFF64748B), fontSize = 11.sp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AuroraStatusBadge(text = "STEP 2", color = AuroraEmerald)
+                            Text("Closing Dipstick & Float", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, color = AuroraNavy)
                         }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            ExecutiveBreakdownRow("M-Pesa STK", mpesaSales, Color(0xFF059669))
-                            ExecutiveBreakdownRow("Cash Sales", cashSales, Color(0xFFD97706))
-                            ExecutiveBreakdownRow("Credit / Fleet", creditSales, Color(0xFF2563EB))
+                        if (hasDipVar) {
+                            AuroraStatusBadge(
+                                text = "${if (tankVariance >= 0) "SURPLUS +" else "SHORTAGE "}${String.format("%.2f", tankVariance)} L",
+                                color = if (kotlin.math.abs(tankVariance) < 5.0) AuroraEmerald else AuroraRose
+                            )
                         }
+                    }
 
+                    if (openDip > 0.0 || midRefills > 0.0 || autoCloseFloat > 0.0) {
+                        val impactKes = kotlin.math.abs(tankVariance) * exactPrice
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (openDip > 0.0 || midRefills > 0.0) {
+                                Text(
+                                    text = "Auto Close Dip: ${String.format("%,.2f", expectedCloseDip)} L${if (hasDipVar) " • Diff: ${if (tankVariance >= 0) "+" else ""}${String.format("%.2f", tankVariance)} L (${if (tankVariance >= 0) "+" else "-"}${formatExactPriceKes(impactKes)})" else ""}",
+                                    fontSize = 11.sp,
+                                    color = if (!hasDipVar || kotlin.math.abs(tankVariance) < 5.0) Color(0xFF047857) else AuroraRose,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "Open Float: ${formatExactPriceKes(autoCloseFloat)} • Float Diff: ${if (closeFloatDiff >= 0) "+" else "-"}${formatExactPriceKes(kotlin.math.abs(closeFloatDiff))}",
+                                fontSize = 10.5.sp,
+                                color = if (kotlin.math.abs(closeFloatDiff) < 1.0) TextSecondary else AuroraRose,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = closingDipReading,
+                            onValueChange = onClosingDipReadingChanged,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Physical Close Dip (L)", fontSize = 11.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = closingCashFloat,
+                            onValueChange = onClosingCashFloatChanged,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Closing Float (KES)", fontSize = 11.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true
+                        )
+                    }
+                }
+            }
+
+            // STEP 3: TENDER BREAKDOWN, EXPENSES, CASH HANDOVER & TIME
+            AuroraGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AuroraStatusBadge(text = "STEP 3", color = AuroraAmber)
+                            Text("Sales & Cash Reconciliation", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, color = AuroraNavy)
+                        }
+                        if (isLoadingSales) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AuroraBlue)
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ExecutiveBreakdownRow("M-Pesa Sales (${closeBaseline?.posSalesCount ?: 0} tx)", mpesaSales, AuroraEmerald)
+                        ExecutiveBreakdownRow("Credit / Fleet Sales", creditSales, AuroraBlue)
+                        ExecutiveBreakdownRow("POS Cash Recorded", cashSales, Color(0xFFD97706))
+                        ExecutiveBreakdownRow("Expected Cash Handover", expectedCashHandover, AuroraNavy)
+                    }
+
+                    if (posTotalSales > 0.0) {
+                        Text(
+                            text = "Auto POS Sales: ${formatExactPriceKes(posTotalSales)} • Declared Diff: ${if (salesVsPosDiff >= 0) "+" else "-"}${formatExactPriceKes(kotlin.math.abs(salesVsPosDiff))}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (kotlin.math.abs(salesVsPosDiff) < 1.0) Color(0xFF047857) else AuroraAmber
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = totalSalesAmount,
+                            onValueChange = onTotalSalesChanged,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Declared Total Sales *", fontSize = 11.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true
+                        )
                         OutlinedTextField(
                             value = shiftExpenses,
                             onValueChange = onExpensesChanged,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Shift Expenses (KES)", fontSize = 11.sp) },
-                            placeholder = { Text("0.00") },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Expenses (KES)", fontSize = 11.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = RoundedCornerShape(12.dp),
                             singleLine = true
                         )
                     }
 
-                    // Cash Received & Variance
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Physical Cash Handed In *", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AuroraNavy)
+                        if (expectedCashHandover > 0.0) {
+                            Text(
+                                text = "Match ${formatExactPriceKes(expectedCashHandover)}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AuroraEmerald,
+                                modifier = Modifier.clickable {
+                                    onAmountReceivedChanged(String.format(Locale.US, "%.2f", expectedCashHandover))
+                                }
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = amountReceived,
                         onValueChange = onAmountReceivedChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Physical Cash Handed In (KES)", fontSize = 11.sp) },
-                        placeholder = { Text("Enter handed-in cash") },
+                        label = { Text("Actual Physical Cash Counted (KES)", fontSize = 11.sp) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         shape = RoundedCornerShape(12.dp),
                         singleLine = true
                     )
 
                     if (amountReceivedVal > 0) {
-                        val isShortage = variance < 0
-                        val isSurplus = variance > 0
+                        val isShortage = cashVariance < -0.5
+                        val isSurplus = cashVariance > 0.5
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (isShortage) Color(0xFFFEF2F2) else if (isSurplus) Color(0xFFEFF6FF) else Color(0xFFF0FDF4),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isShortage) Color(0xFFFECACA) else if (isSurplus) Color(0xFFBFDBFE) else Color(0xFFBBF7D0)
-                            )
+                            border = BorderStroke(1.dp, if (isShortage) Color(0xFFFECACA) else if (isSurplus) Color(0xFFBFDBFE) else Color(0xFFBBF7D0))
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (isShortage) "⚠️ Variance: Shortage" else if (isSurplus) "Surplus" else "✅ Exact Cash Reconciled",
+                                    text = if (isShortage) "Cash Shortage" else if (isSurplus) "Cash Surplus" else "Exact Cash Matched",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    color = if (isShortage) Color(0xFFDC2626) else if (isSurplus) Color(0xFF2563EB) else Color(0xFF16A34A)
+                                    fontSize = 11.5.sp,
+                                    color = if (isShortage) AuroraRose else if (isSurplus) AuroraBlue else AuroraEmerald
                                 )
                                 Text(
-                                    text = "${if (variance >= 0) "+" else ""}KES ${String.format("%,.0f", variance)}",
+                                    text = "${if (cashVariance >= 0) "+" else "-"}${formatExactPriceKes(kotlin.math.abs(cashVariance))}",
                                     fontWeight = FontWeight.Black,
-                                    fontSize = 13.sp,
-                                    color = if (isShortage) Color(0xFFDC2626) else if (isSurplus) Color(0xFF2563EB) else Color(0xFF16A34A)
+                                    fontSize = 12.5.sp,
+                                    color = if (isShortage) AuroraRose else if (isSurplus) AuroraBlue else AuroraEmerald
                                 )
                             }
                         }
                     }
 
-                    // Action Buttons
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
+                    // Closing Time Selector
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            android.app.TimePickerDialog(
+                                context,
+                                { _, h, m -> onTimeChanged(h, m) },
+                                customHour.coerceAtLeast(0),
+                                customMinute.coerceAtLeast(0),
+                                false
+                            ).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFF4F8FF),
+                        border = BorderStroke(1.dp, AuroraBorderBlue)
                     ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp),
-                            shape = RoundedCornerShape(12.dp)
+                        val h = customHour.coerceAtLeast(0)
+                        val m = customMinute.coerceAtLeast(0)
+                        val ampm = if (h < 12) "AM" else "PM"
+                        val h12 = if (h == 0) 12 else if (h > 12) h - 12 else h
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Cancel", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        }
-
-                        Button(
-                            onClick = onClose,
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .height(46.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            enabled = !isLoading,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
-                        ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Close Shift", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            }
+                            Text("Closing Time: $h12:${m.toString().padStart(2, '0')} $ampm", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = AuroraNavy)
+                            AuroraStatusBadge(text = "ADJUST", color = AuroraBlue)
                         }
                     }
+
+                    OutlinedTextField(
+                        value = closeAuditNote,
+                        onValueChange = onAuditNoteChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Handover Notes & Variance Justification", fontSize = 11.sp) },
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true
+                    )
                 }
+            }
+        }
+
+        // Sticky Frosted Action Footer
+        HorizontalDivider(color = AuroraBorderBlue, thickness = 1.dp)
+        Surface(color = Color.White.copy(alpha = 0.96f), shadowElevation = 10.dp, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(0.9f).height(48.dp),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.2.dp, AuroraBorder)
+                ) {
+                    Text("Cancel", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextSecondary)
+                }
+
+                AuroraPillButton(
+                    text = if (isLoading) "Closing Shift..." else "Confirm Close Shift",
+                    onClick = onClose,
+                    icon = Icons.Rounded.Stop,
+                    enabled = !isLoading,
+                    isLoading = isLoading,
+                    gradientColors = listOf(Color(0xFF991B1B), AuroraRose),
+                    modifier = Modifier.weight(1.45f)
+                )
             }
         }
     }

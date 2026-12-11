@@ -148,9 +148,50 @@ interface SupabaseApi {
         @Body body: Map<String, @JvmSuppressWildcards Any>
     ): List<PumpShiftResponse>
 
-    // ==================== Dip Readings ====================
+    @GET("pump_shifts")
+    suspend fun getPastClosedShiftsForPump(
+        @Query("pump_id") pumpId: String,
+        @Query("is_closed") isClosed: String = "eq.true",
+        @Query("order") order: String = "closing_time.desc",
+        @Query("limit") limit: Int = 5
+    ): List<PumpShiftResponse>
+
+    // ==================== Dip Readings & Refills ====================
     @POST("dip_readings")
     suspend fun createDipReading(@Body request: DipReadingRequest): List<Map<String, Any>>
+
+    @GET("dip_readings")
+    suspend fun getDipReadingsByStation(
+        @Query("station_id") stationId: String,
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 100
+    ): List<DipReadingResponse>
+
+    @GET("dip_readings")
+    suspend fun getAllDipReadings(
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 100
+    ): List<DipReadingResponse>
+
+    @GET("fuel_refills")
+    suspend fun getFuelRefillsByStation(
+        @Query("station_id") stationId: String,
+        @Query("order") order: String = "delivery_date.desc",
+        @Query("limit") limit: Int = 200
+    ): List<FuelRefillResponse>
+
+    @GET("fuel_refills")
+    suspend fun getAllFuelRefills(
+        @Query("order") order: String = "delivery_date.desc",
+        @Query("limit") limit: Int = 200
+    ): List<FuelRefillResponse>
+
+    @GET("sales")
+    suspend fun getSalesByStation(
+        @Query("station_id") stationId: String,
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 500
+    ): List<SaleResponse>
 
     // ==================== Stations ====================
     @GET("stations")
@@ -352,6 +393,12 @@ interface SupabaseApi {
     suspend fun getCreditCustomers(
         @Query("is_active") isActive: String = "eq.true",
         @Query("order") order: String = "customer_name.asc"
+    ): List<CreditCustomerResponse>
+
+    @PATCH("credit_customers")
+    suspend fun updateCreditCustomer(
+        @Query("credit_customer_id") creditCustomerId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
     ): List<CreditCustomerResponse>
 }
 
@@ -1046,6 +1093,252 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    private fun parseIsoTimestampMs(raw: String?): Long {
+        if (raw.isNullOrBlank()) return 0L
+        val clean = raw.trim().replace(" ", "T")
+        val truncated = clean.substringBefore("+").substringBefore("Z").substringBefore(".")
+        val formats = listOf("yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd")
+        for (pattern in formats) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    if (raw.contains("Z") || raw.contains("+00")) timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = sdf.parse(if (pattern == "yyyy-MM-dd") truncated.take(10) else truncated.take(19))
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
+    }
+
+    /**
+     * Auto-compute Start Shift opening meter, underground tank stock (last dip/shift close + refills - sales),
+     * cash float, cumulative sales display, and unrounded retail rate for a selected pump.
+     */
+    suspend fun getStartShiftBaseline(
+        stationId: Int,
+        pumpId: Int,
+        fuelTypeId: Int?
+    ): Result<StartShiftBaseline> = withContext(Dispatchers.IO) {
+        try {
+            val pumpClosed: List<PumpShiftResponse> = if (pumpId > 0) {
+                try { api.getPastClosedShiftsForPump("eq.$pumpId") } catch (_: Exception) { emptyList() }
+            } else emptyList()
+
+            val stationClosed = if (stationId > 0) {
+                try { api.getPastClosedShiftsForStation("eq.$stationId") } catch (_: Exception) { emptyList() }
+            } else emptyList()
+
+            val dipReadings = try {
+                if (stationId > 0) api.getDipReadingsByStation("eq.$stationId") else api.getAllDipReadings()
+            } catch (_: Exception) { emptyList() }
+
+            val refills = try {
+                if (stationId > 0) api.getFuelRefillsByStation("eq.$stationId") else api.getAllFuelRefills()
+            } catch (_: Exception) { emptyList() }
+
+            val sales = try {
+                if (stationId > 0) api.getSalesByStation("eq.$stationId") else api.getAllSales().take(500)
+            } catch (_: Exception) { emptyList() }
+
+            val fuelTypes = try { api.getAllFuelTypes() } catch (_: Exception) { emptyList() }
+            val matchedFuel = fuelTypes.find { it.fuelTypeId == fuelTypeId }
+            val exactFuelPrice = matchedFuel?.pricePerLiter ?: 0.0
+
+            val lastPumpShift = pumpClosed.firstOrNull()
+            val autoOpeningMeter = lastPumpShift?.closingReading?.takeIf { it > 0.0 } ?: 0.0
+            val meterSourceLabel = if (lastPumpShift != null) {
+                "Prev Shift #${lastPumpShift.pumpShiftId} Close"
+            } else {
+                "Initial meter (no closed shifts)"
+            }
+
+            val autoCashFloat = lastPumpShift?.closingCashFloat?.takeIf { it > 0.0 }
+                ?: stationClosed.firstOrNull { (it.closingCashFloat ?: 0.0) > 0.0 }?.closingCashFloat
+                ?: 0.0
+
+            val autoSalesDisplay = if (lastPumpShift != null) {
+                (lastPumpShift.openingSalesAmount) + (lastPumpShift.totalSales ?: 0.0)
+            } else 0.0
+
+            // Find newest underground tank anchor: latest dip_readings vs latest closed shift with dipstick > 0
+            var anchorMs = 0L
+            var anchorLiters = 0.0
+            var anchorLabel = "Book Stock (Refills − Sales)"
+
+            val latestDip = dipReadings
+                .filter { (stationId <= 0 || it.stationId == stationId) && (fuelTypeId == null || it.fuelTypeId == fuelTypeId) }
+                .maxByOrNull { parseIsoTimestampMs(it.createdAt) }
+
+            if (latestDip != null) {
+                anchorMs = parseIsoTimestampMs(latestDip.createdAt)
+                anchorLiters = latestDip.readingLiters
+                anchorLabel = "Last Dip (${latestDip.readingType ?: "dip"})"
+            }
+
+            val allStationPumps = if (stationId > 0) {
+                try { api.getPumpsByStation("eq.$stationId", "eq.true") } catch (_: Exception) { emptyList() }
+            } else {
+                try { api.getAllPumps() } catch (_: Exception) { emptyList() }
+            }
+            val matchingPumpIds = if (fuelTypeId != null) {
+                allStationPumps.filter { it.fuelTypeId == fuelTypeId }.map { it.pumpId }.toSet()
+            } else emptySet()
+
+            val latestShiftDip = stationClosed
+                .filter {
+                    (it.closingDipstickReading ?: 0.0) > 0.0 &&
+                        (fuelTypeId == null || it.pumpId in matchingPumpIds)
+                }
+                .maxByOrNull { parseIsoTimestampMs(it.closingTime ?: it.openingTime) }
+
+            if (latestShiftDip != null) {
+                val shiftCloseMs = parseIsoTimestampMs(latestShiftDip.closingTime ?: latestShiftDip.openingTime)
+                if (shiftCloseMs > anchorMs) {
+                    anchorMs = shiftCloseMs
+                    anchorLiters = latestShiftDip.closingDipstickReading ?: 0.0
+                    anchorLabel = "Shift #${latestShiftDip.pumpShiftId} Close Dip"
+                }
+            }
+
+            val scopedRefills = refills
+                .filter { (stationId <= 0 || it.stationId == stationId) && (fuelTypeId == null || it.fuelTypeId == fuelTypeId) }
+                .sortedByDescending { parseIsoTimestampMs(it.deliveryDate ?: it.createdAt) }
+
+            val latestRefill = scopedRefills.firstOrNull()
+            val refillsSinceAnchor = scopedRefills
+                .filter { r -> anchorMs <= 0L || parseIsoTimestampMs(r.deliveryDate ?: r.createdAt) > anchorMs }
+                .sumOf { it.quantityLiters }
+
+            val salesSinceAnchor = sales
+                .filter { s ->
+                    val status = s.transactionStatus.uppercase(Locale.US)
+                    status != "FAILED" && status != "CANCELLED" && status != "PENDING" &&
+                        (stationId <= 0 || s.stationId == null || s.stationId == stationId) &&
+                        (fuelTypeId == null || s.fuelTypeId == null || s.fuelTypeId == fuelTypeId) &&
+                        (anchorMs <= 0L || parseIsoTimestampMs(s.saleTime) > anchorMs)
+                }
+                .sumOf { s ->
+                    if ((s.litersSold ?: 0.0) > 0.0) s.litersSold ?: 0.0
+                    else {
+                        val rate = s.pricePerLiter?.takeIf { it > 0.0 } ?: exactFuelPrice
+                        if (rate > 0.0) s.amount / rate else 0.0
+                    }
+                }
+
+            val expectedTank = maxOf(0.0, anchorLiters + refillsSinceAnchor - salesSinceAnchor)
+            val roundedExpected = kotlin.math.round(expectedTank * 100.0) / 100.0
+
+            Result.success(
+                StartShiftBaseline(
+                    autoOpeningMeter = autoOpeningMeter,
+                    meterSourceLabel = meterSourceLabel,
+                    autoOpeningDipLiters = roundedExpected,
+                    dipAnchorLiters = anchorLiters,
+                    dipAnchorLabel = anchorLabel,
+                    refillsSinceAnchor = kotlin.math.round(refillsSinceAnchor * 100.0) / 100.0,
+                    salesSinceAnchor = kotlin.math.round(salesSinceAnchor * 100.0) / 100.0,
+                    latestRefillCode = latestRefill?.refillCode,
+                    latestRefillLiters = latestRefill?.quantityLiters ?: 0.0,
+                    autoCashFloat = autoCashFloat,
+                    autoSalesDisplay = autoSalesDisplay,
+                    exactFuelPrice = exactFuelPrice
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Failed computing start shift baseline: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Auto-compute Close Shift telemetry scoped to THIS shift: POS sales/liters breakdown,
+     * mid-shift tanker refills, unrounded fuel rate, auto closing meter, and expected closing dipstick.
+     */
+    suspend fun getCloseShiftBaseline(
+        shift: PumpShiftResponse,
+        fuelTypeId: Int?,
+        fallbackStationId: Int = 0
+    ): Result<CloseShiftBaseline> = withContext(Dispatchers.IO) {
+        try {
+            val stationId = shift.stationId ?: fallbackStationId
+            val openMs = parseIsoTimestampMs(shift.openingTime)
+
+            val fuelTypes = try { api.getAllFuelTypes() } catch (_: Exception) { emptyList() }
+            val resolvedFuelPrice = shift.fuelPricePerLiter?.takeIf { it > 0.0 }
+                ?: fuelTypes.find { it.fuelTypeId == fuelTypeId }?.pricePerLiter
+                ?: 0.0
+
+            val shiftSales = try {
+                api.getSalesByPumpShift("eq.${shift.pumpShiftId}")
+            } catch (_: Exception) {
+                emptyList()
+            }.filter { s ->
+                val st = s.transactionStatus.uppercase(Locale.US)
+                st != "FAILED" && st != "CANCELLED" && st != "PENDING"
+            }
+
+            var mpesa = 0.0
+            var credit = 0.0
+            var cash = 0.0
+            var posTotal = 0.0
+            var posLiters = 0.0
+
+            shiftSales.forEach { s ->
+                val amt = s.amount
+                val rate = s.pricePerLiter?.takeIf { it > 0.0 } ?: resolvedFuelPrice
+                val ltrs = if ((s.litersSold ?: 0.0) > 0.0) s.litersSold ?: 0.0
+                else if (amt > 0.0 && rate > 0.0) amt / rate
+                else 0.0
+                posTotal += amt
+                posLiters += ltrs
+                when {
+                    s.paymentMethod.equals("mpesa", ignoreCase = true) -> mpesa += amt
+                    s.paymentMethod.equals("credit", ignoreCase = true) -> credit += amt
+                    else -> cash += amt
+                }
+            }
+
+            val refills = try {
+                if (stationId > 0) api.getFuelRefillsByStation("eq.$stationId") else api.getAllFuelRefills()
+            } catch (_: Exception) {
+                emptyList()
+            }.filter { r ->
+                (fuelTypeId == null || r.fuelTypeId == null || r.fuelTypeId == fuelTypeId) &&
+                    (openMs <= 0L || parseIsoTimestampMs(r.deliveryDate ?: r.createdAt) >= openMs)
+            }
+
+            val midShiftRefillSum = refills.sumOf { it.quantityLiters }
+            val latestRefillCode = refills.firstOrNull()?.refillCode
+
+            val cleanPosLiters = kotlin.math.round(posLiters * 100.0) / 100.0
+            val autoCloseMeter = kotlin.math.round((shift.openingReading + cleanPosLiters) * 100.0) / 100.0
+            val openDip = shift.openingDipstickReading ?: 0.0
+            val expectedCloseDip = if (openDip > 0.0 || midShiftRefillSum > 0.0) {
+                maxOf(0.0, kotlin.math.round((openDip + midShiftRefillSum - cleanPosLiters) * 100.0) / 100.0)
+            } else 0.0
+
+            Result.success(
+                CloseShiftBaseline(
+                    posSalesCount = shiftSales.size,
+                    posRecordedLiters = cleanPosLiters,
+                    posTotalAmount = kotlin.math.round(posTotal * 100.0) / 100.0,
+                    mpesaSales = kotlin.math.round(mpesa * 100.0) / 100.0,
+                    creditSales = kotlin.math.round(credit * 100.0) / 100.0,
+                    cashSales = kotlin.math.round(cash * 100.0) / 100.0,
+                    autoClosingMeter = autoCloseMeter,
+                    expectedClosingDipLiters = expectedCloseDip,
+                    midShiftRefillsLiters = kotlin.math.round(midShiftRefillSum * 100.0) / 100.0,
+                    latestMidShiftRefillCode = latestRefillCode,
+                    exactFuelPrice = resolvedFuelPrice
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Failed computing close shift baseline: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
     // ==================== Stations ====================
     suspend fun getStations(): Result<List<StationResponse>> = withContext(Dispatchers.IO) {
         try {
@@ -1496,6 +1789,62 @@ class SupabaseApiService @Inject constructor(
             Result.success(customers)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching credit customers: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Increment a credit customer's outstanding_balance in Supabase when a credit sale is recorded.
+     * Re-reads the live customer record first so concurrent payments/sales aren't overwritten.
+     */
+    suspend fun addCreditSaleDebt(
+        customerId: Int?,
+        customerIdentifier: String,
+        amountAdded: Double
+    ): Result<Double> = withContext(Dispatchers.IO) {
+        try {
+            if (amountAdded <= 0.0) return@withContext Result.success(0.0)
+
+            val normalizedInput = customerIdentifier.trim()
+            val normalizedDigits = normalizedInput.replace(Regex("[^0-9]"), "")
+            val customers = api.getCreditCustomers(isActive = "eq.true")
+
+            val matched = customers.firstOrNull { customer ->
+                if (customerId != null && customer.creditCustomerId == customerId) return@firstOrNull true
+                val custName = customer.customerName.trim()
+                val custPhone = (customer.phone ?: "").replace(Regex("[^0-9]"), "")
+                custName.equals(normalizedInput, ignoreCase = true) ||
+                    (normalizedInput.length >= 10 && custName.take(20).equals(normalizedInput.take(20), ignoreCase = true)) ||
+                    (normalizedDigits.length >= 9 && custPhone.endsWith(normalizedDigits.takeLast(9)))
+            } ?: return@withContext Result.failure(
+                Exception("Customer '$normalizedInput' is not registered in credit_customers")
+            )
+
+            val previousBalance = matched.outstandingBalance ?: 0.0
+            val newBalance = previousBalance + amountAdded
+            val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.format(java.util.Date())
+
+            val updated = api.updateCreditCustomer(
+                creditCustomerId = "eq.${matched.creditCustomerId}",
+                updateData = mapOf(
+                    "outstanding_balance" to newBalance,
+                    "updated_at" to nowIso
+                )
+            )
+            val savedBalance = updated.firstOrNull()?.outstandingBalance ?: newBalance
+            Log.d(
+                TAG,
+                "✅ Updated credit debt for ${matched.customerName.trim()} (#${matched.creditCustomerId}): $previousBalance -> $savedBalance"
+            )
+            Result.success(savedBalance)
+        } catch (e: retrofit2.HttpException) {
+            val errorBody = e.response()?.errorBody()?.string() ?: e.message()
+            Log.e(TAG, "❌ HTTP ${e.code()} updating credit_customers debt: $errorBody")
+            Result.failure(Exception("HTTP ${e.code()}: $errorBody"))
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error updating credit customer debt: ${e.message}")
             Result.failure(e)
         }
     }

@@ -36,17 +36,25 @@ data class AttendantDashboardUiState(
     val showStartShiftDialog: Boolean = false,
     val showCloseShiftDialog: Boolean = false,
     val isShiftLoading: Boolean = false,
-    // Start shift form
+    // Start shift form — dual Automatic System Baseline vs Physical Readings
     val selectedPumpId: Int = 0,
     val selectedShiftId: Int = 0,
-    val openingReading: String = "",          // Litres meter reading at shift start
-    val openingSalesReading: String = "",     // Sales (KES) meter reading at shift start
-    val openingDipReading: String = "",       // Dip/tank level reading at shift start
+    val openingReading: String = "",          // Physical Litres meter reading at shift start
+    val openingSalesReading: String = "",     // Physical Sales (KES) meter reading at shift start
+    val openingDipReading: String = "",       // Physical Dip/tank level reading at shift start
+    val openingCashFloat: String = "0",       // Physical Cash Float at shift start
+    val fuelPricePerLiter: Double = 0.0,      // Locked unrounded tariff per liter
+    val openingAuditNote: String = "",
+    val baseline: StartShiftBaseline? = null,
+    val isLoadingBaseline: Boolean = false,
     // Close shift form — per pump
     val selectedPumpShiftToClose: PumpShiftResponse? = null,
     val closingReading: String = "",
     val closingSalesReading: String = "",     // Sales (KES) meter reading at shift end
     val closingDipReading: String = "",       // Dip/tank level reading at shift end
+    val closingCashFloat: String = "0",
+    val closeAuditNote: String = "",
+    val closeBaseline: CloseShiftBaseline? = null,
     val totalSalesAmount: String = "",
     val amountReceived: String = "",
     val shiftMpesaSales: Double = 0.0,
@@ -221,6 +229,13 @@ class AttendantDashboardViewModel @Inject constructor(
             selectedPumpId = 0,
             selectedShiftId = 0,
             openingReading = "",
+            openingSalesReading = "",
+            openingDipReading = "",
+            openingCashFloat = "0",
+            fuelPricePerLiter = 0.0,
+            openingAuditNote = "",
+            baseline = null,
+            isLoadingBaseline = false,
             customOpeningHour = -1,
             customOpeningMinute = -1
         ) }
@@ -235,7 +250,12 @@ class AttendantDashboardViewModel @Inject constructor(
             showCloseShiftDialog = true,
             selectedPumpShiftToClose = pumpShift,
             error = null, successMessage = null,
-            closingReading = "",
+            closingReading = formatPlainDecimal(pumpShift.openingReading),
+            closingSalesReading = "",
+            closingDipReading = "",
+            closingCashFloat = formatPlainDecimal(pumpShift.openingCashFloat ?: 0.0),
+            closeAuditNote = "",
+            closeBaseline = null,
             totalSalesAmount = "",
             amountReceived = "",
             shiftExpenses = "",
@@ -256,6 +276,11 @@ class AttendantDashboardViewModel @Inject constructor(
             showCloseShiftDialog = false,
             selectedPumpShiftToClose = null,
             closingReading = "",
+            closingSalesReading = "",
+            closingDipReading = "",
+            closingCashFloat = "0",
+            closeAuditNote = "",
+            closeBaseline = null,
             totalSalesAmount = "",
             amountReceived = "",
             shiftExpenses = "",
@@ -265,7 +290,54 @@ class AttendantDashboardViewModel @Inject constructor(
     }
 
     fun updateSelectedPump(pumpId: Int) {
-        _uiState.update { it.copy(selectedPumpId = pumpId) }
+        _uiState.update { it.copy(selectedPumpId = pumpId, isLoadingBaseline = true, error = null) }
+        val state = _uiState.value
+        val pump = state.pumps.find { it.pumpId == pumpId } ?: return
+        val stationId = if (state.assignedStationId > 0) state.assignedStationId else (pump.stationId ?: 0)
+        viewModelScope.launch {
+            val res = apiService.getStartShiftBaseline(stationId, pumpId, pump.fuelTypeId)
+            res.onSuccess { b ->
+                _uiState.update { cur ->
+                    if (cur.selectedPumpId != pumpId) cur
+                    else cur.copy(
+                        baseline = b,
+                        isLoadingBaseline = false,
+                        fuelPricePerLiter = b.exactFuelPrice,
+                        openingReading = formatPlainDecimal(b.autoOpeningMeter),
+                        openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
+                        openingCashFloat = formatPlainDecimal(b.autoCashFloat),
+                        openingSalesReading = formatPlainDecimal(b.autoSalesDisplay)
+                    )
+                }
+            }.onFailure {
+                _uiState.update { cur -> cur.copy(isLoadingBaseline = false) }
+            }
+        }
+    }
+
+    fun syncPhysicalToAuto() {
+        val b = _uiState.value.baseline ?: return
+        _uiState.update {
+            it.copy(
+                openingReading = formatPlainDecimal(b.autoOpeningMeter),
+                openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
+                openingCashFloat = formatPlainDecimal(b.autoCashFloat),
+                openingSalesReading = formatPlainDecimal(b.autoSalesDisplay)
+            )
+        }
+    }
+
+    fun updateOpeningCashFloat(value: String) {
+        _uiState.update { it.copy(openingCashFloat = value) }
+    }
+
+    fun updateOpeningAuditNote(value: String) {
+        _uiState.update { it.copy(openingAuditNote = value) }
+    }
+
+    private fun formatPlainDecimal(v: Double): String {
+        if (v == 0.0) return "0"
+        return java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
     }
 
     fun updateSelectedShift(shiftId: Int) {
@@ -308,6 +380,27 @@ class AttendantDashboardViewModel @Inject constructor(
         _uiState.update { it.copy(shiftExpenses = value) }
     }
 
+    fun updateClosingCashFloat(value: String) {
+        _uiState.update { it.copy(closingCashFloat = value) }
+    }
+
+    fun updateCloseAuditNote(value: String) {
+        _uiState.update { it.copy(closeAuditNote = value) }
+    }
+
+    fun syncClosePhysicalToExpected() {
+        val shift = _uiState.value.selectedPumpShiftToClose ?: _uiState.value.activeShift ?: return
+        val b = _uiState.value.closeBaseline ?: return
+        _uiState.update {
+            it.copy(
+                closingReading = formatPlainDecimal(if (b.posRecordedLiters > 0.0) b.autoClosingMeter else shift.openingReading),
+                closingDipReading = if (b.expectedClosingDipLiters > 0.0) formatPlainDecimal(b.expectedClosingDipLiters) else it.closingDipReading,
+                closingCashFloat = formatPlainDecimal(shift.openingCashFloat ?: 0.0),
+                totalSalesAmount = if (b.posTotalAmount > 0.0) formatPlainDecimal(b.posTotalAmount) else it.totalSalesAmount
+            )
+        }
+    }
+
     fun updateCustomOpeningTime(hour: Int, minute: Int) {
         _uiState.update { it.copy(customOpeningHour = hour, customOpeningMinute = minute) }
     }
@@ -326,69 +419,38 @@ class AttendantDashboardViewModel @Inject constructor(
 
     private fun loadShiftSalesData() {
         val shift = _uiState.value.selectedPumpShiftToClose ?: _uiState.value.activeShift ?: return
+        val pump = _uiState.value.pumps.find { it.pumpId == shift.pumpId }
         Log.d(TAG, "📊 loadShiftSalesData() called for pumpShiftId=${shift.pumpShiftId}, pumpId=${shift.pumpId}")
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingShiftSales = true) }
             try {
-                // ── Fetch ALL sales for THIS specific pump shift by pump_shift_id ──
-                val shiftSales = try {
-                    val result = apiService.getSalesByPumpShift(shift.pumpShiftId)
-                    if (result.isSuccess) {
-                        val sales = result.getOrNull() ?: emptyList()
-                        Log.d(TAG, "✅ getSalesByPumpShift returned ${sales.size} sales")
-                        sales.forEach { sale ->
-                            Log.d(TAG, "  → Sale ${sale.saleIdNo}: amount=${sale.amount}, paymentMethod='${sale.paymentMethod}', status='${sale.transactionStatus}'")
-                        }
-                        sales
-                    } else {
-                        Log.e(TAG, "❌ getSalesByPumpShift failed: ${result.exceptionOrNull()?.message}")
-                        emptyList()
+                val res = apiService.getCloseShiftBaseline(shift, pump?.fuelTypeId, _uiState.value.assignedStationId)
+                res.onSuccess { b ->
+                    _uiState.update { state ->
+                        val suggestedMeter = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingMeter)
+                        else state.closingReading.ifEmpty { formatPlainDecimal(shift.openingReading) }
+                        val suggestedDip = if (state.closingDipReading.isEmpty() && b.expectedClosingDipLiters > 0.0)
+                            formatPlainDecimal(b.expectedClosingDipLiters)
+                        else state.closingDipReading
+                        val suggestedTotal = if (state.totalSalesAmount.isEmpty() && b.posTotalAmount > 0.0)
+                            formatPlainDecimal(b.posTotalAmount)
+                        else state.totalSalesAmount
+
+                        state.copy(
+                            closeBaseline = b,
+                            shiftMpesaSales = b.mpesaSales,
+                            shiftCreditSales = b.creditSales,
+                            shiftCashSales = b.cashSales,
+                            shiftTotalSales = b.posTotalAmount,
+                            shiftLitersSold = b.posRecordedLiters,
+                            closingReading = suggestedMeter,
+                            closingDipReading = suggestedDip,
+                            totalSalesAmount = suggestedTotal,
+                            isLoadingShiftSales = false
+                        )
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "❌ Error fetching shift sales: ${e.message}", e)
-                    emptyList()
-                }
-
-                if (shiftSales.isNotEmpty()) {
-                    val totalSales = shiftSales.sumOf { it.amount }
-
-                    // ── Split by payment_method ──
-                    val mpesaTotal = shiftSales
-                        .filter { it.paymentMethod.equals("mpesa", ignoreCase = true) }
-                        .sumOf { it.amount }
-                    val creditTotal = shiftSales
-                        .filter { it.paymentMethod.equals("credit", ignoreCase = true) }
-                        .sumOf { it.amount }
-                    val cashTotal = shiftSales
-                        .filter { it.paymentMethod.equals("cash", ignoreCase = true) }
-                        .sumOf { it.amount }
-
-                    Log.d(TAG, "📊 Computed: Total=$totalSales, Mpesa=$mpesaTotal, Credit=$creditTotal, Cash=$cashTotal")
-
-                    _uiState.update { state -> state.copy(
-                        shiftMpesaSales = mpesaTotal,
-                        shiftCreditSales = creditTotal,
-                        shiftCashSales = cashTotal,
-                        shiftTotalSales = totalSales,
-                        totalSalesAmount = if (state.totalSalesAmount.isEmpty()) {
-                            if (totalSales > 0) String.format("%.2f", totalSales) else ""
-                        } else state.totalSalesAmount,
-                        isLoadingShiftSales = false
-                    ) }
-                } else {
-                    // Fallback: use the shift's own stored totals if no sale records found
-                    Log.d(TAG, "⚠️ No sales records found — using shift stored values: mpesa=${shift.totalMpesaSales}, cash=${shift.totalCashSales}, total=${shift.totalSales}")
-                    _uiState.update { state -> state.copy(
-                        shiftMpesaSales = shift.totalMpesaSales ?: 0.0,
-                        shiftCreditSales = 0.0,
-                        shiftCashSales = shift.totalCashSales ?: 0.0,
-                        shiftTotalSales = shift.totalSales ?: 0.0,
-                        totalSalesAmount = if (state.totalSalesAmount.isEmpty()) {
-                            val t = shift.totalSales ?: 0.0
-                            if (t > 0) String.format("%.2f", t) else ""
-                        } else state.totalSalesAmount,
-                        isLoadingShiftSales = false
-                    ) }
+                }.onFailure {
+                    _uiState.update { it.copy(isLoadingShiftSales = false) }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Error in loadShiftSalesData: ${e.message}", e)
@@ -435,7 +497,39 @@ class AttendantDashboardViewModel @Inject constructor(
             _uiState.update { it.copy(isShiftLoading = true, error = null) }
             try {
                 val openTimeStr = buildCustomTime(state.customOpeningHour, state.customOpeningMinute)
-                Log.d(TAG, "Opening shift: pump=${state.selectedPumpId}, shift=${state.selectedShiftId}, attendant=$userId, station=$stationId, reading=$reading, time=$openTimeStr")
+                val physicalDip = state.openingDipReading.toDoubleOrNull() ?: (state.baseline?.autoOpeningDipLiters ?: 0.0)
+                val physicalFloat = state.openingCashFloat.toDoubleOrNull() ?: 0.0
+                val physicalSalesDisp = state.openingSalesReading.toDoubleOrNull() ?: 0.0
+                val exactRate = state.fuelPricePerLiter.takeIf { it > 0.0 } ?: (state.baseline?.exactFuelPrice ?: 0.0)
+                val b = state.baseline
+                val autoMeter = b?.autoOpeningMeter ?: 0.0
+                val autoDip = b?.autoOpeningDipLiters ?: 0.0
+                val autoFloat = b?.autoCashFloat ?: 0.0
+                val autoSalesDisp = b?.autoSalesDisplay ?: 0.0
+
+                val auditJson = org.json.JSONObject().apply {
+                    put("version", 1)
+                    put("autoMeter", autoMeter)
+                    put("physicalMeter", reading)
+                    put("meterDiff", reading - autoMeter)
+                    put("autoDipLiters", autoDip)
+                    put("physicalDipLiters", physicalDip)
+                    put("dipDiffLiters", physicalDip - autoDip)
+                    put("autoCashFloat", autoFloat)
+                    put("physicalCashFloat", physicalFloat)
+                    put("floatDiff", physicalFloat - autoFloat)
+                    put("autoSalesDisplay", autoSalesDisp)
+                    put("physicalSalesDisplay", physicalSalesDisp)
+                    put("salesDisplayDiff", physicalSalesDisp - autoSalesDisp)
+                    put("exactFuelPrice", exactRate)
+                    put("baselineSource", b?.let { "${it.dipAnchorLabel} (${it.dipAnchorLiters} L) + Refills (${it.refillsSinceAnchor} L) - Sales (${it.salesSinceAnchor} L)" } ?: "Mobile Start")
+                    if (!b?.latestRefillCode.isNullOrBlank()) put("latestRefillCode", b?.latestRefillCode)
+                    put("recordedAt", openTimeStr)
+                }
+                val extraNote = state.openingAuditNote.trim()
+                val handoverPayload = if (extraNote.isNotEmpty()) "[OPEN_AUDIT]${auditJson}[/OPEN_AUDIT]\n$extraNote" else "[OPEN_AUDIT]${auditJson}[/OPEN_AUDIT]"
+
+                Log.d(TAG, "Opening shift: pump=${state.selectedPumpId}, shift=${state.selectedShiftId}, attendant=$userId, station=$stationId, meter=$reading (auto=$autoMeter), dip=$physicalDip (auto=$autoDip)")
 
                 val request = OpenShiftRequest(
                     pumpId = state.selectedPumpId,
@@ -443,24 +537,28 @@ class AttendantDashboardViewModel @Inject constructor(
                     attendantId = userId,
                     stationId = stationId,
                     openingReading = reading,
-                    openingTime = openTimeStr
+                    openingTime = openTimeStr,
+                    openingCashFloat = physicalFloat,
+                    openingDipstickReading = physicalDip,
+                    openingSalesAmount = physicalSalesDisp,
+                    fuelPricePerLiter = exactRate,
+                    handoverNotes = handoverPayload
                 )
                 val result = apiService.openShift(request)
                 if (result.isSuccess) {
                     val pumpName = state.pumps.find { it.pumpId == state.selectedPumpId }?.pumpName ?: "Pump"
-                    // Save opening dip reading if provided
-                    val dipVal = state.openingDipReading.toDoubleOrNull()
-                    if (dipVal != null && dipVal > 0) {
+                    if (physicalDip > 0 || autoDip > 0) {
                         val pump = state.pumps.find { it.pumpId == state.selectedPumpId }
                         val fuelTypeId = pump?.fuelTypeId ?: 1
+                        val dipDiff = physicalDip - autoDip
                         try {
                             apiService.saveDipReading(DipReadingRequest(
                                 stationId = stationId ?: state.assignedStationId,
                                 fuelTypeId = fuelTypeId,
-                                readingLiters = dipVal,
+                                readingLiters = physicalDip,
                                 readingType = "shift_open",
                                 recordedBy = userId,
-                                notes = "Opening dip for $pumpName"
+                                notes = "Shift open $pumpName: Physical $physicalDip L vs Auto $autoDip L (Diff ${if (dipDiff >= 0) "+" else ""}${String.format(Locale.US, "%.2f", dipDiff)} L)"
                             ))
                         } catch (_: Exception) { /* non-critical */ }
                     }
@@ -472,7 +570,11 @@ class AttendantDashboardViewModel @Inject constructor(
                         selectedShiftId = 0,
                         openingReading = "",
                         openingSalesReading = "",
-                        openingDipReading = ""
+                        openingDipReading = "",
+                        openingCashFloat = "0",
+                        fuelPricePerLiter = 0.0,
+                        openingAuditNote = "",
+                        baseline = null
                     ) }
                     loadActiveShifts()
                 } else {
@@ -524,9 +626,53 @@ class AttendantDashboardViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isShiftLoading = true, error = null) }
             try {
+                val closeTimeStr = buildCustomTime(state.customClosingHour, state.customClosingMinute)
+                val closingDipVal = state.closingDipReading.toDoubleOrNull()
+                val closingFloatVal = state.closingCashFloat.toDoubleOrNull()
+                val cashVariance = amountReceivedVal - cashSales
+                val b = state.closeBaseline
+                val openDip = shift.openingDipstickReading ?: 0.0
+                val midRefills = b?.midShiftRefillsLiters ?: 0.0
+                val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) {
+                    maxOf(0.0, openDip + midRefills - totalLiters)
+                } else 0.0
+                val tankVariance = if (closingDipVal != null && (openDip > 0.0 || midRefills > 0.0)) {
+                    closingDipVal - expectedCloseDip
+                } else 0.0
+
+                val closeAuditJson = org.json.JSONObject().apply {
+                    put("version", 1)
+                    put("autoClosingMeter", b?.autoClosingMeter ?: (shift.openingReading + state.shiftLitersSold))
+                    put("physicalClosingMeter", closingReadingVal)
+                    put("meterSoldLiters", totalLiters)
+                    put("posRecordedLiters", b?.posRecordedLiters ?: state.shiftLitersSold)
+                    put("meterVsPosDiffLiters", totalLiters - (b?.posRecordedLiters ?: state.shiftLitersSold))
+                    put("expectedClosingDipLiters", expectedCloseDip)
+                    put("physicalClosingDipLiters", closingDipVal ?: 0.0)
+                    put("tankVarianceLiters", tankVariance)
+                    put("midShiftRefillsLiters", midRefills)
+                    put("posSalesCount", b?.posSalesCount ?: 0)
+                    put("posTotalAmount", b?.posTotalAmount ?: state.shiftTotalSales)
+                    put("declaredTotalSales", totalSalesVal)
+                    put("expectedCashSales", cashSales)
+                    put("physicalCashCollected", amountReceivedVal)
+                    put("cashVariance", cashVariance)
+                    put("exactFuelPrice", b?.exactFuelPrice ?: (shift.fuelPricePerLiter ?: 0.0))
+                    put("recordedAt", closeTimeStr)
+                }
+
+                val preservedOpenAudit = Regex("\\[OPEN_AUDIT][\\s\\S]*?\\[/OPEN_AUDIT]")
+                    .find(shift.handoverNotes ?: "")?.value
+                val noteRemark = state.closeAuditNote.trim()
+                val handoverMerged = listOfNotNull(
+                    preservedOpenAudit,
+                    "[CLOSE_AUDIT]${closeAuditJson}[/CLOSE_AUDIT]",
+                    noteRemark.ifEmpty { null }
+                ).joinToString("\n")
+
                 val request = CloseShiftRequest(
                     closingReading = closingReadingVal,
-                    closingTime = buildCustomTime(state.customClosingHour, state.customClosingMinute),
+                    closingTime = closeTimeStr,
                     amountReceived = amountReceivedVal,
                     totalLiters = totalLiters,
                     totalSales = totalSalesVal,
@@ -534,12 +680,16 @@ class AttendantDashboardViewModel @Inject constructor(
                     mpesaSales = state.shiftMpesaSales,
                     creditSales = state.shiftCreditSales,
                     shiftExpenses = shiftExpensesVal,
+                    closingDipstickReading = closingDipVal,
+                    closingCashFloat = closingFloatVal,
+                    actualCashCollected = amountReceivedVal,
+                    cashVariance = cashVariance,
+                    handoverNotes = handoverMerged,
                     isClosed = true
                 )
                 val result = apiService.closeShift(shift.pumpShiftId, request)
                 if (result.isSuccess) {
                     // Save closing dip reading if provided
-                    val closingDipVal = state.closingDipReading.toDoubleOrNull()
                     if (closingDipVal != null && closingDipVal > 0) {
                         val pump = state.pumps.find { it.pumpId == shift.pumpId }
                         val fuelTypeId = pump?.fuelTypeId ?: 1
@@ -551,7 +701,7 @@ class AttendantDashboardViewModel @Inject constructor(
                                 readingLiters = closingDipVal,
                                 readingType = "shift_close",
                                 recordedBy = currentUserId ?: 0,
-                                notes = "Closing dip for $pumpName"
+                                notes = "Close $pumpName: Physical $closingDipVal L vs Expected $expectedCloseDip L (Var ${if (tankVariance >= 0) "+" else ""}${String.format(Locale.US, "%.2f", tankVariance)} L)"
                             ))
                         } catch (_: Exception) { /* non-critical */ }
                     }
@@ -559,10 +709,13 @@ class AttendantDashboardViewModel @Inject constructor(
                         isShiftLoading = false,
                         showCloseShiftDialog = false,
                         selectedPumpShiftToClose = null,
-                        successMessage = "✅ $pumpName closed! Cash: KES ${String.format("%,.0f", cashSales)}",
+                        successMessage = "✅ $pumpName closed! Expected Cash: KES ${String.format("%,.0f", cashSales)}",
                         closingReading = "",
                         closingSalesReading = "",
                         closingDipReading = "",
+                        closingCashFloat = "0",
+                        closeAuditNote = "",
+                        closeBaseline = null,
                         totalSalesAmount = "",
                         amountReceived = "",
                         shiftMpesaSales = 0.0,
