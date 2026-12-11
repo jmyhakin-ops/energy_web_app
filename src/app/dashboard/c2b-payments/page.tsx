@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useEffect, useMemo, useCallback } from "react"
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Link from "next/link"
 import {
   BarChart3,
@@ -11,7 +11,9 @@ import {
   FileSpreadsheet,
   Filter,
   Fuel,
+  GitBranch,
   Hash,
+  Landmark,
   Link2Off,
   Printer,
   Radio,
@@ -21,6 +23,7 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   UserCheck,
   Wallet,
 } from "lucide-react"
@@ -31,14 +34,22 @@ import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
+  DEFAULT_CREDITOR_C2B_SETTINGS,
+  loadCreditorC2BSettings,
+  saveCreditorC2BSettings,
+  type CreditorC2BSettings,
+} from "@/lib/creditor-c2b-settings"
+import {
   buildAttendantC2BRollups,
-    buildDailyC2BFlow,
+  buildDailyC2BFlow,
   buildStationTillRollups,
   c2bHostClient,
   enrichC2BTransactions,
   matchesC2BSearch,
   nairobiDateDaysAgo,
   type C2BAttendantAssignmentMeta,
+  type C2BCreditCustomerMeta,
+  type C2BCreditPaymentMeta,
   type C2BFuelTypeMeta,
   type C2BPumpMeta,
   type C2BSaleMeta,
@@ -48,6 +59,7 @@ import {
   type C2BUserMeta,
   type CreateSaleLinkPayload,
   type EnrichedC2BTransaction,
+  type SplitAllocationInput,
 } from "@/components/c2b-payments/c2b-intelligence"
 import {
   AttendantC2BLeaderboardCard,
@@ -55,6 +67,7 @@ import {
   C2BFlowTrendChart,
   C2BInspectorModal,
   TillDistributionCard,
+  type RelinkShiftHint,
 } from "@/components/c2b-payments/c2b-visuals"
 import {
   C2BMassiveDataGrid,
@@ -78,6 +91,26 @@ export default function C2BPaymentsPage() {
   const [attendantAssignments, setAttendantAssignments] = useState<C2BAttendantAssignmentMeta[]>([])
   const [sales, setSales] = useState<C2BSaleMeta[]>([])
   const [users, setUsers] = useState<C2BUserMeta[]>([])
+  const [creditors, setCreditors] = useState<C2BCreditCustomerMeta[]>([])
+  const [creditPayments, setCreditPayments] = useState<C2BCreditPaymentMeta[]>([])
+
+  const [creditorSettings, setCreditorSettings] = useState<CreditorC2BSettings>(DEFAULT_CREDITOR_C2B_SETTINGS)
+  const [relinkHintsByReceipt, setRelinkHintsByReceipt] = useState<Record<string, RelinkShiftHint>>({})
+  const [autoSettlingCreditors, setAutoSettlingCreditors] = useState(false)
+  const manuallyUnlinkedRef = useRef<Set<string>>(new Set())
+  const autoSettlingRunRef = useRef(false)
+
+  useEffect(() => {
+    setCreditorSettings(loadCreditorC2BSettings())
+  }, [])
+
+  const updateCreditorSettings = (patch: Partial<CreditorC2BSettings>) => {
+    setCreditorSettings((prev) => {
+      const next = { ...prev, ...patch }
+      saveCreditorC2BSettings(next)
+      return next
+    })
+  }
 
   // Exact live DB totals from Safaricom C2B host
   const [dbTotals, setDbTotals] = useState({ totalUnlinked: 0, totalLinked: 0 })
@@ -192,6 +225,8 @@ export default function C2BPaymentsPage() {
           attAssignRes,
           saleRes,
           usrRes,
+          credRes,
+          credPayRes,
         ] = await Promise.all([
           pxUnlinkedQ,
           pxLinkedQ,
@@ -234,6 +269,16 @@ export default function C2BPaymentsPage() {
             .select("user_id, full_name, role_id, is_active")
             .eq("is_active", true)
             .order("full_name"),
+          supabase
+            .from("credit_customers")
+            .select("credit_customer_id, customer_name, phone, email, outstanding_balance, credit_limit, is_active")
+            .eq("is_active", true)
+            .order("customer_name"),
+          supabase
+            .from("credit_payments")
+            .select("credit_payment_id, credit_customer_id, amount, payment_method, reference_number, notes, received_by, created_at")
+            .order("created_at", { ascending: false })
+            .limit(1000),
         ])
 
         const liveRows: C2BTransactionRaw[] = [
@@ -271,6 +316,8 @@ export default function C2BPaymentsPage() {
         setAttendantAssignments((attAssignRes.data as C2BAttendantAssignmentMeta[]) || [])
         setSales((saleRes.data as C2BSaleMeta[]) || [])
         setUsers((usrRes.data as C2BUserMeta[]) || [])
+        setCreditors((credRes.data as C2BCreditCustomerMeta[]) || [])
+        setCreditPayments((credPayRes.data as C2BCreditPaymentMeta[]) || [])
         setLastSyncedAt(
           new Date().toLocaleTimeString("en-KE", {
             timeZone: "Africa/Nairobi",
@@ -302,7 +349,7 @@ export default function C2BPaymentsPage() {
     return () => clearInterval(interval)
   }, [livePoll, fetchData])
 
-  // Enrich callbacks with Station, Pump, Fuel, Shift & Pump Attendant metadata
+  // Enrich callbacks with Station, Pump, Fuel, Shift, Attendant & Saved Creditor metadata
   const enrichedAll = useMemo(
     () =>
       enrichC2BTransactions({
@@ -313,9 +360,16 @@ export default function C2BPaymentsPage() {
         shifts,
         sales,
         users,
+        creditors,
+        creditPayments,
       }),
-    [rawTransactions, stations, pumps, fuelTypes, shifts, sales, users]
+    [rawTransactions, stations, pumps, fuelTypes, shifts, sales, users, creditors, creditPayments]
   )
+
+  // Keep open Inspector modal synced with live updates
+  useEffect(() => {
+    setInspectTxn((prev) => (prev ? enrichedAll.find((x) => x.id === prev.id) ?? prev : null))
+  }, [enrichedAll])
 
   // Client filtering using Nairobi EAT date keys + Station + Attendant + Amount + Receipt + Search
   const filteredBase = useMemo(() => {
@@ -367,6 +421,7 @@ export default function C2BPaymentsPage() {
 
   const stats = useMemo(() => {
     const unlinked = filteredBase.filter((t) => !t.isLinked)
+    const creditorPending = unlinked.filter((t) => Boolean(t.matchedCreditor))
     const linked = filteredBase.filter((t) => t.isLinked)
     const totalKes = filteredBase.reduce((s, t) => s + t.amountKes, 0)
     const unlinkedKes = unlinked.reduce((s, t) => s + t.amountKes, 0)
@@ -380,6 +435,7 @@ export default function C2BPaymentsPage() {
     return {
       totalCount: filteredBase.length,
       unlinkedCount: unlinked.length,
+      creditorPendingCount: creditorPending.length,
       linkedCount: linked.length,
       totalKes,
       unlinkedKes,
@@ -408,26 +464,28 @@ export default function C2BPaymentsPage() {
     [dailyFlow, filteredBase, tillRollups]
   )
 
-  // ===== SHARED APK-EXACT DATABASE SAVE: CREATE POS SALE + MARK C2B LINKED =====
-  const createPosSaleAndMarkLinked = async (
+  // ===== SHARED APK-EXACT DATABASE SAVE: INSERT POS SALE ROW & MARK C2B LINKED =====
+  const insertPosSaleRow = async (
     txn: EnrichedC2BTransaction,
     payload: CreateSaleLinkPayload,
+    amountKes: number,
     resolvedShiftId: number,
     isTargetShiftClosed: boolean,
     receiptNumStart: number
-  ): Promise<{ saleId: number; saleIdNo: string }> => {
+  ): Promise<{ saleId: number; saleIdNo: string; usedReceiptNum: number }> => {
     if (!supabase) throw new Error("Database not configured")
 
     const nowIso = new Date().toISOString()
-    const litersSold = payload.pricePerLiter > 0 ? txn.amountKes / payload.pricePerLiter : 0
+    const litersSold = payload.pricePerLiter > 0 ? amountKes / payload.pricePerLiter : 0
     const customerMobile = (txn.rawPhone || txn.phoneDisplay || "C2B").slice(0, 20)
 
     let createdSale: { sale_id: number; sale_id_no: string } | null = null
-    let currentNum = receiptNumStart
+    let usedNum = receiptNumStart
     let lastError: unknown = null
 
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const candidateReceipt = `RCP-${String(currentNum + attempt).padStart(5, "0")}`
+    for (let attempt = 0; attempt < 6; attempt++) {
+      usedNum = receiptNumStart + attempt
+      const candidateReceipt = `RCP-${String(usedNum).padStart(5, "0")}`
       const { data: inserted, error: insertErr } = await supabase
         .from("sales")
         .insert({
@@ -435,14 +493,14 @@ export default function C2BPaymentsPage() {
           pump_shift_id: resolvedShiftId,
           pump_id: payload.pumpId,
           attendant_id: payload.attendantId,
-          amount: txn.amountKes,
+          amount: amountKes,
           customer_mobile_no: customerMobile,
           transaction_status: "M-PESA",
           station_id: payload.stationId,
           fuel_type_id: payload.fuelTypeId,
           liters_sold: litersSold,
           price_per_liter: payload.pricePerLiter,
-          total_amount: txn.amountKes,
+          total_amount: amountKes,
           payment_method: "mpesa",
           sale_time: nowIso,
           mpesa_receipt_number: txn.receipt.slice(0, 20),
@@ -479,13 +537,23 @@ export default function C2BPaymentsPage() {
         await supabase
           .from("pump_shifts")
           .update({
-            mpesa_sales: Number(shiftNow.mpesa_sales || 0) + txn.amountKes,
-            total_sales: Number(shiftNow.total_sales || 0) + txn.amountKes,
+            mpesa_sales: Number(shiftNow.mpesa_sales || 0) + amountKes,
+            total_sales: Number(shiftNow.total_sales || 0) + amountKes,
             total_liters: Number(shiftNow.total_liters || 0) + litersSold,
           })
           .eq("pump_shift_id", resolvedShiftId)
       }
     }
+
+    return { saleId: createdSale.sale_id, saleIdNo: createdSale.sale_id_no, usedReceiptNum: usedNum }
+  }
+
+  const markC2BReceiptLinked = async (
+    txn: EnrichedC2BTransaction,
+    opts: { linkedSaleId: number | null; linkedBy: number | null }
+  ) => {
+    if (!supabase) throw new Error("Database not configured")
+    const nowIso = new Date().toISOString()
 
     // 1. Mark linked on live Daraja host WITHOUT linked_sale_id (exact APK SupabaseApiService.kt line 2583 pattern)
     const { error: pxErr } = await c2bHostClient
@@ -499,13 +567,30 @@ export default function C2BPaymentsPage() {
       .from("c2b_transactions")
       .update({
         is_linked: true,
-        linked_sale_id: createdSale.sale_id,
+        linked_sale_id: opts.linkedSaleId,
         linked_at: nowIso,
-        linked_by: payload.attendantId,
+        linked_by: opts.linkedBy,
       })
       .eq("mpesa_receipt", txn.receipt)
+  }
 
-    return { saleId: createdSale.sale_id, saleIdNo: createdSale.sale_id_no }
+  const createPosSaleAndMarkLinked = async (
+    txn: EnrichedC2BTransaction,
+    payload: CreateSaleLinkPayload,
+    resolvedShiftId: number,
+    isTargetShiftClosed: boolean,
+    receiptNumStart: number
+  ): Promise<{ saleId: number; saleIdNo: string }> => {
+    const saved = await insertPosSaleRow(
+      txn,
+      payload,
+      txn.amountKes,
+      resolvedShiftId,
+      isTargetShiftClosed,
+      receiptNumStart
+    )
+    await markC2BReceiptLinked(txn, { linkedSaleId: saved.saleId, linkedBy: payload.attendantId })
+    return { saleId: saved.saleId, saleIdNo: saved.saleIdNo }
   }
 
   const resolveOrOpenShift = async (
@@ -570,8 +655,162 @@ export default function C2BPaymentsPage() {
       "POS Sale Created & C2B Linked",
       `${saved.saleIdNo} (${txn.receipt}) saved → ${stationLabel} · ${pumpLabel} · ${attLabel}`
     )
+    setRelinkHintsByReceipt((prev) => {
+      const next = { ...prev }
+      delete next[txn.receipt]
+      return next
+    })
     await fetchData(true)
   }
+
+  const handleSplitCreateAndLink = async (txn: EnrichedC2BTransaction, splits: SplitAllocationInput[]) => {
+    if (!supabase) throw new Error("Database not configured")
+    if (splits.length < 1) throw new Error("Add at least one pump allocation")
+
+    const latestCount = await getLatestReceiptCount()
+    let nextNum = latestCount + 1
+    let firstSaleId: number | null = null
+    let firstAttendantId: number | null = null
+    const openedShiftCache = new Map<string, { shiftId: number; isClosed: boolean }>()
+    const summaryParts: string[] = []
+
+    for (const row of splits) {
+      const cacheKey = `${row.pumpId}-${row.attendantId}-${row.shiftOption}`
+      let shiftInfo = openedShiftCache.get(cacheKey)
+      if (!shiftInfo) {
+        shiftInfo = await resolveOrOpenShift(row)
+        openedShiftCache.set(cacheKey, shiftInfo)
+      }
+
+      const saved = await insertPosSaleRow(
+        txn,
+        row,
+        row.amountKes,
+        shiftInfo.shiftId,
+        shiftInfo.isClosed,
+        nextNum
+      )
+      nextNum = saved.usedReceiptNum + 1
+      if (firstSaleId === null) firstSaleId = saved.saleId
+      if (firstAttendantId === null) firstAttendantId = row.attendantId
+
+      const pumpLabel = pumps.find((p) => p.pump_id === row.pumpId)?.pump_name || "Pump"
+      const attLabel = users.find((u) => u.user_id === row.attendantId)?.full_name || "Attendant"
+      summaryParts.push(`${pumpLabel} (${attLabel}: ${formatCurrency(row.amountKes)})`)
+    }
+
+    await markC2BReceiptLinked(txn, { linkedSaleId: firstSaleId, linkedBy: firstAttendantId })
+    setRelinkHintsByReceipt((prev) => {
+      const next = { ...prev }
+      delete next[txn.receipt]
+      return next
+    })
+
+    toast.success(
+      `Split Payment Linked (${splits.length} Receipts)`,
+      `${txn.receipt} split across ${summaryParts.join(" · ")}`
+    )
+    await fetchData(true)
+  }
+
+  const settleCreditorPaymentCore = async (
+    txn: EnrichedC2BTransaction,
+    creditor: C2BCreditCustomerMeta
+  ): Promise<boolean> => {
+    if (!supabase) throw new Error("Database not configured")
+
+    const { data: existingPay } = await supabase
+      .from("credit_payments")
+      .select("credit_payment_id")
+      .eq("reference_number", txn.receipt)
+      .limit(1)
+
+    if (!existingPay || existingPay.length === 0) {
+      const { error: payErr } = await supabase.from("credit_payments").insert({
+        credit_customer_id: creditor.credit_customer_id,
+        amount: txn.amountKes,
+        payment_method: "mpesa",
+        reference_number: txn.receipt,
+        notes: `Web C2B Creditor Settlement (${txn.customerName} · ${txn.phoneDisplay})`,
+        received_by: "Web Office Auto/Creditor Link",
+      })
+      if (payErr) throw payErr
+
+      const { data: custNow } = await supabase
+        .from("credit_customers")
+        .select("outstanding_balance")
+        .eq("credit_customer_id", creditor.credit_customer_id)
+        .single()
+
+      if (custNow) {
+        const nextBalance = Math.max(0, Number(custNow.outstanding_balance || 0) - txn.amountKes)
+        await supabase
+          .from("credit_customers")
+          .update({ outstanding_balance: nextBalance })
+          .eq("credit_customer_id", creditor.credit_customer_id)
+      }
+    }
+
+    await markC2BReceiptLinked(txn, { linkedSaleId: null, linkedBy: null })
+    return !existingPay || existingPay.length === 0
+  }
+
+  const handleSettleCreditor = async (txn: EnrichedC2BTransaction, creditor: C2BCreditCustomerMeta) => {
+    await settleCreditorPaymentCore(txn, creditor)
+    toast.success(
+      "Creditor C2B Payment Settled",
+      `${txn.receipt} (${formatCurrency(txn.amountKes)}) applied to ${creditor.customer_name}`
+    )
+    await fetchData(true)
+  }
+
+  const handleAutoSettleAllCreditors = useCallback(
+    async (silentIfEmpty = false) => {
+      const pending = enrichedAll.filter(
+        (t) => !t.isLinked && t.matchedCreditor && !manuallyUnlinkedRef.current.has(t.receipt)
+      )
+      if (pending.length === 0) {
+        if (!silentIfEmpty) {
+          toast.info("No Pending Creditor Receipts", "All matched creditor C2B receipts are already settled")
+        }
+        return
+      }
+      if (autoSettlingRunRef.current) return
+      autoSettlingRunRef.current = true
+      setAutoSettlingCreditors(true)
+      try {
+        let count = 0
+        for (const txn of pending) {
+          if (!txn.matchedCreditor) continue
+          await settleCreditorPaymentCore(txn, txn.matchedCreditor)
+          count += 1
+        }
+        if (count > 0) {
+          toast.success(
+            `Auto-Settled ${count} Creditor Receipt${count > 1 ? "s" : ""}`,
+            "Applied to creditor debt ledger & removed from pending queue"
+          )
+          await fetchData(true)
+        }
+      } catch (err) {
+        toast.error("Creditor Auto-Settle Error", getErrorMessage(err, "Failed to auto-settle creditor C2B"))
+      } finally {
+        autoSettlingRunRef.current = false
+        setAutoSettlingCreditors(false)
+      }
+    },
+    [enrichedAll, fetchData]
+  )
+
+  useEffect(() => {
+    if (!creditorSettings.autoLinkCreditorC2b || loading) return
+    const hasPending = enrichedAll.some(
+      (t) => !t.isLinked && t.matchedCreditor && !manuallyUnlinkedRef.current.has(t.receipt)
+    )
+    if (hasPending) {
+      handleAutoSettleAllCreditors(true)
+    }
+  }, [creditorSettings.autoLinkCreditorC2b, enrichedAll, loading, handleAutoSettleAllCreditors])
 
   const handleBulkCreateAndLink = async (txns: EnrichedC2BTransaction[], payload: CreateSaleLinkPayload) => {
     const [{ shiftId, isClosed }, latestCount] = await Promise.all([
@@ -624,9 +863,115 @@ export default function C2BPaymentsPage() {
     await fetchData(true)
   }
 
+  const handleReassignSameShift = async (
+    txn: EnrichedC2BTransaction,
+    updates: { saleId: number; newAttendantId: number; shiftId: number | null }[]
+  ) => {
+    if (!supabase) throw new Error("Database not configured")
+    for (const item of updates) {
+      if (!item.saleId || !item.newAttendantId) continue
+      const { error: updErr } = await supabase
+        .from("sales")
+        .update({ attendant_id: item.newAttendantId })
+        .eq("sale_id", item.saleId)
+      if (updErr) throw updErr
+    }
+
+    if (updates[0]?.newAttendantId) {
+      await supabase
+        .from("c2b_transactions")
+        .update({ linked_by: updates[0].newAttendantId })
+        .eq("mpesa_receipt", txn.receipt)
+    }
+
+    const firstAttName =
+      users.find((u) => u.user_id === updates[0]?.newAttendantId)?.full_name || "New Attendant"
+    toast.success(
+      "Same-Shift Attendant Reassigned",
+      `${txn.receipt} reassigned on Shift #${updates[0]?.shiftId ?? "—"} → ${firstAttName}`
+    )
+    await fetchData(true)
+  }
+
   const handleUnlink = async (txn: EnrichedC2BTransaction) => {
     if (!supabase) return
     try {
+      manuallyUnlinkedRef.current.add(txn.receipt)
+
+      // 1. Reverse Creditor Settlement if settled via credit_payments
+      if (txn.creditorSettledPayment) {
+        const pay = txn.creditorSettledPayment
+        const { error: delPayErr } = await supabase
+          .from("credit_payments")
+          .delete()
+          .eq("credit_payment_id", pay.credit_payment_id)
+        if (delPayErr) throw delPayErr
+
+        const { data: custNow } = await supabase
+          .from("credit_customers")
+          .select("outstanding_balance")
+          .eq("credit_customer_id", pay.credit_customer_id)
+          .single()
+
+        if (custNow) {
+          await supabase
+            .from("credit_customers")
+            .update({ outstanding_balance: Number(custNow.outstanding_balance || 0) + Number(pay.amount || 0) })
+            .eq("credit_customer_id", pay.credit_customer_id)
+        }
+      }
+
+      // 2. Capture Same-Shift Provision hint & reverse POS sales + any closed shift sums
+      const allocations = txn.splitAllocations || []
+      const primaryShiftId = allocations.find((a) => a.shiftId)?.shiftId ?? txn.shiftId
+      if (primaryShiftId) {
+        setRelinkHintsByReceipt((prev) => ({
+          ...prev,
+          [txn.receipt]: {
+            shiftId: primaryShiftId,
+            stationId: txn.stationId,
+            pumpId: txn.pumpId,
+            previousAttendantName: txn.attendantName,
+          },
+        }))
+      }
+
+      const saleIdsToDelete = Array.from(
+        new Set(
+          [
+            ...allocations.map((a) => a.saleId),
+            ...(txn.linkedSaleId ? [txn.linkedSaleId] : []),
+          ].filter((id): id is number => Boolean(id && id > 0))
+        )
+      )
+
+      for (const alloc of allocations) {
+        if (alloc.isShiftClosed && alloc.shiftId) {
+          const { data: shiftNow } = await supabase
+            .from("pump_shifts")
+            .select("mpesa_sales, total_sales, total_liters")
+            .eq("pump_shift_id", alloc.shiftId)
+            .single()
+
+          if (shiftNow) {
+            await supabase
+              .from("pump_shifts")
+              .update({
+                mpesa_sales: Math.max(0, Number(shiftNow.mpesa_sales || 0) - alloc.amountKes),
+                total_sales: Math.max(0, Number(shiftNow.total_sales || 0) - alloc.amountKes),
+                total_liters: Math.max(0, Number(shiftNow.total_liters || 0) - alloc.litersSold),
+              })
+              .eq("pump_shift_id", alloc.shiftId)
+          }
+        }
+      }
+
+      if (saleIdsToDelete.length > 0) {
+        const { error: delSaleErr } = await supabase.from("sales").delete().in("sale_id", saleIdsToDelete)
+        if (delSaleErr) throw delSaleErr
+      }
+
+      // 3. Reset C2B transaction flags on BOTH live Daraja host & primary DB
       await c2bHostClient
         .from("c2b_transactions")
         .update({ is_linked: false, linked_at: null })
@@ -634,10 +979,15 @@ export default function C2BPaymentsPage() {
 
       await supabase
         .from("c2b_transactions")
-        .update({ is_linked: false, linked_sale_id: null, linked_at: null })
+        .update({ is_linked: false, linked_sale_id: null, linked_at: null, linked_by: null })
         .eq("mpesa_receipt", txn.receipt)
 
-      toast.success("C2B Unlinked", `${txn.receipt} returned to Unlinked Queue for pump/attendant reassignment`)
+      toast.success(
+        "C2B Link Undone · Same-Shift Ready",
+        primaryShiftId
+          ? `${txn.receipt} reversed (${saleIdsToDelete.length} POS sale(s)) — Shift #${primaryShiftId} preserved for reassignment`
+          : `${txn.receipt} returned to Unlinked Queue`
+      )
       await fetchData(true)
     } catch (err) {
       toast.error("Unlink Failed", getErrorMessage(err, "Could not unlink callback"))
@@ -805,6 +1155,58 @@ export default function C2BPaymentsPage() {
                   <Fuel className="w-3.5 h-3.5" /> Sales POS
                 </Link>
               </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  updateCreditorSettings({
+                    hideCreditorC2bFromAttendants: !creditorSettings.hideCreditorC2bFromAttendants,
+                  })
+                }
+                title="When enabled, registered creditor M-Pesa payments are hidden from mobile Pump Attendants"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition ${
+                  creditorSettings.hideCreditorC2bFromAttendants
+                    ? "bg-amber-50 text-amber-800 border-amber-300 shadow-xs"
+                    : "bg-slate-100 text-slate-600 border-slate-200"
+                }`}
+              >
+                <Landmark className="w-3.5 h-3.5" />
+                {creditorSettings.hideCreditorC2bFromAttendants
+                  ? "Creditors Hidden on APK"
+                  : "Creditors Visible on APK"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  updateCreditorSettings({
+                    autoLinkCreditorC2b: !creditorSettings.autoLinkCreditorC2b,
+                  })
+                }
+                title="Automatically settle saved creditor M-Pesa receipts in Web App"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition ${
+                  creditorSettings.autoLinkCreditorC2b
+                    ? "bg-purple-600 text-white border-purple-600 shadow-sm"
+                    : "bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {creditorSettings.autoLinkCreditorC2b ? "Auto-Link Creditors ON" : "Auto-Link Creditors OFF"}
+              </button>
+
+              {stats.creditorPendingCount > 0 && (
+                <button
+                  type="button"
+                  disabled={autoSettlingCreditors}
+                  onClick={() => handleAutoSettleAllCreditors(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-sm hover:opacity-95 disabled:opacity-60 transition"
+                >
+                  <Landmark className="w-3.5 h-3.5" />
+                  {autoSettlingCreditors
+                    ? "Settling..."
+                    : `Settle Creditors (${stats.creditorPendingCount})`}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1119,6 +1521,7 @@ export default function C2BPaymentsPage() {
             statusTab={statusTab}
             onStatusTabChange={setStatusTab}
             unlinkedCount={stats.unlinkedCount}
+            creditorPendingCount={stats.creditorPendingCount}
             linkedCount={stats.linkedCount}
             onInspectTxn={setInspectTxn}
             onOpenBulkLink={(selected) => setBulkLinkTxns(selected)}
@@ -1138,9 +1541,14 @@ export default function C2BPaymentsPage() {
         shifts={shifts}
         users={users}
         attendantAssignments={attendantAssignments}
+        creditors={creditors}
         nextReceiptPreview={nextReceiptPreview}
+        relinkHint={inspectTxn ? relinkHintsByReceipt[inspectTxn.receipt] || null : null}
         onCreateSaleAndLink={handleCreateSaleAndLink}
+        onSplitCreateAndLink={handleSplitCreateAndLink}
         onLinkToExistingSale={handleLinkToExistingSale}
+        onSettleCreditor={handleSettleCreditor}
+        onReassignSameShift={handleReassignSameShift}
         onUnlink={handleUnlink}
         onClose={() => setInspectTxn(null)}
       />

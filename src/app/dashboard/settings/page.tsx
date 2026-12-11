@@ -1,11 +1,17 @@
 "use client"
 
-import { useState } from "react"
-import { Building2, Bell, Shield, Smartphone, Database, Save, CheckCircle, User, Palette, Globe } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Building2, Bell, Shield, Smartphone, Database, Save, CheckCircle, User, Palette, Globe, Landmark } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
+import {
+    DEFAULT_CREDITOR_C2B_SETTINGS,
+    loadCreditorC2BSettings,
+    saveCreditorC2BSettings,
+    type CreditorC2BSettings,
+} from "@/lib/creditor-c2b-settings"
 
 function SettingsSection({ icon, title, description, children }: { icon: React.ReactNode; title: string; description: string; children: React.ReactNode }) {
     return (
@@ -56,12 +62,28 @@ export default function SettingsPage() {
         debugMode: false,
     })
 
+    const [creditorC2B, setCreditorC2B] = useState<CreditorC2BSettings>(DEFAULT_CREDITOR_C2B_SETTINGS)
+
+    useEffect(() => {
+        setCreditorC2B(loadCreditorC2BSettings())
+    }, [])
+
+    const updateCreditorC2B = (patch: Partial<CreditorC2BSettings>) => {
+        setCreditorC2B((prev) => {
+            const next = { ...prev, ...patch }
+            saveCreditorC2BSettings(next)
+            return next
+        })
+        toast.success("Creditor C2B Setting Saved", "Policy updated across Web C2B Center")
+    }
+
     const handleSave = () => {
+        saveCreditorC2BSettings(creditorC2B)
         toast.loading("Saving...")
         setTimeout(() => {
             toast.dismiss()
             toast.success("Saved!", "Changes applied")
-        }, 1500)
+        }, 800)
     }
 
     return (
@@ -144,6 +166,29 @@ export default function SettingsPage() {
                                 <input type="text" value={settings.mpesaShortCode} onChange={(e) => setSettings({ ...settings, mpesaShortCode: e.target.value })} className="w-full px-4 py-3 rounded-xl border border-gray-200 text-sm" />
                             </div>
                         </div>
+                    </div>
+                </SettingsSection>
+
+                {/* Creditor M-Pesa C2B Isolation & Auto-Link */}
+                <SettingsSection
+                    icon={<Landmark className="w-5 h-5" />}
+                    title="Creditor M-Pesa C2B Protection"
+                    description="Control how payments from saved credit customers behave on Web vs Mobile POS"
+                >
+                    <div className="space-y-3">
+                        <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-800 font-medium">
+                            When a saved credit customer pays via M-Pesa Till, they should not be shown in Pump Attendants&apos; unlinked mobile queue so attendants cannot mistakenly link creditor settlements to pump fuel sales.
+                        </div>
+                        <Toggle
+                            label="Hide Saved Creditor C2B Payments from Mobile Attendants (Web Queue Only)"
+                            checked={creditorC2B.hideCreditorC2bFromAttendants}
+                            onChange={(val) => updateCreditorC2B({ hideCreditorC2bFromAttendants: val })}
+                        />
+                        <Toggle
+                            label="Auto-Link & Settle Matched Creditor C2B Payments in Web App"
+                            checked={creditorC2B.autoLinkCreditorC2b}
+                            onChange={(val) => updateCreditorC2B({ autoLinkCreditorC2b: val })}
+                        />
                     </div>
                 </SettingsSection>
 

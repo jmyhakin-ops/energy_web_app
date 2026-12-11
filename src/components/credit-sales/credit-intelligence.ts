@@ -51,6 +51,7 @@ export interface StationMeta {
 export interface PumpMeta {
   pump_id: number
   pump_name: string
+  station_id?: number | null
   fuel_type_id?: number | null
 }
 

@@ -14,10 +14,13 @@ import {
   Eye,
   FileSpreadsheet,
   Fuel,
+  GitBranch,
+  Landmark,
   Link2,
   Link2Off,
   Loader2,
   Receipt,
+  RotateCcw,
   Search,
   Smartphone,
   UserCheck,
@@ -26,7 +29,7 @@ import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime } from "@/lib/utils"
 import { matchesC2BSearch, type EnrichedC2BTransaction } from "./c2b-intelligence"
 
-export type C2BStatusTab = "all" | "unlinked" | "linked"
+export type C2BStatusTab = "all" | "unlinked" | "creditor_pending" | "linked"
 type SortField = "time" | "receipt" | "customer" | "amount" | "station" | "attendant" | "status"
 
 export function C2BMassiveDataGrid({
@@ -35,6 +38,7 @@ export function C2BMassiveDataGrid({
   statusTab,
   onStatusTabChange,
   unlinkedCount,
+  creditorPendingCount = 0,
   linkedCount,
   onInspectTxn,
   onOpenBulkLink,
@@ -46,6 +50,7 @@ export function C2BMassiveDataGrid({
   statusTab: C2BStatusTab
   onStatusTabChange: (tab: C2BStatusTab) => void
   unlinkedCount: number
+  creditorPendingCount?: number
   linkedCount: number
   onInspectTxn: (txn: EnrichedC2BTransaction) => void
   onOpenBulkLink: (txns: EnrichedC2BTransaction[]) => void
@@ -73,6 +78,7 @@ export function C2BMassiveDataGrid({
     const q = quickFilter.trim().toLowerCase()
     const filtered = items.filter((t) => {
       if (statusTab === "unlinked" && t.isLinked) return false
+      if (statusTab === "creditor_pending" && (t.isLinked || !t.matchedCreditor)) return false
       if (statusTab === "linked" && !t.isLinked) return false
       if (q && !matchesC2BSearch(t, q)) return false
       return true
@@ -212,6 +218,7 @@ export function C2BMassiveDataGrid({
             {[
               { id: "all" as const, label: `All Linked + Unlinked (${linkedCount + unlinkedCount})`, activeClass: "bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-md" },
               { id: "unlinked" as const, label: `Unlinked Queue (${unlinkedCount})`, activeClass: "bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md" },
+              { id: "creditor_pending" as const, label: `Creditors Pending (${creditorPendingCount})`, activeClass: "bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-md" },
               { id: "linked" as const, label: `Linked & Settled (${linkedCount})`, activeClass: "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md" },
             ].map((t) => (
               <button
@@ -400,6 +407,18 @@ export function C2BMassiveDataGrid({
                       <td className={pad}>
                         <p className="font-bold text-slate-900">{row.customerName}</p>
                         <p className="text-[10px] font-mono text-slate-500">{row.phoneDisplay}</p>
+                        {row.matchedCreditor && (
+                          <span
+                            className={`mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9.5px] font-extrabold border ${
+                              row.creditorSettledPayment
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                            }`}
+                          >
+                            <Landmark className="w-2.5 h-2.5" />
+                            Creditor · {row.matchedCreditor.customer_name}
+                          </span>
+                        )}
                       </td>
 
                       <td className={`${pad} text-right font-mono bg-emerald-50/15`}>
@@ -433,7 +452,28 @@ export function C2BMassiveDataGrid({
                       </td>
 
                       <td className={pad}>
-                        {row.pumpName ? (
+                        {row.creditorSettledPayment ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 font-bold text-amber-800">
+                              <Landmark className="w-3 h-3 text-amber-600" />
+                              Creditor Settlement
+                            </span>
+                            <p className="text-[10px] text-amber-700/90">
+                              Account #{row.creditorSettledPayment.credit_customer_id}
+                            </p>
+                          </div>
+                        ) : row.isSplitLink && row.splitAllocations.length > 1 ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-extrabold text-[10px]">
+                              <GitBranch className="w-3 h-3" />
+                              SPLIT ({row.splitAllocations.length})
+                            </span>
+                            <p className="text-[10px] text-slate-600 font-semibold mt-0.5 truncate max-w-[170px]">
+                              {row.splitAllocations.map((a) => a.pumpName).join(" + ")}
+                              {row.litersSold ? ` · ${Number(row.litersSold).toFixed(2)} L` : ""}
+                            </p>
+                          </div>
+                        ) : row.pumpName ? (
                           <div>
                             <span className="inline-flex items-center gap-1 font-bold text-slate-800">
                               <Fuel className="w-3 h-3 text-emerald-600" />
@@ -444,13 +484,30 @@ export function C2BMassiveDataGrid({
                               {row.litersSold ? ` · ${Number(row.litersSold).toFixed(2)} L` : ""}
                             </p>
                           </div>
+                        ) : row.matchedCreditor ? (
+                          <span className="text-[10.5px] text-amber-700 font-bold">Office Debt / Split</span>
                         ) : (
                           <span className="text-[10.5px] text-orange-600 font-bold">Assign Pump</span>
                         )}
                       </td>
 
                       <td className={pad}>
-                        {row.attendantName ? (
+                        {row.creditorSettledPayment ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10.5px]">
+                            <Landmark className="w-3 h-3" />
+                            Web Credit Office
+                          </span>
+                        ) : row.isSplitLink && row.splitAllocations.length > 1 ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[10.5px]">
+                              <UserCheck className="w-3 h-3" />
+                              {Array.from(new Set(row.splitAllocations.map((a) => a.attendantName))).join(", ")}
+                            </span>
+                            <p className="text-[9.5px] font-mono text-slate-400 mt-0.5">
+                              {row.splitAllocations.length} split allocations
+                            </p>
+                          </div>
+                        ) : row.attendantName ? (
                           <div>
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[10.5px]">
                               <UserCheck className="w-3 h-3" />
@@ -468,10 +525,17 @@ export function C2BMassiveDataGrid({
                       </td>
 
                       <td className={pad}>
-                        {row.isLinked && row.linkedSaleReceipt ? (
+                        {row.isLinked && row.creditorSettledPayment ? (
+                          <span className="inline-block px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-mono font-bold text-[10.5px]">
+                            CR-PAY #{row.creditorSettledPayment.credit_payment_id}
+                          </span>
+                        ) : row.isLinked && row.linkedSaleReceipt ? (
                           <span className="inline-block px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-bold text-[10.5px]">
+                            {row.isSplitLink ? `SPLIT (${row.splitAllocations.length}) · ` : ""}
                             {row.linkedSaleReceipt}
                           </span>
+                        ) : row.matchedCreditor ? (
+                          <span className="text-[10.5px] text-amber-700 font-bold">Web Creditor Pending</span>
                         ) : (
                           <span className="text-[10.5px] text-orange-600 font-bold">Needs POS Sale</span>
                         )}
@@ -486,8 +550,21 @@ export function C2BMassiveDataGrid({
 
                       <td className={`${pad} text-center`}>
                         {row.isLinked ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                            <CheckCircle2 className="w-3 h-3" /> LINKED
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              row.creditorSettledPayment
+                                ? "bg-amber-50 text-amber-800 border-amber-200"
+                                : row.isSplitLink
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />{" "}
+                            {row.creditorSettledPayment ? "CREDITOR" : row.isSplitLink ? "SPLIT LINKED" : "LINKED"}
+                          </span>
+                        ) : row.matchedCreditor ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-800 border-amber-200">
+                            <Landmark className="w-3 h-3" /> CREDITOR WEB ONLY
                           </span>
                         ) : (
                           <span
@@ -509,11 +586,19 @@ export function C2BMassiveDataGrid({
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[10.5px] font-bold transition ${
                             row.isLinked
                               ? "bg-indigo-600 hover:bg-indigo-700"
+                              : row.matchedCreditor
+                              ? "bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 shadow-sm"
                               : "bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 shadow-sm"
                           }`}
                         >
-                          {row.isLinked ? <Eye className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
-                          {row.isLinked ? "Audit" : "Link Pump"}
+                          {row.isLinked ? (
+                            <RotateCcw className="w-3 h-3" />
+                          ) : row.matchedCreditor ? (
+                            <Landmark className="w-3 h-3" />
+                          ) : (
+                            <Link2 className="w-3 h-3" />
+                          )}
+                          {row.isLinked ? "Audit / Undo" : row.matchedCreditor ? "Settle / Link" : "Link Pump"}
                         </button>
                       </td>
                     </tr>

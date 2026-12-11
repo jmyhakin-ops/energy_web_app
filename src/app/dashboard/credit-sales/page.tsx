@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Layers,
   BarChart3,
+  Plus,
   Table2,
   UserPlus,
 } from "lucide-react"
@@ -61,6 +62,10 @@ import {
   CreditMassiveDataGrid,
   type CreditLedgerTab,
 } from "@/components/credit-sales/credit-datagrid"
+import {
+  RecordCreditSaleModal,
+  type CreateOfficeCreditSalePayload,
+} from "@/components/credit-sales/record-credit-sale-modal"
 
 type ViewSection = "all" | "analytics" | "grid"
 type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
@@ -97,6 +102,7 @@ export default function CreditSalesPage() {
   const [activeTab, setActiveTab] = useState<CreditLedgerTab>("sales")
 
   // Modals State
+  const [showNewCreditSaleModal, setShowNewCreditSaleModal] = useState(false)
   const [paymentModalCustomerId, setPaymentModalCustomerId] = useState<number | null>(null)
   const [showPaymentModal, setShowPaymentModal] = useState(false)
   const [statementCustomer, setStatementCustomer] = useState<CreditCustomerRow | null>(null)
@@ -148,7 +154,7 @@ export default function CreditSalesPage() {
         supabase.from("credit_customers").select("*").order("customer_name"),
         supabase.from("credit_payments").select("*").order("created_at", { ascending: false }).limit(1500),
         supabase.from("stations").select("station_id, station_name").eq("is_active", true).order("station_name"),
-        supabase.from("pumps").select("pump_id, pump_name, fuel_type_id").eq("is_active", true),
+        supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true),
         supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
         supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
       ])
@@ -186,6 +192,130 @@ export default function CreditSalesPage() {
     }
     fetchData(false)
   }, [fetchData])
+
+  const handleCreateCreditSale = async (payload: CreateOfficeCreditSalePayload) => {
+    if (!supabase) throw new Error("Database not configured")
+
+    // 1. Resolve open shift on pump or auto-open a shift
+    const { data: openShifts } = await supabase
+      .from("pump_shifts")
+      .select("pump_shift_id")
+      .eq("pump_id", payload.pumpId)
+      .eq("is_closed", false)
+      .order("opening_time", { ascending: false })
+      .limit(1)
+
+    let resolvedShiftId = openShifts?.[0]?.pump_shift_id || 0
+    if (!resolvedShiftId) {
+      const nairobiHour = Number(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Africa/Nairobi",
+          hour: "2-digit",
+          hour12: false,
+        }).format(new Date())
+      )
+      const preferredShiftDef = nairobiHour >= 6 && nairobiHour < 18 ? 4 : 5
+      const { data: shiftDefs } = await supabase.from("shifts").select("shift_id").limit(10)
+      const shiftDefId =
+        shiftDefs?.find((s) => s.shift_id === preferredShiftDef)?.shift_id ||
+        shiftDefs?.[0]?.shift_id ||
+        preferredShiftDef
+
+      const { data: openedShift, error: shiftErr } = await supabase
+        .from("pump_shifts")
+        .insert({
+          pump_id: payload.pumpId,
+          shift_id: shiftDefId,
+          attendant_id: payload.attendantId,
+          station_id: payload.stationId,
+          opening_reading: 0,
+          opening_time: new Date().toISOString(),
+          is_closed: false,
+          fuel_price_per_liter: payload.pricePerLiter,
+        })
+        .select("pump_shift_id")
+        .single()
+
+      if (shiftErr || !openedShift) {
+        throw shiftErr || new Error("Could not open active pump shift for credit dispatch")
+      }
+      resolvedShiftId = openedShift.pump_shift_id
+    }
+
+    // 2. Generate next sequential RCP-XXXXX sale number safely
+    const { data: latestSaleRows } = await supabase
+      .from("sales")
+      .select("sale_id_no")
+      .order("sale_id", { ascending: false })
+      .limit(1)
+
+    const baseNum = parseInt((latestSaleRows?.[0]?.sale_id_no || "").replace(/[^0-9]/g, ""), 10) || 0
+    const nowIso = new Date().toISOString()
+    const customerRef = (payload.customer.phone?.trim() || payload.customer.customer_name.trim()).slice(0, 20)
+
+    let insertedSale: { sale_id: number; sale_id_no: string } | null = null
+    let lastError: unknown = null
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const candidateReceipt = `RCP-${String(baseNum + 1 + attempt).padStart(5, "0")}`
+      const { data: ins, error: insErr } = await supabase
+        .from("sales")
+        .insert({
+          sale_id_no: candidateReceipt,
+          pump_shift_id: resolvedShiftId,
+          pump_id: payload.pumpId,
+          attendant_id: payload.attendantId,
+          amount: payload.amountKes,
+          total_amount: payload.amountKes,
+          customer_mobile_no: customerRef,
+          transaction_status: "CREDIT",
+          payment_method: "credit",
+          station_id: payload.stationId,
+          fuel_type_id: payload.fuelTypeId,
+          liters_sold: payload.litersSold,
+          price_per_liter: payload.pricePerLiter,
+          sale_time: nowIso,
+        })
+        .select("sale_id, sale_id_no")
+        .single()
+
+      if (!insErr && ins) {
+        insertedSale = ins as { sale_id: number; sale_id_no: string }
+        break
+      }
+      lastError = insErr
+      const msg = (insErr?.message || "").toLowerCase()
+      if (msg.includes("duplicate") || msg.includes("23505") || insErr?.code === "23505") {
+        continue
+      }
+      throw insErr
+    }
+
+    if (!insertedSale) {
+      throw lastError || new Error("Failed to save office credit sale")
+    }
+
+    // 3. Increment customer's outstanding_balance cleanly
+    const { data: custNow } = await supabase
+      .from("credit_customers")
+      .select("outstanding_balance")
+      .eq("credit_customer_id", payload.customer.credit_customer_id)
+      .single()
+
+    if (custNow) {
+      await supabase
+        .from("credit_customers")
+        .update({
+          outstanding_balance: Number(custNow.outstanding_balance || 0) + payload.amountKes,
+        })
+        .eq("credit_customer_id", payload.customer.credit_customer_id)
+    }
+
+    toast.success(
+      "Office Credit Sale Recorded",
+      `${insertedSale.sale_id_no} · ${payload.customer.customer_name} (+${formatCurrency(payload.amountKes)})`
+    )
+    await fetchData(true)
+  }
 
   // Enrich all credit sales across lifetime (for accurate account statement & unregistered detection)
   const enrichedAllSales = useMemo(
@@ -653,6 +783,13 @@ export default function CreditSalesPage() {
               <Button variant="outline" size="sm" onClick={() => fetchData(true)} loading={refreshing}>
                 <RefreshCw className="w-3.5 h-3.5" />
               </Button>
+              <Button
+                size="sm"
+                onClick={() => setShowNewCreditSaleModal(true)}
+                className="bg-gradient-to-r from-indigo-600 to-purple-700 text-white hover:opacity-95 shadow-sm"
+              >
+                <Plus className="w-4 h-4" /> Record Credit Sale
+              </Button>
               <Button variant="aurora" size="sm" onClick={() => openReceivePayment(null)}>
                 <HandCoins className="w-4 h-4" /> Receive Payment
               </Button>
@@ -902,6 +1039,19 @@ export default function CreditSalesPage() {
           />
         )}
       </div>
+
+      {/* Office Credit Sale Creation Modal */}
+      {showNewCreditSaleModal && (
+        <RecordCreditSaleModal
+          customers={customers}
+          stations={stations}
+          pumps={pumps}
+          fuelTypes={fuelTypes}
+          users={users}
+          onSubmit={handleCreateCreditSale}
+          onClose={() => setShowNewCreditSaleModal(false)}
+        />
+      )}
 
       {/* Receive Credit Payment Modal */}
       {showPaymentModal && (

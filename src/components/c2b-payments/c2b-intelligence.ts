@@ -97,6 +97,46 @@ export interface C2BUserMeta {
   is_active?: boolean
 }
 
+export interface C2BCreditCustomerMeta {
+  credit_customer_id: number
+  customer_name: string
+  phone: string | null
+  email?: string | null
+  outstanding_balance: number
+  credit_limit?: number
+  is_active: boolean
+}
+
+export interface C2BCreditPaymentMeta {
+  credit_payment_id: number
+  credit_customer_id: number
+  amount: number
+  payment_method: string
+  reference_number: string | null
+  notes?: string | null
+  received_by?: string | null
+  created_at: string
+}
+
+export interface C2BSplitAllocationDetail {
+  saleId: number
+  saleIdNo: string
+  stationId: number | null
+  stationName: string
+  pumpId: number | null
+  pumpName: string
+  fuelTypeId: number | null
+  fuelName: string
+  fuelColor: string | null
+  shiftId: number | null
+  isShiftClosed: boolean
+  attendantId: number | null
+  attendantName: string
+  amountKes: number
+  litersSold: number
+  pricePerLiter: number
+}
+
 export interface EnrichedC2BTransaction {
   raw: C2BTransactionRaw
   id: number
@@ -118,6 +158,8 @@ export interface EnrichedC2BTransaction {
   isLinked: boolean
   linkedSaleId: number | null
   linkedSaleReceipt: string | null
+  isSplitLink: boolean
+  splitAllocations: C2BSplitAllocationDetail[]
   pumpId: number | null
   pumpName: string | null
   fuelName: string | null
@@ -129,6 +171,8 @@ export interface EnrichedC2BTransaction {
   attendantName: string | null
   linkedByName: string | null
   linkedAt: string | null
+  matchedCreditor: C2BCreditCustomerMeta | null
+  creditorSettledPayment: C2BCreditPaymentMeta | null
 }
 
 export interface DailyC2BFlowPoint {
@@ -171,9 +215,17 @@ export interface CreateSaleLinkPayload {
   pricePerLiter: number
 }
 
-/**
- * Return YYYY-MM-DD in Africa/Nairobi (+03:00) so Kenyan shift boundaries are accurate.
- */
+export interface SplitAllocationInput {
+  id: string
+  stationId: number
+  pumpId: number
+  shiftOption: number | "NEW_OPEN_SHIFT"
+  attendantId: number
+  fuelTypeId: number | null
+  pricePerLiter: number
+  amountKes: number
+}
+
 export function toNairobiDateKey(iso?: string | null): string {
   if (!iso) return ""
   const dt = new Date(iso)
@@ -214,10 +266,139 @@ export function formatRelativeAge(dateStr: string | null): string {
 }
 
 /**
- * Shared smart matcher for Manager C2B search bars: matches M-Pesa receipt, customer,
- * phone/MSISDN, station/till, pump, fuel, attendant, POS sale, ref, AND payment amount
- * (supports "2000", "2,000", "Ksh 2000", "KES 500", etc.).
+ * Compact synchronous SHA-256 hex digest (lowercase) to match Safaricom Daraja MSISDN hashes.
  */
+export function sha256Hex(ascii: string): string {
+  const rightRotate = (value: number, amount: number) => (value >>> amount) | (value << (32 - amount))
+  const maxWord = Math.pow(2, 32)
+  const words: number[] = []
+  const asciiBitLength = ascii.length * 8
+
+  const hash: number[] = []
+  const k: number[] = []
+  let primeCounter = 0
+  const isComposite: Record<number, boolean> = {}
+
+  for (let candidate = 2; primeCounter < 64; candidate++) {
+    if (!isComposite[candidate]) {
+      for (let i = 0; i < 313; i += candidate) isComposite[i] = true
+      if (primeCounter < 8) hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0
+      k[primeCounter] = (Math.pow(candidate, 1 / 3) * maxWord) | 0
+      primeCounter++
+    }
+  }
+
+  let msg = ascii + "\x80"
+  while ((msg.length % 64) - 56) msg += "\x00"
+  for (let i = 0; i < msg.length; i++) {
+    const j = msg.charCodeAt(i)
+    words[i >> 2] |= j << (((3 - i) % 4) * 8)
+  }
+  words[words.length] = (asciiBitLength / maxWord) | 0
+  words[words.length] = asciiBitLength
+
+  for (let j = 0; j < words.length; ) {
+    const w = words.slice(j, (j += 16))
+    const oldHash = hash.slice(0)
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15]
+      const w2 = w[i - 2]
+      const a = hash[0]
+      const e = hash[4]
+      const temp1 =
+        hash[7] +
+        (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+        ((e & hash[5]) ^ (~e & hash[6])) +
+        k[i] +
+        (w[i] =
+          i < 16
+            ? w[i]
+            : (w[i - 16] +
+                (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                w[i - 7] +
+                (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+              0)
+      const temp2 =
+        (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+        ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]))
+      hash[7] = hash[6]
+      hash[6] = hash[5]
+      hash[5] = hash[4]
+      hash[4] = (hash[3] + temp1) | 0
+      hash[3] = hash[2]
+      hash[2] = hash[1]
+      hash[1] = hash[0]
+      hash[0] = (temp1 + temp2) | 0
+    }
+    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0
+  }
+
+  let result = ""
+  for (let i = 0; i < 8; i++) {
+    for (let j = 3; j >= 0; j--) {
+      const b = (hash[i] >> (j * 8)) & 255
+      result += (b < 16 ? "0" : "") + b.toString(16)
+    }
+  }
+  return result
+}
+
+function buildPhoneMatchVariants(rawPhone?: string | null): { plains: string[]; hashes: string[] } {
+  const digits = (rawPhone || "").replace(/\D/g, "")
+  if (digits.length < 9) return { plains: [], hashes: [] }
+  const tail9 = digits.slice(-9)
+  const intl = `254${tail9}`
+  const local = `0${tail9}`
+  const plains = [intl, local, tail9]
+  const hashes = [sha256Hex(intl), sha256Hex(local)]
+  return { plains, hashes }
+}
+
+export function buildCreditorMatcher(creditors: C2BCreditCustomerMeta[]) {
+  const byHash = new Map<string, C2BCreditCustomerMeta>()
+  const byPlain = new Map<string, C2BCreditCustomerMeta>()
+  const activeCreditors = creditors.filter((c) => c.is_active !== false)
+
+  for (const c of activeCreditors) {
+    const { plains, hashes } = buildPhoneMatchVariants(c.phone)
+    for (const p of plains) if (!byPlain.has(p)) byPlain.set(p, c)
+    for (const h of hashes) if (!byHash.has(h)) byHash.set(h, c)
+  }
+
+  return (t: C2BTransactionRaw): C2BCreditCustomerMeta | null => {
+    const rawPhone = (t.phone || "").trim().toLowerCase()
+    if (rawPhone) {
+      if (byHash.has(rawPhone)) return byHash.get(rawPhone)!
+      const phoneDigits = rawPhone.replace(/\D/g, "")
+      if (phoneDigits.length >= 9) {
+        const tail9 = phoneDigits.slice(-9)
+        if (byPlain.has(tail9)) return byPlain.get(tail9)!
+        if (byPlain.has(`254${tail9}`)) return byPlain.get(`254${tail9}`)!
+      }
+    }
+
+    const refNorm = (t.account_reference || "").trim().toLowerCase()
+    if (refNorm.length >= 3) {
+      const refDigits = refNorm.replace(/\D/g, "")
+      if (refDigits.length >= 9 && byPlain.has(refDigits.slice(-9))) {
+        return byPlain.get(refDigits.slice(-9))!
+      }
+      const refNameHit = activeCreditors.find((c) => c.customer_name.trim().toLowerCase() === refNorm)
+      if (refNameHit) return refNameHit
+    }
+
+    const custName = (t.customer_name || "").trim().toLowerCase().replace(/\s+/g, " ")
+    if (custName.length >= 4) {
+      const exactNameHit = activeCreditors.find(
+        (c) => c.customer_name.trim().toLowerCase().replace(/\s+/g, " ") === custName
+      )
+      if (exactNameHit) return exactNameHit
+    }
+
+    return null
+  }
+}
+
 export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
   if (!q) return true
@@ -235,6 +416,10 @@ export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): b
     t.attendantName || "",
     t.linkedSaleReceipt || "",
     t.accountReference,
+    t.matchedCreditor?.customer_name || "",
+    t.matchedCreditor ? "creditor" : "",
+    t.isSplitLink ? "split" : "",
+    ...t.splitAllocations.flatMap((sp) => [sp.attendantName, sp.pumpName, sp.fuelName, sp.saleIdNo]),
     String(t.amountKes),
     t.amountKes.toFixed(0),
     t.amountKes.toFixed(2),
@@ -258,11 +443,6 @@ export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): b
   return false
 }
 
-/**
- * Enrich C2B callbacks (from live Safaricom Daraja host + local POS DB) with Station, Pump, Fuel Type,
- * Shift, Pump Attendant, linked POS sale receipts (matched by linked_sale_id OR mpesa_receipt_number),
- * and Nairobi EAT date keys.
- */
 export function enrichC2BTransactions({
   transactions,
   stations,
@@ -271,6 +451,8 @@ export function enrichC2BTransactions({
   shifts,
   sales,
   users,
+  creditors = [],
+  creditPayments = [],
 }: {
   transactions: C2BTransactionRaw[]
   stations: C2BStationMeta[]
@@ -279,6 +461,8 @@ export function enrichC2BTransactions({
   shifts: C2BShiftMeta[]
   sales: C2BSaleMeta[]
   users: C2BUserMeta[]
+  creditors?: C2BCreditCustomerMeta[]
+  creditPayments?: C2BCreditPaymentMeta[]
 }): EnrichedC2BTransaction[] {
   const stationMap = new Map<number, C2BStationMeta>()
   stations.forEach((s) => stationMap.set(s.station_id, s))
@@ -293,43 +477,96 @@ export function enrichC2BTransactions({
   shifts.forEach((sh) => shiftMap.set(sh.pump_shift_id, sh))
 
   const saleById = new Map<number, C2BSaleMeta>()
-  const saleByReceipt = new Map<string, C2BSaleMeta>()
+  const salesByReceipt = new Map<string, C2BSaleMeta[]>()
   sales.forEach((s) => {
     saleById.set(s.sale_id, s)
     if (s.mpesa_receipt_number) {
-      saleByReceipt.set(s.mpesa_receipt_number.trim().toUpperCase(), s)
+      const key = s.mpesa_receipt_number.trim().toUpperCase()
+      const list = salesByReceipt.get(key) || []
+      list.push(s)
+      salesByReceipt.set(key, list)
+    }
+  })
+
+  const creditPaymentByReceipt = new Map<string, C2BCreditPaymentMeta>()
+  creditPayments.forEach((cp) => {
+    if (cp.reference_number) {
+      creditPaymentByReceipt.set(cp.reference_number.trim().toUpperCase(), cp)
     }
   })
 
   const userMap = new Map<number, string>()
   users.forEach((u) => userMap.set(u.user_id, u.full_name))
 
+  const matchCreditor = buildCreditorMatcher(creditors)
+
   return transactions.map((t) => {
     const receiptNorm = (t.mpesa_receipt || "").trim().toUpperCase()
-    const linkedSale =
-      (t.linked_sale_id ? saleById.get(t.linked_sale_id) : undefined) ||
-      (receiptNorm ? saleByReceipt.get(receiptNorm) : undefined)
+    const matchedSales = receiptNorm ? salesByReceipt.get(receiptNorm) || [] : []
+    const fallbackById = t.linked_sale_id ? saleById.get(t.linked_sale_id) : undefined
+    const allLinkedSales =
+      matchedSales.length > 0
+        ? matchedSales
+        : fallbackById
+        ? [fallbackById]
+        : []
 
-    const shift = linkedSale?.pump_shift_id ? shiftMap.get(linkedSale.pump_shift_id) : undefined
-    const resolvedPumpId = linkedSale?.pump_id ?? shift?.pump_id ?? null
-    const pump = resolvedPumpId ? pumpMap.get(resolvedPumpId) : undefined
+    const splitAllocations: C2BSplitAllocationDetail[] = allLinkedSales.map((s) => {
+      const sh = s.pump_shift_id ? shiftMap.get(s.pump_shift_id) : undefined
+      const pId = s.pump_id ?? sh?.pump_id ?? null
+      const pm = pId ? pumpMap.get(pId) : undefined
+      const stId = s.station_id ?? sh?.station_id ?? pm?.station_id ?? t.station_id ?? null
+      const stObj = stId ? stationMap.get(stId) : undefined
+      const fId = s.fuel_type_id ?? pm?.fuel_type_id ?? null
+      const flObj = fId ? fuelMap.get(fId) : undefined
+      const attId = s.attendant_id ?? sh?.attendant_id ?? null
+      const attName = attId ? userMap.get(attId) || `Staff #${attId}` : "Attendant"
 
-    const resolvedStationId = linkedSale?.station_id ?? shift?.station_id ?? pump?.station_id ?? t.station_id ?? null
+      return {
+        saleId: s.sale_id,
+        saleIdNo: s.sale_id_no,
+        stationId: stId,
+        stationName: stObj?.station_name || (stId ? `Station #${stId}` : "Station"),
+        pumpId: pId,
+        pumpName: pm?.pump_name || (pId ? `Pump #${pId}` : "Pump"),
+        fuelTypeId: fId,
+        fuelName: flObj?.fuel_name || "Fuel",
+        fuelColor: flObj?.color_code || null,
+        shiftId: s.pump_shift_id ?? null,
+        isShiftClosed: Boolean(sh?.is_closed),
+        attendantId: attId,
+        attendantName: attName,
+        amountKes: Number(s.total_amount ?? s.amount ?? 0),
+        litersSold: Number(s.liters_sold || 0),
+        pricePerLiter: Number(s.price_per_liter || flObj?.price_per_liter || 0),
+      }
+    })
+
+    const isSplitLink = splitAllocations.length > 1
+    const primaryAlloc = splitAllocations[0] || null
+    const linkedSale = allLinkedSales[0]
+
+    const resolvedStationId = primaryAlloc?.stationId ?? t.station_id ?? null
     const st = resolvedStationId ? stationMap.get(resolvedStationId) : undefined
     const callbackSt = t.station_id ? stationMap.get(t.station_id) : undefined
 
-    const resolvedFuelId = linkedSale?.fuel_type_id ?? pump?.fuel_type_id ?? null
-    const fuel = resolvedFuelId ? fuelMap.get(resolvedFuelId) : undefined
+    const uniqueAttendants = Array.from(new Set(splitAllocations.map((sp) => sp.attendantName)))
+    const uniquePumps = Array.from(new Set(splitAllocations.map((sp) => sp.pumpName)))
+    const uniqueFuels = Array.from(new Set(splitAllocations.map((sp) => sp.fuelName)))
+    const totalSplitLiters = splitAllocations.reduce((sum, sp) => sum + sp.litersSold, 0)
 
-    const resolvedAttendantId = linkedSale?.attendant_id ?? shift?.attendant_id ?? t.linked_by ?? null
-    const attendantName = resolvedAttendantId ? userMap.get(resolvedAttendantId) || `Staff #${resolvedAttendantId}` : null
+    const matchedCreditor = matchCreditor(t)
+    const creditorSettledPayment = receiptNorm ? creditPaymentByReceipt.get(receiptNorm) || null : null
 
     const phoneInfo = formatPhoneOrHash(t.phone)
     const eventIso = t.transaction_time || t.created_at || ""
     const nairobiDateKey = toNairobiDateKey(eventIso)
-    const isLinked = Boolean(t.is_linked || linkedSale)
+    const isLinked = Boolean(t.is_linked || allLinkedSales.length > 0 || creditorSettledPayment)
     const isStaleUnlinked =
       !isLinked && Boolean(eventIso) && Date.now() - new Date(eventIso).getTime() > 86_400_000
+
+    const resolvedAttendantId = primaryAlloc?.attendantId ?? t.linked_by ?? null
+    const fallbackAttName = resolvedAttendantId ? userMap.get(resolvedAttendantId) || `Staff #${resolvedAttendantId}` : null
 
     return {
       raw: t,
@@ -354,27 +591,31 @@ export function enrichC2BTransactions({
       isStaleUnlinked,
       isLinked,
       linkedSaleId: linkedSale?.sale_id ?? t.linked_sale_id,
-      linkedSaleReceipt:
-        linkedSale?.sale_id_no ||
-        (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : t.is_linked ? "Linked via APK" : null),
-      pumpId: resolvedPumpId,
-      pumpName: pump?.pump_name || (resolvedPumpId ? `Pump #${resolvedPumpId}` : null),
-      fuelName: fuel?.fuel_name || null,
-      fuelColor: fuel?.color_code || null,
-      litersSold: linkedSale?.liters_sold ?? null,
-      pricePerLiter: linkedSale?.price_per_liter ?? fuel?.price_per_liter ?? null,
-      shiftId: linkedSale?.pump_shift_id ?? null,
+      linkedSaleReceipt: isSplitLink
+        ? `SPLIT (${splitAllocations.length}): ${splitAllocations.map((sp) => sp.saleIdNo).join(", ")}`
+        : creditorSettledPayment
+        ? `CREDIT-PMT #${creditorSettledPayment.credit_payment_id}`
+        : linkedSale?.sale_id_no ||
+          (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : t.is_linked ? "Linked via APK" : null),
+      isSplitLink,
+      splitAllocations,
+      pumpId: primaryAlloc?.pumpId ?? null,
+      pumpName: isSplitLink ? uniquePumps.join(" + ") : primaryAlloc?.pumpName ?? null,
+      fuelName: isSplitLink ? uniqueFuels.join(" + ") : primaryAlloc?.fuelName ?? null,
+      fuelColor: primaryAlloc?.fuelColor ?? null,
+      litersSold: allLinkedSales.length > 0 ? totalSplitLiters : null,
+      pricePerLiter: primaryAlloc?.pricePerLiter ?? null,
+      shiftId: primaryAlloc?.shiftId ?? null,
       attendantId: resolvedAttendantId,
-      attendantName,
-      linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : attendantName,
+      attendantName: isSplitLink ? uniqueAttendants.join(" + ") : primaryAlloc?.attendantName ?? fallbackAttName,
+      linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : fallbackAttName,
       linkedAt: t.linked_at,
+      matchedCreditor,
+      creditorSettledPayment,
     }
   })
 }
 
-/**
- * Build daily C2B trend series (Linked vs Unlinked amount and callback counts) using Nairobi EAT dates.
- */
 export function buildDailyC2BFlow(items: EnrichedC2BTransaction[]): DailyC2BFlowPoint[] {
   const map = new Map<string, DailyC2BFlowPoint>()
 
@@ -414,9 +655,6 @@ export function buildDailyC2BFlow(items: EnrichedC2BTransaction[]): DailyC2BFlow
     .slice(-18)
 }
 
-/**
- * Aggregate C2B performance by Station / M-Pesa Till Number.
- */
 export function buildStationTillRollups(items: EnrichedC2BTransaction[]): StationTillRollup[] {
   const map = new Map<string, StationTillRollup>()
 
@@ -449,14 +687,33 @@ export function buildStationTillRollups(items: EnrichedC2BTransaction[]): Statio
     .sort((a, b) => b.totalKes - a.totalKes)
 }
 
-/**
- * Aggregate linked C2B collections by Pump Attendant for manager accountability.
- */
 export function buildAttendantC2BRollups(items: EnrichedC2BTransaction[]): AttendantC2BRollup[] {
   const map = new Map<number, AttendantC2BRollup>()
 
   for (const item of items) {
-    if (!item.isLinked || !item.attendantId || !item.attendantName) continue
+    if (!item.isLinked) continue
+    if (item.splitAllocations.length > 0) {
+      for (const sp of item.splitAllocations) {
+        if (!sp.attendantId) continue
+        if (!map.has(sp.attendantId)) {
+          map.set(sp.attendantId, {
+            attendantId: sp.attendantId,
+            attendantName: sp.attendantName,
+            stationName: sp.stationName,
+            txCount: 0,
+            totalKes: 0,
+            totalLiters: 0,
+          })
+        }
+        const g = map.get(sp.attendantId)!
+        g.txCount += 1
+        g.totalKes += sp.amountKes
+        g.totalLiters += sp.litersSold
+      }
+      continue
+    }
+
+    if (!item.attendantId || !item.attendantName) continue
     if (!map.has(item.attendantId)) {
       map.set(item.attendantId, {
         attendantId: item.attendantId,

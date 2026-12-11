@@ -3,20 +3,26 @@
 import React, { useEffect, useMemo, useState } from "react"
 import {
   Activity,
+  AlertTriangle,
   Award,
   Building2,
   Calendar,
   CheckCircle2,
   Copy,
+  CreditCard,
   Fuel,
   Gauge,
+  GitBranch,
   Link2,
   Link2Off,
   Loader2,
+  Plus,
   Receipt,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Trash2,
   Unlink,
   UserCheck,
   Users,
@@ -28,6 +34,7 @@ import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import type {
   AttendantC2BRollup,
   C2BAttendantAssignmentMeta,
+  C2BCreditCustomerMeta,
   C2BFuelTypeMeta,
   C2BPumpMeta,
   C2BSaleMeta,
@@ -37,6 +44,7 @@ import type {
   CreateSaleLinkPayload,
   DailyC2BFlowPoint,
   EnrichedC2BTransaction,
+  SplitAllocationInput,
   StationTillRollup,
 } from "./c2b-intelligence"
 
@@ -587,7 +595,14 @@ function StationPumpShiftAttendantPicker({
   )
 }
 
-// ==================== 5. C2B CALLBACK INSPECTOR & APK-EXACT LINK MODAL ====================
+// ==================== 5. C2B CALLBACK INSPECTOR, SPLIT ALLOCATOR, CREDITOR SETTLE & SAME-SHIFT UNDO MODAL ====================
+
+export interface RelinkShiftHint {
+  shiftId: number
+  stationId: number | null
+  pumpId: number | null
+  previousAttendantName: string | null
+}
 
 export function C2BInspectorModal({
   txn,
@@ -598,9 +613,14 @@ export function C2BInspectorModal({
   shifts,
   users,
   attendantAssignments,
+  creditors = [],
   nextReceiptPreview,
+  relinkHint,
   onCreateSaleAndLink,
+  onSplitCreateAndLink,
   onLinkToExistingSale,
+  onSettleCreditor,
+  onReassignSameShift,
   onUnlink,
   onClose,
 }: {
@@ -612,22 +632,48 @@ export function C2BInspectorModal({
   shifts: C2BShiftMeta[]
   users: C2BUserMeta[]
   attendantAssignments: C2BAttendantAssignmentMeta[]
+  creditors?: C2BCreditCustomerMeta[]
   nextReceiptPreview: string
+  relinkHint?: RelinkShiftHint | null
   onCreateSaleAndLink: (txn: EnrichedC2BTransaction, payload: CreateSaleLinkPayload) => Promise<void>
+  onSplitCreateAndLink: (txn: EnrichedC2BTransaction, splits: SplitAllocationInput[]) => Promise<void>
   onLinkToExistingSale: (txn: EnrichedC2BTransaction, saleId: number) => Promise<void>
+  onSettleCreditor: (txn: EnrichedC2BTransaction, creditor: C2BCreditCustomerMeta) => Promise<void>
+  onReassignSameShift: (
+    txn: EnrichedC2BTransaction,
+    updates: { saleId: number; newAttendantId: number; shiftId: number | null }[]
+  ) => Promise<void>
   onUnlink: (txn: EnrichedC2BTransaction) => Promise<void>
   onClose: () => void
 }) {
-  const [linkMode, setLinkMode] = useState<"create_pump_sale" | "existing_sale">("create_pump_sale")
+  const [linkMode, setLinkMode] = useState<"create_pump_sale" | "split_pumps" | "existing_sale" | "creditor_settle">(
+    "create_pump_sale"
+  )
   const [selectedSaleId, setSelectedSaleId] = useState<string>("")
+  const [selectedCreditorId, setSelectedCreditorId] = useState<number>(0)
+  const [splitRows, setSplitRows] = useState<SplitAllocationInput[]>([])
+  const [reassignDraft, setReassignDraft] = useState<Record<number, number>>({})
   const [submitting, setSubmitting] = useState(false)
+
+  const fuelMap = useMemo(() => {
+    const m = new Map<number, C2BFuelTypeMeta>()
+    fuelTypes.forEach((f) => m.set(f.fuel_type_id, f))
+    return m
+  }, [fuelTypes])
+
+  const userMap = useMemo(() => {
+    const m = new Map<number, C2BUserMeta>()
+    users.forEach((u) => m.set(u.user_id, u))
+    return m
+  }, [users])
 
   const buildInitialPayload = useMemo(() => {
     const targetStationId =
-      txn?.stationId || txn?.raw.station_id || stations[0]?.station_id || 1
+      relinkHint?.stationId || txn?.stationId || txn?.raw.station_id || stations[0]?.station_id || 1
     const stPumps = pumps.filter((p) => p.station_id === targetStationId && p.is_active !== false)
     const openShifts = shifts.filter((sh) => sh.station_id === targetStationId && !sh.is_closed)
     const defaultPump =
+      (relinkHint?.pumpId ? pumps.find((p) => p.pump_id === relinkHint.pumpId) : undefined) ||
       stPumps.find((p) => openShifts.some((sh) => sh.pump_id === p.pump_id)) ||
       stPumps[0] ||
       pumps[0]
@@ -636,13 +682,15 @@ export function C2BInspectorModal({
     const candidateShifts = shifts
       .filter((sh) => sh.pump_id === pumpId || sh.station_id === targetStationId)
       .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))
-    const bestShift = candidateShifts[0]
+    const bestShift =
+      (relinkHint?.shiftId ? shifts.find((sh) => sh.pump_shift_id === relinkHint.shiftId) : undefined) ||
+      candidateShifts[0]
     const stAtt = attendantAssignments.find((a) => a.station_id === targetStationId && a.is_active !== false)
 
     return {
       stationId: targetStationId,
       pumpId,
-      shiftOption: bestShift ? bestShift.pump_shift_id : ("NEW_OPEN_SHIFT" as const),
+      shiftOption: relinkHint?.shiftId || (bestShift ? bestShift.pump_shift_id : ("NEW_OPEN_SHIFT" as const)),
       attendantId:
         bestShift?.attendant_id ||
         stAtt?.attendant_id ||
@@ -652,21 +700,113 @@ export function C2BInspectorModal({
       fuelTypeId: defaultPump?.fuel_type_id ?? null,
       pricePerLiter: Number(fuel?.price_per_liter || 178.7),
     }
-  }, [txn, stations, pumps, fuelTypes, shifts, users, attendantAssignments])
+  }, [txn, relinkHint, stations, pumps, fuelTypes, shifts, users, attendantAssignments])
+
+  const buildDefaultSplits = useMemo((): SplitAllocationInput[] => {
+    if (!txn) return []
+    const stId = buildInitialPayload.stationId
+    const stPumps = pumps.filter((p) => p.station_id === stId && p.is_active !== false)
+    const pool = stPumps.length >= 2 ? stPumps : pumps.filter((p) => p.is_active !== false)
+    const p1 = pool[0]
+    const p2 = pool[1] || pool[0]
+    const half = Math.round((txn.amountKes / 2) * 100) / 100
+    const rem = Math.round((txn.amountKes - half) * 100) / 100
+
+    const mkSplit = (id: string, p: C2BPumpMeta | undefined, amt: number): SplitAllocationInput => {
+      const f = p?.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
+      const sh = shifts
+        .filter((s) => (p ? s.pump_id === p.pump_id : s.station_id === stId))
+        .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
+      return {
+        id,
+        stationId: p?.station_id || stId,
+        pumpId: p?.pump_id || 0,
+        shiftOption: sh ? sh.pump_shift_id : "NEW_OPEN_SHIFT",
+        attendantId:
+          sh?.attendant_id ||
+          attendantAssignments.find((a) => a.station_id === (p?.station_id || stId))?.attendant_id ||
+          buildInitialPayload.attendantId,
+        fuelTypeId: p?.fuel_type_id ?? null,
+        pricePerLiter: Number(f?.price_per_liter || 178.7),
+        amountKes: amt,
+      }
+    }
+    return [mkSplit("split-1", p1, half), mkSplit("split-2", p2, rem)]
+  }, [txn, buildInitialPayload, pumps, fuelMap, shifts, attendantAssignments])
 
   const [formPayload, setFormPayload] = useState<CreateSaleLinkPayload>(buildInitialPayload)
 
   useEffect(() => {
     setFormPayload(buildInitialPayload)
+    setSplitRows(buildDefaultSplits)
     setSelectedSaleId("")
-    setLinkMode("create_pump_sale")
-  }, [txn?.id, buildInitialPayload])
+    setSelectedCreditorId(
+      txn?.matchedCreditor?.credit_customer_id || creditors.find((c) => c.is_active !== false)?.credit_customer_id || 0
+    )
+    setLinkMode(txn?.matchedCreditor && !txn.isLinked ? "creditor_settle" : "create_pump_sale")
+    const draft: Record<number, number> = {}
+    txn?.splitAllocations.forEach((sp) => {
+      if (sp.attendantId) draft[sp.saleId] = sp.attendantId
+    })
+    setReassignDraft(draft)
+  }, [txn?.id, buildInitialPayload, buildDefaultSplits, creditors, txn?.matchedCreditor, txn?.isLinked, txn?.splitAllocations])
 
   if (!txn) return null
 
+  const activeUsers = users.filter((u) => u.is_active !== false)
   const matchingAmountSales = candidateSales.filter(
     (s) => Math.abs(Number(s.total_amount ?? s.amount) - txn.amountKes) < 1 && !s.mpesa_receipt_number
   )
+  const splitAllocatedSum = splitRows.reduce((sum, r) => sum + Number(r.amountKes || 0), 0)
+  const splitRemaining = Math.round((txn.amountKes - splitAllocatedSum) * 100) / 100
+  const isSplitValid =
+    splitRows.length >= 2 &&
+    Math.abs(splitRemaining) < 0.05 &&
+    splitRows.every((r) => r.amountKes > 0 && r.pumpId > 0 && r.attendantId > 0)
+
+  const addSplitRow = () => {
+    const p = pumps.find((x) => x.station_id === formPayload.stationId && x.is_active !== false) || pumps[0]
+    const f = p?.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
+    const sh = shifts.find((s) => p && s.pump_id === p.pump_id && !s.is_closed)
+    setSplitRows((prev) => [
+      ...prev,
+      {
+        id: `split-${Date.now()}-${prev.length + 1}`,
+        stationId: p?.station_id || formPayload.stationId,
+        pumpId: p?.pump_id || 0,
+        shiftOption: sh ? sh.pump_shift_id : "NEW_OPEN_SHIFT",
+        attendantId: sh?.attendant_id || formPayload.attendantId,
+        fuelTypeId: p?.fuel_type_id ?? null,
+        pricePerLiter: Number(f?.price_per_liter || 178.7),
+        amountKes: Math.max(0, splitRemaining),
+      },
+    ])
+  }
+
+  const updateSplitRow = (idx: number, patch: Partial<SplitAllocationInput>) => {
+    setSplitRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row
+        const merged = { ...row, ...patch }
+        if (patch.pumpId !== undefined) {
+          const pump = pumps.find((p) => p.pump_id === patch.pumpId)
+          const f = pump?.fuel_type_id ? fuelMap.get(pump.fuel_type_id) : undefined
+          const bestSh = shifts
+            .filter((sh) => sh.pump_id === patch.pumpId || sh.station_id === merged.stationId)
+            .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
+          merged.fuelTypeId = pump?.fuel_type_id ?? merged.fuelTypeId
+          merged.pricePerLiter = Number(f?.price_per_liter || merged.pricePerLiter || 178.7)
+          merged.shiftOption = bestSh ? bestSh.pump_shift_id : "NEW_OPEN_SHIFT"
+          merged.attendantId = bestSh?.attendant_id || merged.attendantId
+        }
+        if (patch.shiftOption !== undefined && typeof patch.shiftOption === "number") {
+          const sh = shifts.find((s) => s.pump_shift_id === patch.shiftOption)
+          if (sh?.attendant_id) merged.attendantId = sh.attendant_id
+        }
+        return merged
+      })
+    )
+  }
 
   const handleSubmitCreateAndLink = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -680,6 +820,23 @@ export function C2BInspectorModal({
       onClose()
     } catch (err) {
       toast.error("Save & Link Failed", getErrorMessage(err, "Could not create POS sale & link callback"))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSubmitSplit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!isSplitValid) {
+      toast.error("Check Split Amounts", `Sum of splits must equal ${formatCurrency(txn.amountKes)} cleanly across all rows.`)
+      return
+    }
+    setSubmitting(true)
+    try {
+      await onSplitCreateAndLink(txn, splitRows)
+      onClose()
+    } catch (err) {
+      toast.error("Split Link Failed", getErrorMessage(err, "Could not create split sales"))
     } finally {
       setSubmitting(false)
     }
@@ -703,13 +860,57 @@ export function C2BInspectorModal({
     }
   }
 
+  const handleSubmitCreditorSettle = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const targetCreditor = creditors.find((c) => c.credit_customer_id === selectedCreditorId) || txn.matchedCreditor
+    if (!targetCreditor) {
+      toast.error("Select Creditor", "Choose a registered credit customer account.")
+      return
+    }
+    setSubmitting(true)
+    try {
+      await onSettleCreditor(txn, targetCreditor)
+      onClose()
+    } catch (err) {
+      toast.error("Creditor Settlement Failed", getErrorMessage(err, "Could not apply M-Pesa receipt to creditor"))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSubmitReassignSameShift = async () => {
+    if (txn.splitAllocations.length === 0) return
+    const updates = txn.splitAllocations
+      .map((sp) => ({
+        saleId: sp.saleId,
+        newAttendantId: reassignDraft[sp.saleId] || sp.attendantId || 0,
+        shiftId: sp.shiftId,
+      }))
+      .filter((u) => u.newAttendantId > 0)
+    if (updates.length === 0) {
+      toast.error("Select Attendant", "Choose a valid pump attendant on the shift.")
+      return
+    }
+    setSubmitting(true)
+    try {
+      await onReassignSameShift(txn, updates)
+      onClose()
+    } catch (err) {
+      toast.error("Reassign Failed", getErrorMessage(err, "Could not update attendant"))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   return (
     <UltraModalShell
       open
       onClose={onClose}
-      maxWidth="max-w-2xl"
+      maxWidth="max-w-3xl"
       gradient={
-        txn.isLinked
+        txn.matchedCreditor && !txn.isLinked
+          ? "linear-gradient(135deg, #4c1d95 0%, #6d28d9 52%, #059669 100%)"
+          : txn.isLinked
           ? "linear-gradient(135deg, #065f46 0%, #059669 55%, #0284c7 100%)"
           : "linear-gradient(135deg, #b45309 0%, #ea580c 50%, #2563eb 100%)"
       }
@@ -717,15 +918,28 @@ export function C2BInspectorModal({
       title={`C2B Callback · ${txn.receipt}`}
       subtitle={`${txn.customerName} · ${txn.stationName}${txn.tillNumber ? ` (Till ${txn.tillNumber})` : ""}`}
       badge={
-        <span className="px-2.5 py-0.5 rounded-full bg-white/20 border border-white/30 text-[10px] font-black text-white">
-          {txn.isLinked ? "LINKED TO PUMP & SALE" : "UNLINKED FLOAT"}
-        </span>
+        <div className="flex flex-wrap gap-1.5">
+          <span className="px-2.5 py-0.5 rounded-full bg-white/20 border border-white/30 text-[10px] font-black text-white">
+            {txn.isSplitLink
+              ? `SPLIT ACROSS ${txn.splitAllocations.length} PUMPS`
+              : txn.creditorSettledPayment
+              ? "CREDITOR SETTLED"
+              : txn.isLinked
+              ? "LINKED TO PUMP & SALE"
+              : "UNLINKED FLOAT"}
+          </span>
+          {txn.matchedCreditor && !txn.isLinked && (
+            <span className="px-2.5 py-0.5 rounded-full bg-purple-950/60 border border-purple-200/40 text-[10px] font-black text-purple-100">
+              CREDITOR ACCOUNT · WEB PENDING ONLY
+            </span>
+          )}
+        </div>
       }
       footer={
         <>
           <span className="text-[11px] text-slate-500 flex items-center gap-1.5 font-medium">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            Safaricom Daraja C2B Callback Audit (#{txn.id})
+            Web Manager C2B Console · Audit ID #{txn.id}
           </span>
           <div className="flex items-center gap-2">
             {txn.isLinked && (
@@ -734,6 +948,9 @@ export function C2BInspectorModal({
                 variant="outline"
                 disabled={submitting}
                 onClick={async () => {
+                  if (!confirm(`Undo link for ${txn.receipt}? Linked POS sale/payment will be reversed so it can be re-assigned to another attendant on the same shift.`)) {
+                    return
+                  }
                   setSubmitting(true)
                   try {
                     await onUnlink(txn)
@@ -742,9 +959,9 @@ export function C2BInspectorModal({
                     setSubmitting(false)
                   }
                 }}
-                className="rounded-xl border-rose-200 text-rose-700 hover:bg-rose-50"
+                className="rounded-xl border-rose-200 text-rose-700 hover:bg-rose-50 font-bold"
               >
-                <Unlink className="w-3.5 h-3.5 mr-1" /> Unlink &amp; Re-Assign
+                <Unlink className="w-3.5 h-3.5 mr-1" /> Undo Link (Keep Shift Provision)
               </Button>
             )}
             <Button type="button" onClick={onClose} className="rounded-xl bg-slate-900 text-white hover:bg-slate-800">
@@ -758,29 +975,70 @@ export function C2BInspectorModal({
         {/* Highlight Amount Box */}
         <div
           className={`p-4 rounded-2xl border flex items-center justify-between ${
-            txn.isLinked
+            txn.matchedCreditor && !txn.isLinked
+              ? "bg-gradient-to-r from-purple-50 to-indigo-50 border-purple-200"
+              : txn.isLinked
               ? "bg-gradient-to-r from-emerald-50 to-teal-50 border-emerald-200"
               : "bg-gradient-to-r from-amber-50 to-orange-50 border-orange-200"
           }`}
         >
           <div>
             <p className="text-[10px] font-black uppercase text-slate-500">M-Pesa Paid Amount</p>
-            <p className="text-2xl font-black font-mono text-slate-900 mt-0.5">
-              {formatCurrency(txn.amountKes)}
-            </p>
+            <p className="text-2xl font-black font-mono text-slate-900 mt-0.5">{formatCurrency(txn.amountKes)}</p>
           </div>
           <div className="text-right">
             <span
               className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black ${
-                txn.isLinked ? "bg-emerald-600 text-white" : "bg-orange-600 text-white"
+                txn.isLinked
+                  ? "bg-emerald-600 text-white"
+                  : txn.matchedCreditor
+                  ? "bg-purple-700 text-white"
+                  : "bg-orange-600 text-white"
               }`}
             >
               {txn.isLinked ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Link2Off className="w-3.5 h-3.5" />}
-              {txn.isLinked ? "Linked & Saved" : "Awaiting Pump Link"}
+              {txn.isLinked
+                ? txn.isSplitLink
+                  ? `Split (${txn.splitAllocations.length} Sales)`
+                  : "Linked & Saved"
+                : txn.matchedCreditor
+                ? "Creditor Pending (Web)"
+                : "Awaiting Pump Link"}
             </span>
             <p className="text-[10px] text-slate-500 mt-1">{txn.ageLabel}</p>
           </div>
         </div>
+
+        {/* Matched Creditor Alert Banner */}
+        {txn.matchedCreditor && !txn.isLinked && (
+          <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200 flex items-start gap-3 text-xs">
+            <CreditCard className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-black text-purple-900">
+                Matched Saved Creditor: {txn.matchedCreditor.customer_name} (Balance:{" "}
+                {formatCurrency(Number(txn.matchedCreditor.outstanding_balance || 0))})
+              </p>
+              <p className="text-purple-700 mt-0.5">
+                Hidden from mobile pump attendants — remains unlinked &amp; pending exclusively on Web App until settled to this creditor account.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Conflict Undo Same-Shift Hint */}
+        {!txn.isLinked && relinkHint && (
+          <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 flex items-start gap-2.5 text-xs">
+            <RefreshCw className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-black text-blue-900">
+                Same-Shift Reassignment Provision Active · Shift #{relinkHint.shiftId}
+              </p>
+              <p className="text-blue-700 mt-0.5">
+                Previously unlinked from <strong>{relinkHint.previousAttendantName || "previous attendant"}</strong>. Select the rightful Pump Attendant below — Shift #{relinkHint.shiftId} is pre-locked cleanly.
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Complete Traceability Table */}
         <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 text-xs">
@@ -807,48 +1065,93 @@ export function C2BInspectorModal({
             <span className="font-bold text-slate-900">
               {txn.stationName}
               {txn.tillNumber ? ` (${txn.tillNumber})` : ""}
-              {txn.callbackStationName ? ` · Callback Till: ${txn.callbackStationName}` : ""}
-            </span>
-          </div>
-          <div className="px-4 py-2.5 flex justify-between gap-3">
-            <span className="text-slate-500">Pump, Fuel &amp; Shift</span>
-            <span className="font-bold text-slate-800">
-              {txn.pumpName
-                ? `${txn.pumpName}${txn.fuelName ? ` · ${txn.fuelName}` : ""}${
-                    txn.litersSold ? ` · ${Number(txn.litersSold).toFixed(2)} L` : ""
-                  }${txn.shiftId ? ` (Shift #${txn.shiftId})` : ""}`
-                : "Not assigned yet"}
-            </span>
-          </div>
-          <div className="px-4 py-2.5 flex justify-between gap-3">
-            <span className="text-slate-500">Attached Pump Attendant</span>
-            <span className="font-bold text-purple-700">
-              {txn.attendantName || (txn.isLinked ? "APK Attendant" : "Not assigned yet")}
             </span>
           </div>
           <div className="px-4 py-2.5 flex justify-between gap-3">
             <span className="text-slate-500">Transaction Time</span>
-            <span className="font-semibold text-slate-700">
-              {txn.eventIso ? formatDateTime(txn.eventIso) : "—"}
-            </span>
+            <span className="font-semibold text-slate-700">{txn.eventIso ? formatDateTime(txn.eventIso) : "—"}</span>
           </div>
           <div className="px-4 py-2.5 flex justify-between gap-3">
-            <span className="text-slate-500">Linked POS Sale Ticket</span>
+            <span className="text-slate-500">Linked Record / Receipt(s)</span>
             <span className="font-mono font-bold text-emerald-700">
               {txn.isLinked ? txn.linkedSaleReceipt || "Linked" : "Not linked yet"}
             </span>
           </div>
         </div>
 
-        {/* Manager Linking Section when Unlinked */}
+        {/* LINKED CONFLICT RESOLUTION PANEL (WEB APP ONLY) */}
+        {txn.isLinked && txn.splitAllocations.length > 0 && (
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0d2240] text-white space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-black flex items-center gap-1.5 text-emerald-300">
+                  <AlertTriangle className="w-4 h-4 text-amber-300" />
+                  Attendant Conflict Resolution (Web-Only · Preserves Same Shift)
+                </p>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Reassign any allocation to the rightful Pump Attendant on its current Shift, or click &quot;Undo Link&quot; in the footer.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {txn.splitAllocations.map((sp) => (
+                <div
+                  key={sp.saleId}
+                  className="p-3 rounded-xl bg-white/10 border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-black text-emerald-300">{sp.saleIdNo}</span>
+                      <span className="font-bold text-white">{sp.pumpName} · {sp.fuelName}</span>
+                      <span className="text-amber-300 font-mono font-bold">{formatCurrency(sp.amountKes)}</span>
+                    </div>
+                    <p className="text-[10.5px] text-slate-300 mt-0.5">
+                      Locked Shift #{sp.shiftId || "—"} ({sp.isShiftClosed ? "Closed Shift" : "Live Shift"}) ·{" "}
+                      {sp.litersSold.toFixed(2)} L
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      value={reassignDraft[sp.saleId] || sp.attendantId || ""}
+                      onChange={(e) =>
+                        setReassignDraft((prev) => ({ ...prev, [sp.saleId]: Number(e.target.value) }))
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-white text-slate-900 text-xs font-bold outline-none"
+                    >
+                      {activeUsers.map((u) => (
+                        <option key={u.user_id} value={u.user_id}>
+                          {u.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <Button
+              type="button"
+              disabled={submitting}
+              onClick={handleSubmitReassignSameShift}
+              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-xs shadow-md"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <UserCheck className="w-4 h-4 mr-1.5" />}
+              Save Attendant Reassignment (Keep Exact Same Shift)
+            </Button>
+          </div>
+        )}
+
+        {/* UNLINKED MANAGER LINKING WORKSPACE */}
         {!txn.isLinked && (
           <div className="p-4 rounded-2xl bg-gradient-to-br from-white via-indigo-50/40 to-emerald-50/40 border border-indigo-200 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-emerald-600" />
-                Manager Sale Reconciliation (Saves POS Sale &amp; Links C2B)
+                Manager Reconciliation Mode
               </p>
-              <div className="flex gap-1 bg-slate-100 p-1 rounded-xl">
+              <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setLinkMode("create_pump_sale")}
@@ -856,7 +1159,16 @@ export function C2BInspectorModal({
                     linkMode === "create_pump_sale" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-600"
                   }`}
                 >
-                  Pump &amp; Attendant (APK Flow)
+                  Single Pump
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLinkMode("split_pumps")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold transition ${
+                    linkMode === "split_pumps" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  <GitBranch className="w-3 h-3" /> Split Pumps &amp; Staff
                 </button>
                 <button
                   type="button"
@@ -865,7 +1177,16 @@ export function C2BInspectorModal({
                     linkMode === "existing_sale" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600"
                   }`}
                 >
-                  Match Existing Ticket ({matchingAmountSales.length})
+                  Existing Ticket ({matchingAmountSales.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLinkMode("creditor_settle")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold transition ${
+                    linkMode === "creditor_settle" ? "bg-purple-700 text-white shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  <CreditCard className="w-3 h-3" /> Creditor Debt
                 </button>
               </div>
             </div>
@@ -885,14 +1206,194 @@ export function C2BInspectorModal({
                   value={formPayload}
                   onChange={setFormPayload}
                 />
-
                 <Button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-blue-600 hover:from-emerald-700 hover:to-blue-700 text-white font-black shadow-lg shadow-emerald-500/20"
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-blue-600 hover:from-emerald-700 hover:to-blue-700 text-white font-black shadow-lg"
                 >
                   {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Link2 className="w-4 h-4 mr-1.5" />}
-                  Create POS Sale ({nextReceiptPreview}) &amp; Save Link to Database
+                  Create POS Sale ({nextReceiptPreview}) &amp; Link {txn.receipt}
+                </Button>
+              </form>
+            ) : linkMode === "split_pumps" ? (
+              <form onSubmit={handleSubmitSplit} className="space-y-3">
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-blue-900">
+                    All split sales share M-Pesa Code <strong className="font-mono">{txn.receipt}</strong> (e.g. Diesel + Petrol)
+                  </span>
+                  <span
+                    className={`font-mono font-black px-2.5 py-0.5 rounded-full ${
+                      Math.abs(splitRemaining) < 0.05
+                        ? "bg-emerald-600 text-white"
+                        : "bg-amber-100 text-amber-800 border border-amber-300"
+                    }`}
+                  >
+                    {Math.abs(splitRemaining) < 0.05
+                      ? `✓ Balanced ${formatCurrency(txn.amountKes)}`
+                      : `Remaining: ${formatCurrency(splitRemaining)}`}
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+                  {splitRows.map((row, idx) => {
+                    const stPumps = pumps.filter((p) => p.station_id === row.stationId && p.is_active !== false)
+                    const rowPumps = stPumps.length > 0 ? stPumps : pumps.filter((p) => p.is_active !== false)
+                    const pumpShifts = shifts.filter((sh) => sh.pump_id === row.pumpId || sh.station_id === row.stationId)
+                    const liters = row.pricePerLiter > 0 ? row.amountKes / row.pricePerLiter : 0
+
+                    return (
+                      <div key={row.id} className="p-3 rounded-2xl bg-white border border-slate-200 space-y-2.5 shadow-2xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-black text-blue-800 uppercase">
+                            Split #{idx + 1} · {liters.toFixed(2)} L
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {Math.abs(splitRemaining) >= 0.05 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSplitRow(idx, {
+                                    amountKes: Math.max(0, Math.round((row.amountKes + splitRemaining) * 100) / 100),
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200"
+                              >
+                                Fill Remainder
+                              </button>
+                            )}
+                            {splitRows.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => setSplitRows((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-1 rounded-lg text-rose-600 hover:bg-rose-50"
+                                title="Remove Split"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Pump &amp; Fuel</label>
+                            <select
+                              value={row.pumpId}
+                              onChange={(e) => updateSplitRow(idx, { pumpId: Number(e.target.value) })}
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
+                            >
+                              {rowPumps.map((p) => {
+                                const f = p.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
+                                return (
+                                  <option key={p.pump_id} value={p.pump_id}>
+                                    {p.pump_name} · {f?.fuel_name || "Fuel"}
+                                  </option>
+                                )
+                              })}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Shift</label>
+                            <select
+                              value={String(row.shiftOption)}
+                              onChange={(e) =>
+                                updateSplitRow(idx, {
+                                  shiftOption: e.target.value === "NEW_OPEN_SHIFT" ? "NEW_OPEN_SHIFT" : Number(e.target.value),
+                                })
+                              }
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
+                            >
+                              {pumpShifts.slice(0, 12).map((sh) => {
+                                const attN = userMap.get(sh.attendant_id)?.full_name || `#${sh.attendant_id}`
+                                return (
+                                  <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
+                                    #{sh.pump_shift_id} · {attN} {!sh.is_closed ? "(LIVE)" : "(Closed)"}
+                                  </option>
+                                )
+                              })}
+                              <option value="NEW_OPEN_SHIFT">+ Auto-Open Shift</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Attendant</label>
+                            <select
+                              value={row.attendantId}
+                              onChange={(e) => updateSplitRow(idx, { attendantId: Number(e.target.value) })}
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
+                            >
+                              {activeUsers.map((u) => (
+                                <option key={u.user_id} value={u.user_id}>
+                                  {u.full_name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Split Amount (KES)</label>
+                            <input
+                              type="number"
+                              min="1"
+                              step="0.01"
+                              value={row.amountKes || ""}
+                              onChange={(e) => updateSplitRow(idx, { amountKes: Math.max(0, parseFloat(e.target.value) || 0) })}
+                              onWheel={(e) => e.currentTarget.blur()}
+                              className="w-full px-2.5 py-2 rounded-lg border border-blue-300 bg-white font-mono text-xs font-black text-slate-900 outline-none"
+                              required
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={addSplitRow} className="rounded-xl text-xs font-bold">
+                    <Plus className="w-3.5 h-3.5 mr-1" /> Add Split Allocation
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={submitting || !isSplitValid}
+                    className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-emerald-600 text-white font-black text-xs shadow-lg disabled:opacity-50"
+                  >
+                    {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <GitBranch className="w-4 h-4 mr-1.5" />}
+                    Save {splitRows.length} Split Sales Sharing {txn.receipt} ({formatCurrency(txn.amountKes)})
+                  </Button>
+                </div>
+              </form>
+            ) : linkMode === "creditor_settle" ? (
+              <form onSubmit={handleSubmitCreditorSettle} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Select Registered Creditor Account to Apply {formatCurrency(txn.amountKes)}
+                  </label>
+                  <select
+                    value={selectedCreditorId}
+                    onChange={(e) => setSelectedCreditorId(Number(e.target.value))}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 bg-white text-xs font-bold outline-none focus:border-purple-600"
+                    required
+                  >
+                    <option value={0}>-- Choose Creditor Account --</option>
+                    {creditors
+                      .filter((c) => c.is_active !== false)
+                      .map((c) => (
+                        <option key={c.credit_customer_id} value={c.credit_customer_id}>
+                          {c.customer_name} {c.phone ? `(${c.phone})` : ""} · Balance:{" "}
+                          {formatCurrency(Number(c.outstanding_balance || 0))}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <Button
+                  type="submit"
+                  disabled={submitting || !selectedCreditorId}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-700 to-indigo-700 text-white font-black text-xs shadow-lg"
+                >
+                  {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <CreditCard className="w-4 h-4 mr-1.5" />}
+                  Settle Creditor Balance ({formatCurrency(txn.amountKes)}) &amp; Link {txn.receipt}
                 </Button>
               </form>
             ) : (
