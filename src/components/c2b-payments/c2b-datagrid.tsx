@@ -13,12 +13,14 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   Fuel,
   GitBranch,
   Landmark,
   Link2,
   Link2Off,
   Loader2,
+  Printer,
   Receipt,
   RotateCcw,
   Search,
@@ -44,6 +46,8 @@ export function C2BMassiveDataGrid({
   onInspectTxn,
   onOpenBulkLink,
   onExportExcel,
+  onExportPdf,
+  onExportPrint,
   onExportCsv,
 }: {
   loading: boolean
@@ -56,8 +60,10 @@ export function C2BMassiveDataGrid({
   apkVisibilitySeconds?: number
   onInspectTxn: (txn: EnrichedC2BTransaction) => void
   onOpenBulkLink: (txns: EnrichedC2BTransaction[]) => void
-  onExportExcel: () => void
-  onExportCsv: () => void
+  onExportExcel: (rows?: EnrichedC2BTransaction[], quickQuery?: string) => void
+  onExportPdf?: (rows?: EnrichedC2BTransaction[], quickQuery?: string) => void
+  onExportPrint?: (rows?: EnrichedC2BTransaction[], quickQuery?: string) => void
+  onExportCsv: (rows?: EnrichedC2BTransaction[], quickQuery?: string) => void
 }) {
   const [quickFilter, setQuickFilter] = useState("")
   const [compact, setCompact] = useState(false)
@@ -141,6 +147,7 @@ export function C2BMassiveDataGrid({
   const totals = useMemo(
     () => ({
       amount: rows.reduce((s, r) => s + r.amountKes, 0),
+      liters: rows.reduce((s, r) => s + Number(r.litersSold || 0), 0),
       linkedKes: rows.filter((r) => r.isLinked).reduce((s, r) => s + r.amountKes, 0),
       unlinkedKes: rows.filter((r) => !r.isLinked).reduce((s, r) => s + r.amountKes, 0),
     }),
@@ -198,15 +205,35 @@ export function C2BMassiveDataGrid({
 
             <button
               type="button"
-              onClick={onExportExcel}
+              onClick={() => onExportExcel(rows, quickFilter)}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
             </button>
+
+            {onExportPdf && (
+              <button
+                type="button"
+                onClick={() => onExportPdf(rows, quickFilter)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition"
+              >
+                <FileText className="w-3.5 h-3.5" /> PDF
+              </button>
+            )}
+
+            {onExportPrint && (
+              <button
+                type="button"
+                onClick={() => onExportPrint(rows, quickFilter)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition"
+              >
+                <Printer className="w-3.5 h-3.5" /> Print A4
+              </button>
+            )}
 
             <button
               type="button"
-              onClick={onExportCsv}
+              onClick={() => onExportCsv(rows, quickFilter)}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
             >
               <Download className="w-3.5 h-3.5" /> CSV
@@ -622,18 +649,25 @@ export function C2BMassiveDataGrid({
               </tbody>
 
               {rows.length > 0 && (
-                <tfoot className="bg-[#f4f8ff] border-t-2 border-slate-200 font-black text-xs text-slate-900">
+                <tfoot className="bg-gradient-to-r from-emerald-50 via-[#f4f8ff] to-indigo-50 border-t-2 border-emerald-500/40 font-black text-xs text-slate-900">
                   <tr>
-                    <td colSpan={2} className="sticky left-0 z-10 bg-[#f4f8ff] px-4 py-3 border-r border-slate-200/70">
+                    <td colSpan={2} className="sticky left-0 z-10 bg-[#ecfdf5] px-4 py-3 border-r border-emerald-200/70">
                       TOTAL ({rows.length} C2B)
                     </td>
-                    <td colSpan={2} className="px-3.5 py-3 text-slate-600 font-semibold">
-                      Linked: {formatCurrency(totals.linkedKes)} · Unlinked: {formatCurrency(totals.unlinkedKes)}
+                    <td className="px-3.5 py-3 text-[11px] font-bold text-slate-600">
+                      Linked: <span className="text-emerald-700">{formatCurrency(totals.linkedKes)}</span> · Unlinked:{" "}
+                      <span className="text-orange-600">{formatCurrency(totals.unlinkedKes)}</span>
                     </td>
                     <td className="px-3.5 py-3 text-right font-mono text-emerald-800">
                       {formatCurrency(totals.amount)}
                     </td>
-                    <td colSpan={6} className="px-3.5 py-3 text-right text-[11px] font-semibold text-slate-500">
+                    <td className="px-3.5 py-3 text-[11px] font-bold text-slate-600">
+                      All Stations
+                    </td>
+                    <td className="px-3.5 py-3 font-mono text-[11px] font-extrabold text-blue-800">
+                      {totals.liters.toFixed(2)} L
+                    </td>
+                    <td colSpan={5} className="px-3.5 py-3 text-right text-[11px] font-semibold text-slate-500">
                       Page {safePage} of {totalPages}
                     </td>
                   </tr>

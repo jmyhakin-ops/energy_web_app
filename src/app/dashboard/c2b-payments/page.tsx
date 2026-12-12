@@ -9,6 +9,7 @@ import {
   Clock,
   Download,
   FileSpreadsheet,
+  FileText,
   Filter,
   Fuel,
   GitBranch,
@@ -32,6 +33,11 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
+import {
+  exportC2BPremiumExcel,
+  exportC2BPremiumPDF,
+  type C2BExportFilterMeta,
+} from "@/lib/c2b-export"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   DEFAULT_CREDITOR_C2B_SETTINGS,
@@ -1006,51 +1012,89 @@ export default function C2BPaymentsPage() {
     }
   }
 
-  // Exports
-  const exportToExcel = () => {
-    let html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
-      body{font-family:'Segoe UI',Tahoma,sans-serif}
-      .header{background:linear-gradient(135deg,#065f46,#071b45);color:#fff;padding:18px;text-align:center}
-      table{width:100%;border-collapse:collapse;margin-top:10px}
-      th{background:#0f172a;color:#fff;padding:10px 8px;text-align:left;font-size:11px;text-transform:uppercase}
-      td{padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px}
-      tr:nth-child(even){background:#f8fafc}
-    </style></head><body>
-    <div class="header"><h1>ALPHA ENERGY · MANAGER M-PESA C2B RECONCILIATION</h1><p>Window: ${filterDateFrom || "All"} to ${filterDateTo || "Present"} · Generated ${new Date().toLocaleString()}</p></div>
-    <table><thead><tr>
-      <th>Receipt</th><th>Customer</th><th>Phone/ID</th><th>Amount</th>
-      <th>Station</th><th>Pump</th><th>Fuel &amp; Liters</th><th>Attendant</th><th>Linked Sale</th><th>Time</th><th>Status</th>
-    </tr></thead><tbody>`
-
-    filteredBase.forEach((t) => {
-      html += `<tr>
-        <td><b>${t.receipt}</b></td>
-        <td>${t.customerName}</td>
-        <td>${t.phoneDisplay}</td>
-        <td><b>${formatCurrency(t.amountKes)}</b></td>
-        <td>${t.stationName}</td>
-        <td>${t.pumpName || "—"}</td>
-        <td>${t.fuelName || "—"} ${t.litersSold ? `(${Number(t.litersSold).toFixed(2)}L)` : ""}</td>
-        <td>${t.attendantName || "—"}</td>
-        <td>${t.linkedSaleReceipt || "Unlinked"}</td>
-        <td>${t.eventIso ? new Date(t.eventIso).toLocaleString() : "—"}</td>
-        <td>${t.isLinked ? "LINKED" : "UNLINKED"}</td>
-      </tr>`
+  const getStatusScopedRows = useCallback((): EnrichedC2BTransaction[] => {
+    return filteredBase.filter((t) => {
+      if (statusTab === "unlinked" && t.isLinked) return false
+      if (statusTab === "creditor_pending" && (t.isLinked || !t.matchedCreditor)) return false
+      if (statusTab === "linked" && !t.isLinked) return false
+      return true
     })
-    html += `</tbody></table></body></html>`
+  }, [filteredBase, statusTab])
 
-    const blob = new Blob([html], { type: "application/vnd.ms-excel" })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = `Alpha_Energy_C2B_Manager_${new Date().toISOString().slice(0, 10)}.xls`
-    a.click()
-    URL.revokeObjectURL(url)
-    toast.success("Excel Exported", `${filteredBase.length} C2B callbacks exported`)
+  const buildExportFilterMeta = useCallback(
+    (quickFilter = ""): C2BExportFilterMeta => {
+      const stationObj = filterTill !== "" ? stations.find((s) => s.station_id === Number(filterTill)) : null
+      const attObj = filterAttendant !== "" ? users.find((u) => u.user_id === Number(filterAttendant)) : null
+      return {
+        statusTab,
+        datePreset,
+        dateFrom: filterDateFrom,
+        dateTo: filterDateTo,
+        stationLabel: stationObj ? `${stationObj.station_name}${stationObj.mpesa_till_number ? ` (${stationObj.mpesa_till_number})` : ""}` : "",
+        attendantLabel: attObj?.full_name || "",
+        receiptFilter: filterReceipt,
+        searchQuery,
+        quickFilter,
+        minAmount: filterMinAmount,
+        maxAmount: filterMaxAmount,
+      }
+    },
+    [
+      statusTab,
+      datePreset,
+      filterDateFrom,
+      filterDateTo,
+      filterTill,
+      stations,
+      filterAttendant,
+      users,
+      filterReceipt,
+      searchQuery,
+      filterMinAmount,
+      filterMaxAmount,
+    ]
+  )
+
+  // Exports (Premium Auto-fit Excel .xlsx, A4 PDF & Print with Footer Totals, CSV)
+  const exportToExcel = async (rowsOverride?: EnrichedC2BTransaction[], quickFilter = "") => {
+    const targetRows = rowsOverride ?? getStatusScopedRows()
+    if (targetRows.length === 0) {
+      toast.error("Nothing to Export", "No C2B callbacks match active filters")
+      return
+    }
+    try {
+      toast.loading("Building Premium Excel Workbook...")
+      await exportC2BPremiumExcel(targetRows, buildExportFilterMeta(quickFilter))
+      toast.dismiss()
+      toast.success(
+        "Premium Excel Downloaded",
+        `${targetRows.length} C2B callbacks exported with autofit layout, filters & SUM totals`
+      )
+    } catch (err) {
+      toast.dismiss()
+      toast.error("Excel Export Failed", getErrorMessage(err, "Could not build .xlsx workbook"))
+    }
   }
 
-  const exportToCsv = () => {
-    if (filteredBase.length === 0) {
+  const exportToPdfOrPrint = (
+    rowsOverride?: EnrichedC2BTransaction[],
+    quickFilter = "",
+    autoTriggerPrint = true
+  ) => {
+    const targetRows = rowsOverride ?? getStatusScopedRows()
+    if (targetRows.length === 0) {
+      toast.error("Nothing to Export", "No C2B callbacks match active filters")
+      return
+    }
+    const opened = exportC2BPremiumPDF(targetRows, buildExportFilterMeta(quickFilter), autoTriggerPrint)
+    if (!opened) {
+      toast.error("Popup Blocked", "Allow popups to open the A4 PDF / Print statement")
+    }
+  }
+
+  const exportToCsv = (rowsOverride?: EnrichedC2BTransaction[], quickFilter = "") => {
+    const targetRows = rowsOverride ?? getStatusScopedRows()
+    if (targetRows.length === 0) {
       toast.error("Nothing to Export", "No C2B callbacks match active filters")
       return
     }
@@ -1069,9 +1113,11 @@ export default function C2BPaymentsPage() {
       "Linked_Sale_Receipt",
       "Transaction_Time",
     ]
+    const totalKes = targetRows.reduce((s, r) => s + r.amountKes, 0)
+    const totalLiters = targetRows.reduce((s, r) => s + Number(r.litersSold || 0), 0)
     const csvRows = [
       headers.join(","),
-      ...filteredBase.map((t) =>
+      ...targetRows.map((t) =>
         [
           `"${t.receipt}"`,
           `"${t.customerName}"`,
@@ -1088,15 +1134,30 @@ export default function C2BPaymentsPage() {
           `"${t.eventIso}"`,
         ].join(",")
       ),
+      [
+        `"GRAND TOTAL (${targetRows.length})"`,
+        `""`,
+        `""`,
+        totalKes.toFixed(2),
+        `""`,
+        `""`,
+        `""`,
+        totalLiters.toFixed(2),
+        `""`,
+        `""`,
+        `""`,
+        `""`,
+        `"Filter:${quickFilter || statusTab}"`,
+      ].join(","),
     ]
-    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" })
+    const blob = new Blob(["\uFEFF" + csvRows.join("\n")], { type: "text/csv;charset=utf-8;" })
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
     a.download = `alpha-c2b-manager-${new Date().toISOString().slice(0, 10)}.csv`
     a.click()
     URL.revokeObjectURL(url)
-    toast.success("CSV Exported", `${filteredBase.length} callbacks exported`)
+    toast.success("CSV Exported", `${targetRows.length} callbacks exported`)
   }
 
   const hasFilters =
@@ -1264,24 +1325,31 @@ export default function C2BPaymentsPage() {
 
               <Button
                 variant="outline"
-                onClick={exportToExcel}
+                onClick={() => exportToExcel()}
                 className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
               </Button>
               <Button
                 variant="outline"
-                onClick={exportToCsv}
+                onClick={() => exportToPdfOrPrint(undefined, "", true)}
+                className="rounded-full gap-1.5 text-xs font-bold border-rose-200 text-rose-700 hover:bg-rose-50"
+              >
+                <FileText className="w-3.5 h-3.5" /> PDF
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => exportToPdfOrPrint(undefined, "", true)}
+                className="rounded-full gap-1.5 text-xs font-bold border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+              >
+                <Printer className="w-3.5 h-3.5" /> Print A4
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => exportToCsv()}
                 className="rounded-full gap-1.5 text-xs font-bold border-blue-200 text-blue-700 hover:bg-blue-50"
               >
                 <Download className="w-3.5 h-3.5" /> CSV
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => window.print()}
-                className="rounded-full gap-1.5 text-xs font-bold"
-              >
-                <Printer className="w-3.5 h-3.5" />
               </Button>
               <Button
                 variant="outline"
@@ -1567,8 +1635,10 @@ export default function C2BPaymentsPage() {
             apkVisibilitySeconds={creditorSettings.apkC2bVisibilitySeconds}
             onInspectTxn={setInspectTxn}
             onOpenBulkLink={(selected) => setBulkLinkTxns(selected)}
-            onExportExcel={exportToExcel}
-            onExportCsv={exportToCsv}
+            onExportExcel={(rows, q) => exportToExcel(rows, q)}
+            onExportPdf={(rows, q) => exportToPdfOrPrint(rows, q, true)}
+            onExportPrint={(rows, q) => exportToPdfOrPrint(rows, q, true)}
+            onExportCsv={(rows, q) => exportToCsv(rows, q)}
           />
         )}
       </div>
