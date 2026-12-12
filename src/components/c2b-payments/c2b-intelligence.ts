@@ -51,6 +51,11 @@ export interface C2BFuelTypeMeta {
   color_code?: string | null
 }
 
+export interface C2BShiftDefMeta {
+  shift_id: number
+  shift_name: string
+}
+
 export interface C2BShiftMeta {
   pump_shift_id: number
   pump_id: number
@@ -129,6 +134,8 @@ export interface C2BSplitAllocationDetail {
   fuelName: string
   fuelColor: string | null
   shiftId: number | null
+  shiftWindow: "day" | "night"
+  shiftWindowLabel: "Day Shift" | "Night Shift"
   isShiftClosed: boolean
   attendantId: number | null
   attendantName: string
@@ -167,6 +174,8 @@ export interface EnrichedC2BTransaction {
   litersSold: number | null
   pricePerLiter: number | null
   shiftId: number | null
+  shiftWindow: "day" | "night"
+  shiftWindowLabel: "Day Shift" | "Night Shift"
   attendantId: number | null
   attendantName: string | null
   linkedByName: string | null
@@ -399,6 +408,37 @@ export function buildCreditorMatcher(creditors: C2BCreditCustomerMeta[]) {
   }
 }
 
+export function resolveShiftWindow(
+  shiftDefName?: string | null,
+  shiftDefId?: number | null,
+  iso?: string | null
+): { shiftWindow: "day" | "night"; shiftWindowLabel: "Day Shift" | "Night Shift" } {
+  const nameLower = (shiftDefName || "").toLowerCase()
+  if (nameLower.includes("night") || shiftDefId === 5) {
+    return { shiftWindow: "night", shiftWindowLabel: "Night Shift" }
+  }
+  if (nameLower.includes("day") || shiftDefId === 4) {
+    return { shiftWindow: "day", shiftWindowLabel: "Day Shift" }
+  }
+  if (iso) {
+    const d = new Date(iso)
+    if (!Number.isNaN(d.getTime())) {
+      const hourEat = Number(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Africa/Nairobi",
+          hour: "2-digit",
+          hour12: false,
+        }).format(d)
+      )
+      if (hourEat >= 6 && hourEat < 18) {
+        return { shiftWindow: "day", shiftWindowLabel: "Day Shift" }
+      }
+      return { shiftWindow: "night", shiftWindowLabel: "Night Shift" }
+    }
+  }
+  return { shiftWindow: "day", shiftWindowLabel: "Day Shift" }
+}
+
 export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
   if (!q) return true
@@ -415,6 +455,7 @@ export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): b
     t.fuelName || "",
     t.attendantName || "",
     t.linkedSaleReceipt || "",
+    t.shiftWindowLabel,
     t.accountReference,
     t.matchedCreditor?.customer_name || "",
     t.matchedCreditor ? "creditor" : "",
@@ -449,6 +490,7 @@ export function enrichC2BTransactions({
   pumps,
   fuelTypes,
   shifts,
+  shiftDefs = [],
   sales,
   users,
   creditors = [],
@@ -459,6 +501,7 @@ export function enrichC2BTransactions({
   pumps: C2BPumpMeta[]
   fuelTypes: C2BFuelTypeMeta[]
   shifts: C2BShiftMeta[]
+  shiftDefs?: C2BShiftDefMeta[]
   sales: C2BSaleMeta[]
   users: C2BUserMeta[]
   creditors?: C2BCreditCustomerMeta[]
@@ -475,6 +518,9 @@ export function enrichC2BTransactions({
 
   const shiftMap = new Map<number, C2BShiftMeta>()
   shifts.forEach((sh) => shiftMap.set(sh.pump_shift_id, sh))
+
+  const shiftDefMap = new Map<number, string>()
+  shiftDefs.forEach((sd) => shiftDefMap.set(sd.shift_id, sd.shift_name))
 
   const saleById = new Map<number, C2BSaleMeta>()
   const salesByReceipt = new Map<string, C2BSaleMeta[]>()
@@ -521,6 +567,9 @@ export function enrichC2BTransactions({
       const flObj = fId ? fuelMap.get(fId) : undefined
       const attId = s.attendant_id ?? sh?.attendant_id ?? null
       const attName = attId ? userMap.get(attId) || `Staff #${attId}` : "Attendant"
+      const shiftDefId = sh?.shift_id ?? null
+      const shiftDefName = shiftDefId ? shiftDefMap.get(shiftDefId) : null
+      const allocWin = resolveShiftWindow(shiftDefName, shiftDefId, s.sale_time || s.created_at || t.transaction_time || t.created_at)
 
       return {
         saleId: s.sale_id,
@@ -533,6 +582,8 @@ export function enrichC2BTransactions({
         fuelName: flObj?.fuel_name || "Fuel",
         fuelColor: flObj?.color_code || null,
         shiftId: s.pump_shift_id ?? null,
+        shiftWindow: allocWin.shiftWindow,
+        shiftWindowLabel: allocWin.shiftWindowLabel,
         isShiftClosed: Boolean(sh?.is_closed),
         attendantId: attId,
         attendantName: attName,
@@ -561,6 +612,11 @@ export function enrichC2BTransactions({
     const phoneInfo = formatPhoneOrHash(t.phone)
     const eventIso = t.transaction_time || t.created_at || ""
     const nairobiDateKey = toNairobiDateKey(eventIso)
+    const primaryShiftObj = primaryAlloc?.shiftId ? shiftMap.get(primaryAlloc.shiftId) : undefined
+    const primaryShiftDefName = primaryShiftObj?.shift_id ? shiftDefMap.get(primaryShiftObj.shift_id) : null
+    const resolvedShiftWin = primaryAlloc
+      ? { shiftWindow: primaryAlloc.shiftWindow, shiftWindowLabel: primaryAlloc.shiftWindowLabel }
+      : resolveShiftWindow(primaryShiftDefName, primaryShiftObj?.shift_id ?? null, eventIso)
     const isLinked = Boolean(t.is_linked || allLinkedSales.length > 0 || creditorSettledPayment)
     const isStaleUnlinked =
       !isLinked && Boolean(eventIso) && Date.now() - new Date(eventIso).getTime() > 86_400_000
@@ -606,6 +662,8 @@ export function enrichC2BTransactions({
       litersSold: allLinkedSales.length > 0 ? totalSplitLiters : null,
       pricePerLiter: primaryAlloc?.pricePerLiter ?? null,
       shiftId: primaryAlloc?.shiftId ?? null,
+      shiftWindow: resolvedShiftWin.shiftWindow,
+      shiftWindowLabel: resolvedShiftWin.shiftWindowLabel,
       attendantId: resolvedAttendantId,
       attendantName: isSplitLink ? uniqueAttendants.join(" + ") : primaryAlloc?.attendantName ?? fallbackAttName,
       linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : fallbackAttName,

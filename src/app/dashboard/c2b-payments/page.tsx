@@ -16,6 +16,7 @@ import {
   Hash,
   Landmark,
   Link2Off,
+  Moon,
   Printer,
   Radio,
   Receipt,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Sun,
   UserCheck,
   Wallet,
 } from "lucide-react"
@@ -42,6 +44,7 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   DEFAULT_CREDITOR_C2B_SETTINGS,
   extractApkVisibilityFromStations,
+  formatApkVisibilityWindow,
   loadCreditorC2BSettings,
   saveCreditorC2BSettings,
   syncApkVisibilityToSupabase,
@@ -61,6 +64,7 @@ import {
   type C2BFuelTypeMeta,
   type C2BPumpMeta,
   type C2BSaleMeta,
+  type C2BShiftDefMeta,
   type C2BShiftMeta,
   type C2BStationMeta,
   type C2BTransactionRaw,
@@ -96,6 +100,7 @@ export default function C2BPaymentsPage() {
   const [pumps, setPumps] = useState<C2BPumpMeta[]>([])
   const [fuelTypes, setFuelTypes] = useState<C2BFuelTypeMeta[]>([])
   const [shifts, setShifts] = useState<C2BShiftMeta[]>([])
+  const [shiftDefs, setShiftDefs] = useState<C2BShiftDefMeta[]>([])
   const [attendantAssignments, setAttendantAssignments] = useState<C2BAttendantAssignmentMeta[]>([])
   const [sales, setSales] = useState<C2BSaleMeta[]>([])
   const [users, setUsers] = useState<C2BUserMeta[]>([])
@@ -108,9 +113,16 @@ export default function C2BPaymentsPage() {
   const manuallyUnlinkedRef = useRef<Set<string>>(new Set())
   const autoSettlingRunRef = useRef(false)
 
+  const [apkMinutesDraft, setApkMinutesDraft] = useState<string>("3")
   useEffect(() => {
-    setCreditorSettings(loadCreditorC2BSettings())
+    const loaded = loadCreditorC2BSettings()
+    setCreditorSettings(loaded)
+    setApkMinutesDraft(String(Math.round((loaded.apkC2bVisibilitySeconds / 60) * 100) / 100))
   }, [])
+
+  useEffect(() => {
+    setApkMinutesDraft(String(Math.round((creditorSettings.apkC2bVisibilitySeconds / 60) * 100) / 100))
+  }, [creditorSettings.apkC2bVisibilitySeconds])
 
   const updateCreditorSettings = (patch: Partial<CreditorC2BSettings>) => {
     setCreditorSettings((prev) => {
@@ -131,6 +143,7 @@ export default function C2BPaymentsPage() {
   const [filterReceipt, setFilterReceipt] = useState("")
   const [filterTill, setFilterTill] = useState<number | "">("")
   const [filterAttendant, setFilterAttendant] = useState<number | "">("")
+  const [filterShiftWindow, setFilterShiftWindow] = useState<"all" | "day" | "night">("all")
   const [filterMinAmount, setFilterMinAmount] = useState("")
   const [filterMaxAmount, setFilterMaxAmount] = useState("")
 
@@ -235,6 +248,7 @@ export default function C2BPaymentsPage() {
           usrRes,
           credRes,
           credPayRes,
+          shiftDefRes,
         ] = await Promise.all([
           pxUnlinkedQ,
           pxLinkedQ,
@@ -287,6 +301,7 @@ export default function C2BPaymentsPage() {
             .select("credit_payment_id, credit_customer_id, amount, payment_method, reference_number, notes, received_by, created_at")
             .order("created_at", { ascending: false })
             .limit(1000),
+          supabase.from("shifts").select("shift_id, shift_name").order("shift_id"),
         ])
 
         const liveRows: C2BTransactionRaw[] = [
@@ -331,6 +346,7 @@ export default function C2BPaymentsPage() {
         setPumps((pumpRes.data as C2BPumpMeta[]) || [])
         setFuelTypes((fuelRes.data as C2BFuelTypeMeta[]) || [])
         setShifts((shiftRes.data as C2BShiftMeta[]) || [])
+        setShiftDefs((shiftDefRes.data as C2BShiftDefMeta[]) || [])
         setAttendantAssignments((attAssignRes.data as C2BAttendantAssignmentMeta[]) || [])
         setSales((saleRes.data as C2BSaleMeta[]) || [])
         setUsers((usrRes.data as C2BUserMeta[]) || [])
@@ -372,16 +388,17 @@ export default function C2BPaymentsPage() {
     () =>
       enrichC2BTransactions({
         transactions: rawTransactions,
-        stations,
+        stations: stations as C2BStationMeta[],
         pumps,
         fuelTypes,
         shifts,
+        shiftDefs,
         sales,
         users,
         creditors,
         creditPayments,
       }),
-    [rawTransactions, stations, pumps, fuelTypes, shifts, sales, users, creditors, creditPayments]
+    [rawTransactions, stations, pumps, fuelTypes, shifts, shiftDefs, sales, users, creditors, creditPayments]
   )
 
   // Keep open Inspector modal synced with live updates
@@ -399,6 +416,9 @@ export default function C2BPaymentsPage() {
         return false
       }
       if (filterAttendant !== "" && t.attendantId !== Number(filterAttendant)) {
+        return false
+      }
+      if (filterShiftWindow !== "all" && t.shiftWindow !== filterShiftWindow) {
         return false
       }
       if (filterReceipt.trim()) {
@@ -421,6 +441,7 @@ export default function C2BPaymentsPage() {
     filterDateTo,
     filterTill,
     filterAttendant,
+    filterShiftWindow,
     filterReceipt,
     filterMinAmount,
     filterMaxAmount,
@@ -1027,6 +1048,7 @@ export default function C2BPaymentsPage() {
       const attObj = filterAttendant !== "" ? users.find((u) => u.user_id === Number(filterAttendant)) : null
       return {
         statusTab,
+        shiftFilter: filterShiftWindow,
         datePreset,
         dateFrom: filterDateFrom,
         dateTo: filterDateTo,
@@ -1041,6 +1063,7 @@ export default function C2BPaymentsPage() {
     },
     [
       statusTab,
+      filterShiftWindow,
       datePreset,
       filterDateFrom,
       filterDateTo,
@@ -1108,6 +1131,7 @@ export default function C2BPaymentsPage() {
       "Fuel_Type",
       "Liters_Sold",
       "Pump_Attendant",
+      "Shift_Window",
       "Shift_ID",
       "Status",
       "Linked_Sale_Receipt",
@@ -1128,6 +1152,7 @@ export default function C2BPaymentsPage() {
           `"${t.fuelName || ""}"`,
           t.litersSold ? Number(t.litersSold).toFixed(2) : "",
           `"${t.attendantName || ""}"`,
+          `"${t.shiftWindowLabel}"`,
           t.shiftId || "",
           t.isLinked ? "LINKED" : "UNLINKED",
           `"${t.linkedSaleReceipt || ""}"`,
@@ -1147,7 +1172,8 @@ export default function C2BPaymentsPage() {
         `""`,
         `""`,
         `""`,
-        `"Filter:${quickFilter || statusTab}"`,
+        `""`,
+        `"Filter:${quickFilter || statusTab}${filterShiftWindow !== "all" ? `/${filterShiftWindow}` : ""}"`,
       ].join(","),
     ]
     const blob = new Blob(["\uFEFF" + csvRows.join("\n")], { type: "text/csv;charset=utf-8;" })
@@ -1168,6 +1194,7 @@ export default function C2BPaymentsPage() {
     filterReceipt !== "" ||
     filterTill !== "" ||
     filterAttendant !== "" ||
+    filterShiftWindow !== "all" ||
     filterMinAmount !== "" ||
     filterMaxAmount !== ""
 
@@ -1177,6 +1204,7 @@ export default function C2BPaymentsPage() {
     setFilterReceipt("")
     setFilterTill("")
     setFilterAttendant("")
+    setFilterShiftWindow("all")
     setFilterMinAmount("")
     setFilterMaxAmount("")
     setStatusTab("all")
@@ -1281,33 +1309,50 @@ export default function C2BPaymentsPage() {
                 </button>
               )}
 
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border bg-blue-50 text-blue-800 border-blue-200">
-                <Clock className="w-3.5 h-3.5 text-blue-600" />
+              <div className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full text-xs font-bold border bg-blue-50 text-blue-800 border-blue-200">
+                <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 <span>APK Show:</span>
-                <select
-                  aria-label="Mobile APK Unlinked Visibility Timer"
-                  value={creditorSettings.apkC2bVisibilitySeconds}
-                  onChange={async (e) => {
-                    const nextSec = Number(e.target.value)
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0.5}
+                  max={1440}
+                  aria-label="Mobile APK Unlinked Visibility Minutes"
+                  value={apkMinutesDraft}
+                  onChange={(e) => setApkMinutesDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.nextElementSibling?.nextElementSibling &&
+                        (e.currentTarget.nextElementSibling.nextElementSibling as HTMLButtonElement).click()
+                    }
+                  }}
+                  className="w-14 px-1.5 py-0.5 rounded-lg bg-white border border-blue-200 font-mono font-extrabold text-blue-900 text-center outline-none focus:border-blue-500"
+                />
+                <span className="text-[11px] font-semibold text-blue-700">mins</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const mins = parseFloat(apkMinutesDraft)
+                    if (!Number.isFinite(mins) || mins <= 0) {
+                      toast.error("Invalid Minutes", "Specify a positive number of minutes (e.g. 3 or 5)")
+                      return
+                    }
                     try {
-                      const saved = await syncApkVisibilityToSupabase(supabase, nextSec)
+                      const saved = await syncApkVisibilityToSupabase(supabase, Math.round(mins * 60))
                       updateCreditorSettings({ apkC2bVisibilitySeconds: saved })
                       toast.success(
                         "APK Visibility Window Synced",
-                        `Unlinked C2B payments now hide on Mobile APK after ${saved}s (Web App shows all)`
+                        `Unlinked C2B payments now hide on Mobile APK after ${formatApkVisibilityWindow(saved)} (Web App shows all)`
                       )
                     } catch {
                       toast.error("Sync Failed", "Could not sync APK window to database")
                     }
                   }}
-                  className="bg-transparent font-extrabold text-blue-900 outline-none cursor-pointer"
+                  className="px-2.5 py-0.5 rounded-full bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-extrabold transition"
+                  title={`Currently active: ${formatApkVisibilityWindow(creditorSettings.apkC2bVisibilitySeconds)}`}
                 >
-                  <option value={30}>30 sec</option>
-                  <option value={60}>1 min</option>
-                  <option value={90}>1.5 mins</option>
-                  <option value={120}>2 mins</option>
-                  <option value={180}>3 mins (MAX)</option>
-                </select>
+                  Apply
+                </button>
               </div>
 
               <button
@@ -1394,6 +1439,34 @@ export default function C2BPaymentsPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {/* Day / Night Shift Filter Selector */}
+                <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
+                  {[
+                    { id: "all" as const, label: "All Shifts", icon: null },
+                    { id: "day" as const, label: "Day Shift", icon: "day" as const },
+                    { id: "night" as const, label: "Night Shift", icon: "night" as const },
+                  ].map((sh) => (
+                    <button
+                      key={sh.id}
+                      type="button"
+                      onClick={() => setFilterShiftWindow(sh.id)}
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                        filterShiftWindow === sh.id
+                          ? sh.id === "night"
+                            ? "bg-indigo-900 text-amber-200 shadow-sm"
+                            : sh.id === "day"
+                            ? "bg-amber-500 text-white shadow-sm"
+                            : "bg-white text-slate-900 shadow-sm"
+                          : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      {sh.icon === "day" && <Sun className="w-3 h-3" />}
+                      {sh.icon === "night" && <Moon className="w-3 h-3" />}
+                      {sh.label}
+                    </button>
+                  ))}
+                </div>
+
                 {/* Status Mode Selector right in top bar */}
                 <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
                   {[

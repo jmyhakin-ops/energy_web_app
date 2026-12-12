@@ -9,7 +9,7 @@ import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
     DEFAULT_CREDITOR_C2B_SETTINGS,
-    MAX_APK_C2B_VISIBILITY_SECONDS,
+    MAX_APK_C2B_VISIBILITY_MINUTES,
     MIN_APK_C2B_VISIBILITY_SECONDS,
     clampApkVisibilitySeconds,
     extractApkVisibilityFromStations,
@@ -70,11 +70,13 @@ export default function SettingsPage() {
     })
 
     const [creditorC2B, setCreditorC2B] = useState<CreditorC2BSettings>(DEFAULT_CREDITOR_C2B_SETTINGS)
+    const [apkMinutesDraft, setApkMinutesDraft] = useState<string>("3")
     const [syncingTimeout, setSyncingTimeout] = useState(false)
 
     useEffect(() => {
         const local = loadCreditorC2BSettings()
         setCreditorC2B(local)
+        setApkMinutesDraft(String(Math.round((local.apkC2bVisibilitySeconds / 60) * 100) / 100))
         if (isSupabaseConfigured() && supabase) {
             supabase
                 .from("stations")
@@ -85,6 +87,7 @@ export default function SettingsPage() {
                     if (liveSec !== null) {
                         const synced = { ...local, apkC2bVisibilitySeconds: liveSec }
                         setCreditorC2B(synced)
+                        setApkMinutesDraft(String(Math.round((liveSec / 60) * 100) / 100))
                         saveCreditorC2BSettings(synced)
                     }
                 })
@@ -102,6 +105,7 @@ export default function SettingsPage() {
 
     const applyApkVisibilityTimeout = async (rawSeconds: number) => {
         const clamped = clampApkVisibilitySeconds(rawSeconds)
+        setApkMinutesDraft(String(Math.round((clamped / 60) * 100) / 100))
         setCreditorC2B((prev) => {
             const next = { ...prev, apkC2bVisibilitySeconds: clamped }
             saveCreditorC2BSettings(next)
@@ -249,17 +253,17 @@ export default function SettingsPage() {
                 <SettingsSection
                     icon={<Timer className="w-5 h-5" />}
                     title="Mobile APK Queue Timer & Shift Lockout"
-                    description="Discourage attendant linking delays (max 3 mins on APK) and block off-shift Android pop-up alerts"
+                    description="Specify how many minutes unlinked M-Pesa C2B payments show in Mobile APK before hiding, and block off-shift Android alerts"
                 >
                     <div className="space-y-4">
                         <div className="p-4 bg-blue-50/80 rounded-xl border border-blue-200 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
                                     <p className="text-sm font-bold text-slate-900">
-                                        Mobile APK Unlinked Transaction Display Time (Maximum 3 Mins)
+                                        Mobile APK Unlinked Transaction Display Time (Custom Minutes)
                                     </p>
                                     <p className="text-xs text-slate-600 mt-0.5">
-                                        Transactions older than this limit are <strong>hidden completely in the Mobile APK only</strong> (they always stay visible in Web App for managers).
+                                        Transactions older than your configured minutes are <strong>hidden completely in the Mobile APK only</strong> (they always stay visible in Web App for managers).
                                     </p>
                                 </div>
                                 <span className="px-3 py-1 rounded-full bg-blue-700 text-white text-xs font-extrabold">
@@ -269,11 +273,14 @@ export default function SettingsPage() {
 
                             <div className="flex flex-wrap items-center gap-2">
                                 {[
-                                    { sec: 30, label: "30 sec" },
                                     { sec: 60, label: "1 min" },
-                                    { sec: 90, label: "1.5 mins" },
                                     { sec: 120, label: "2 mins" },
-                                    { sec: 180, label: "3 mins (MAX)" },
+                                    { sec: 180, label: "3 mins" },
+                                    { sec: 300, label: "5 mins" },
+                                    { sec: 600, label: "10 mins" },
+                                    { sec: 900, label: "15 mins" },
+                                    { sec: 1800, label: "30 mins" },
+                                    { sec: 3600, label: "60 mins" },
                                 ].map((preset) => (
                                     <button
                                         key={preset.sec}
@@ -293,31 +300,40 @@ export default function SettingsPage() {
 
                             <div className="flex flex-wrap items-center gap-2.5 pt-1">
                                 <label className="text-xs font-bold text-slate-700">
-                                    Custom Seconds ({MIN_APK_C2B_VISIBILITY_SECONDS}s – {MAX_APK_C2B_VISIBILITY_SECONDS}s max):
+                                    Specify Minutes (e.g. 2, 5, 10, up to {MAX_APK_C2B_VISIBILITY_MINUTES} mins):
                                 </label>
                                 <input
                                     type="number"
-                                    min={MIN_APK_C2B_VISIBILITY_SECONDS}
-                                    max={MAX_APK_C2B_VISIBILITY_SECONDS}
-                                    value={creditorC2B.apkC2bVisibilitySeconds}
-                                    onChange={(e) => {
-                                        const val = parseInt(e.target.value, 10)
-                                        setCreditorC2B((prev) => ({
-                                            ...prev,
-                                            apkC2bVisibilitySeconds: Number.isFinite(val)
-                                                ? Math.min(MAX_APK_C2B_VISIBILITY_SECONDS, Math.max(MIN_APK_C2B_VISIBILITY_SECONDS, val))
-                                                : MAX_APK_C2B_VISIBILITY_SECONDS,
-                                        }))
+                                    step="0.5"
+                                    min={Math.round((MIN_APK_C2B_VISIBILITY_SECONDS / 60) * 100) / 100}
+                                    max={MAX_APK_C2B_VISIBILITY_MINUTES}
+                                    value={apkMinutesDraft}
+                                    onChange={(e) => setApkMinutesDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                            const mins = parseFloat(apkMinutesDraft)
+                                            if (Number.isFinite(mins) && mins > 0) {
+                                                applyApkVisibilityTimeout(Math.round(mins * 60))
+                                            }
+                                        }
                                     }}
                                     className="w-24 px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs font-mono font-bold text-slate-900"
                                 />
+                                <span className="text-xs font-semibold text-slate-500">mins</span>
                                 <Button
                                     type="button"
                                     size="sm"
                                     disabled={syncingTimeout}
-                                    onClick={() => applyApkVisibilityTimeout(creditorC2B.apkC2bVisibilitySeconds)}
+                                    onClick={() => {
+                                        const mins = parseFloat(apkMinutesDraft)
+                                        if (!Number.isFinite(mins) || mins <= 0) {
+                                            toast.error("Invalid Minutes", "Enter a positive number of minutes (e.g. 3 or 5)")
+                                            return
+                                        }
+                                        applyApkVisibilityTimeout(Math.round(mins * 60))
+                                    }}
                                 >
-                                    <Save className="w-3.5 h-3.5" /> {syncingTimeout ? "Syncing..." : "Sync Timer to APKs"}
+                                    <Save className="w-3.5 h-3.5" /> {syncingTimeout ? "Syncing..." : "Sync Minutes to APKs"}
                                 </Button>
                             </div>
                         </div>

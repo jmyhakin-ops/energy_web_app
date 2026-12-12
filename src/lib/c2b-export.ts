@@ -3,6 +3,7 @@ import type { EnrichedC2BTransaction } from "@/components/c2b-payments/c2b-intel
 
 export interface C2BExportFilterMeta {
   statusTab: string
+  shiftFilter?: "all" | "day" | "night"
   datePreset: string
   dateFrom: string
   dateTo: string
@@ -22,6 +23,10 @@ export interface C2BReportStats {
   creditorSettledCount: number
   creditorPendingCount: number
   splitCount: number
+  dayCount: number
+  dayKes: number
+  nightCount: number
+  nightKes: number
   totalKes: number
   linkedKes: number
   creditorSettledKes: number
@@ -72,6 +77,13 @@ export function buildFilterSummaryChips(meta: C2BExportFilterMeta): Array<{ labe
   }
   chips.push({ label: "Status View", value: tabLabels[meta.statusTab] || meta.statusTab })
 
+  const shiftLabels: Record<string, string> = {
+    all: "All Shifts (Day + Night)",
+    day: "Day Shift (06:00–18:00 EAT)",
+    night: "Night Shift (18:00–06:00 EAT)",
+  }
+  chips.push({ label: "Shift Window", value: shiftLabels[meta.shiftFilter || "all"] || "All Shifts" })
+
   if (meta.dateFrom || meta.dateTo) {
     chips.push({ label: "EAT Window", value: `${meta.dateFrom || "Start"} to ${meta.dateTo || "Now"}` })
   } else {
@@ -101,8 +113,12 @@ export function computeC2BReportStats(rows: EnrichedC2BTransaction[]): C2BReport
   const creditorSettled = rows.filter((r) => Boolean(r.creditorSettledPayment))
   const creditorPending = rows.filter((r) => !r.isLinked && Boolean(r.matchedCreditor))
   const split = rows.filter((r) => r.isSplitLink && r.splitAllocations.length > 1)
+  const dayRows = rows.filter((r) => r.shiftWindow === "day")
+  const nightRows = rows.filter((r) => r.shiftWindow === "night")
 
   const totalKes = rows.reduce((s, r) => s + Number(r.amountKes || 0), 0)
+  const dayKes = dayRows.reduce((s, r) => s + Number(r.amountKes || 0), 0)
+  const nightKes = nightRows.reduce((s, r) => s + Number(r.amountKes || 0), 0)
   const linkedKes = linked.reduce((s, r) => s + Number(r.amountKes || 0), 0)
   const creditorSettledKes = creditorSettled.reduce((s, r) => s + Number(r.amountKes || 0), 0)
   const unlinkedKes = unlinked.reduce((s, r) => s + Number(r.amountKes || 0), 0)
@@ -116,6 +132,10 @@ export function computeC2BReportStats(rows: EnrichedC2BTransaction[]): C2BReport
     creditorSettledCount: creditorSettled.length,
     creditorPendingCount: creditorPending.length,
     splitCount: split.length,
+    dayCount: dayRows.length,
+    dayKes,
+    nightCount: nightRows.length,
+    nightKes,
     totalKes,
     linkedKes,
     creditorSettledKes,
@@ -272,7 +292,7 @@ export async function exportC2BPremiumExcel(
     "Pump & Fuel Grade",
     "Volume (L)",
     "Pump Attendant(s)",
-    "Shift ID",
+    "Shift (Day / Night)",
     "POS Sale / Receipt",
     "Status",
     "Amount (KES)",
@@ -350,12 +370,13 @@ export async function exportC2BPremiumExcel(
 
   // Build Data Matrix
   const dataMatrix: Array<Array<string | number>> = rows.map((r, idx) => {
-    const shiftStr =
+    const splitShiftIds =
       r.isSplitLink && r.splitAllocations.length > 1
         ? Array.from(new Set(r.splitAllocations.map((a) => (a.shiftId ? `#${a.shiftId}` : "—")))).join(", ")
         : r.shiftId
         ? `#${r.shiftId}`
-        : "—"
+        : ""
+    const shiftStr = splitShiftIds ? `${r.shiftWindowLabel} (${splitShiftIds})` : r.shiftWindowLabel
     const stationTill = r.tillNumber ? `${r.stationName} (${r.tillNumber})` : r.stationName
     const custText = r.matchedCreditor
       ? `${r.customerName}\n[Creditor: ${r.matchedCreditor.customer_name}]`
@@ -382,8 +403,8 @@ export async function exportC2BPremiumExcel(
   const { colWidths, rowHeights } = computeAutofittedDimensions(
     headers,
     dataMatrix,
-    [6, 15, 22, 22, 16, 14, 22, 26, 13, 22, 11, 18, 19, 17],
-    [8, 19, 26, 36, 22, 20, 28, 46, 16, 32, 16, 24, 22, 20]
+    [6, 15, 22, 22, 16, 14, 22, 26, 13, 22, 18, 18, 19, 17],
+    [8, 19, 26, 36, 22, 20, 28, 46, 16, 32, 24, 24, 22, 20]
   )
 
   // Write Data Rows starting Row 7
@@ -419,7 +440,16 @@ export async function exportC2BPremiumExcel(
       let fontColor = cIdx === 13 ? "FF064E3B" : "FF1E293B"
       let isBold = cIdx === 1 || cIdx === 13
 
-      if (cIdx === 12) {
+      if (cIdx === 10) {
+        isBold = true
+        if (rawTxn?.shiftWindow === "night") {
+          fgColor = "FFEEF2FF"
+          fontColor = "FF3730A3"
+        } else {
+          fgColor = "FFFFFBEB"
+          fontColor = "FFB45309"
+        }
+      } else if (cIdx === 12) {
         isBold = true
         if (statusLabel === "LINKED") {
           fgColor = "FFDCFCE7"
@@ -487,7 +517,7 @@ export async function exportC2BPremiumExcel(
   totalRow.getCell(13).value = `${stats.linkRatePct}% Linked`
   totalRow.getCell(13).alignment = { horizontal: "center", vertical: "middle" }
 
-  // Reconciliation Sub-Footer Rows (Linked vs Creditor Settled vs Unlinked)
+  // Reconciliation Sub-Footer Rows (Linked vs Unlinked + Day Shift vs Night Shift)
   const subBreakdown: Array<{ label: string; amount: number; count: number; fill: string; color: string }> = [
     {
       label: "Subtotal — Linked & Settled Receipts",
@@ -502,6 +532,20 @@ export async function exportC2BPremiumExcel(
       count: stats.unlinkedCount,
       fill: "FFFFF7ED",
       color: "FF9A3412",
+    },
+    {
+      label: "Shift Split — Day Shift (06:00–18:00 EAT)",
+      amount: stats.dayKes,
+      count: stats.dayCount,
+      fill: "FFFFFBEB",
+      color: "FF92400E",
+    },
+    {
+      label: "Shift Split — Night Shift (18:00–06:00 EAT)",
+      amount: stats.nightKes,
+      count: stats.nightCount,
+      fill: "FFEEF2FF",
+      color: "FF3730A3",
     },
   ]
   subBreakdown.forEach((sub, offset) => {
@@ -852,20 +896,28 @@ export function exportC2BPremiumPDF(
   }
 
   const attendantCellHtml = (r: EnrichedC2BTransaction) => {
-    if (r.creditorSettledPayment) return `<div class="cell-sub">Web Credit Office</div>`
+    const shiftBadge =
+      r.shiftWindow === "night"
+        ? `<span class="badge b-indigo" style="margin-top:3px;">🌙 ${escapeHtml(r.shiftWindowLabel)}</span>`
+        : `<span class="badge b-amber" style="margin-top:3px;">☀️ ${escapeHtml(r.shiftWindowLabel)}</span>`
+    if (r.creditorSettledPayment) {
+      return `<div class="cell-sub">Web Credit Office</div><div>${shiftBadge}</div>`
+    }
     if (r.isSplitLink && r.splitAllocations.length > 1) {
-      return r.splitAllocations
-        .map(
-          (a) =>
-            `<div class="cell-sub"><strong>${escapeHtml(a.attendantName)}</strong>${
-              a.shiftId ? ` (#${a.shiftId})` : ""
-            }</div>`
-        )
-        .join("")
+      return (
+        r.splitAllocations
+          .map(
+            (a) =>
+              `<div class="cell-sub"><strong>${escapeHtml(a.attendantName)}</strong>${
+                a.shiftId ? ` (#${a.shiftId})` : ""
+              }</div>`
+          )
+          .join("") + `<div>${shiftBadge}</div>`
+      )
     }
     return `<div class="cell-main">${escapeHtml(r.attendantName || "— Unassigned")}</div>${
       r.shiftId ? `<div class="cell-sub">Shift #${r.shiftId}</div>` : ""
-    }`
+    }<div>${shiftBadge}</div>`
   }
 
   const html = `<!DOCTYPE html>
@@ -1188,14 +1240,18 @@ export function exportC2BPremiumPDF(
       </tfoot>
     </table>
 
-    <div class="footer-totals-panel">
+    <div class="footer-totals-panel" style="grid-template-columns: repeat(6, 1fr);">
       <div>
         <div class="ft-item-lbl">Total Callbacks</div>
         <div class="ft-item-val">${stats.totalCount.toLocaleString()}</div>
       </div>
       <div>
-        <div class="ft-item-lbl">Total Liters Sold</div>
-        <div class="ft-item-val">${stats.totalLiters.toFixed(2)} L</div>
+        <div class="ft-item-lbl">Day Shift (${stats.dayCount})</div>
+        <div class="ft-item-val" style="color:#b45309;">${escapeHtml(formatKes(stats.dayKes))}</div>
+      </div>
+      <div>
+        <div class="ft-item-lbl">Night Shift (${stats.nightCount})</div>
+        <div class="ft-item-val" style="color:#4338ca;">${escapeHtml(formatKes(stats.nightKes))}</div>
       </div>
       <div>
         <div class="ft-item-lbl">Linked Revenue</div>

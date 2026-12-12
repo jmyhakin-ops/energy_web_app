@@ -14,6 +14,7 @@ import {
   Fuel,
   HandCoins,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -27,6 +28,12 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
+import {
+  exportCreditCustomersPremiumExcel,
+  exportCreditCustomersPortfolioA4PDF,
+  printCustomerStatementA4,
+  printBatchCustomerStatementsA4,
+} from "@/lib/credit-customers-export"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   buildDailyCreditFlow,
@@ -524,48 +531,101 @@ export default function CreditCustomersPage() {
 
   // ==================== EXPORTS ====================
 
-  const exportToExcel = () => {
-    let html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
-      body{font-family:'Segoe UI',Tahoma,sans-serif}
-      .header{background:linear-gradient(135deg,#071b45,#5b21b6);color:#fff;padding:18px;text-align:center}
-      table{width:100%;border-collapse:collapse;margin-top:10px}
-      th{background:#1e3a8a;color:#fff;padding:10px 8px;text-align:left;font-size:11px;text-transform:uppercase}
-      td{padding:8px;border-bottom:1px solid #e2e8f0;font-size:12px}
-      tr:nth-child(even){background:#f8fafc}
-    </style></head><body>
-    <div class="header"><h1>ALPHA ENERGY · CREDIT CUSTOMERS PORTFOLIO</h1><p>Generated ${new Date().toLocaleString()}</p></div>
-    <table><thead><tr>
-      <th>Account ID</th><th>Customer Name</th><th>Phone</th><th>Email</th>
-      <th>Credit Limit</th><th>POS Fuel Purchases</th><th>Total Settled</th>
-      <th>True Balance Due</th><th>DB Stored</th><th>Status</th><th>Health</th>
-    </tr></thead><tbody>`
+  const getScopedAccounts = () =>
+    activeHealth === "all"
+      ? ledgerSummary.accounts
+      : ledgerSummary.accounts.filter((a) => a.healthTier === activeHealth)
 
-    ledgerSummary.accounts.forEach((a) => {
-      const c = a.customer
-      html += `<tr>
-        <td>ACCT-${String(c.credit_customer_id).padStart(3, "0")}</td>
-        <td><b>${c.customer_name}</b></td>
-        <td>${c.phone || "—"}</td>
-        <td>${c.email || "—"}</td>
-        <td>${c.credit_limit > 0 ? formatCurrency(c.credit_limit) : "Unlimited"}</td>
-        <td>${formatCurrency(a.totalCreditSalesKes)}</td>
-        <td>${formatCurrency(a.totalPaidKes)}</td>
-        <td><b>${formatCurrency(a.effectiveBalance)}</b></td>
-        <td>${formatCurrency(a.dbStoredBalance)}</td>
-        <td>${c.is_active ? "Active" : "Suspended"}</td>
-        <td>${a.healthTier.toUpperCase()}</td>
-      </tr>`
-    })
-    html += `</tbody></table></body></html>`
+  const exportToExcel = async () => {
+    const scopedAccounts = getScopedAccounts()
+    if (scopedAccounts.length === 0 && filteredSales.length === 0 && filteredPayments.length === 0) {
+      toast.error("Nothing to Export", "No credit customer records match active filters")
+      return
+    }
+    try {
+      toast.loading("Building Ultra Premium Excel Workbook...")
+      await exportCreditCustomersPremiumExcel({
+        accounts: scopedAccounts,
+        sales: filteredSales,
+        payments: filteredPayments,
+        customers,
+        unregisteredDebtors: ledgerSummary.unregisteredDebtors,
+        filterMeta: {
+          searchQuery,
+          healthFilter: activeHealth,
+          dateFrom,
+          dateTo,
+        },
+      })
+      toast.dismiss()
+      toast.success(
+        "Premium Excel Downloaded",
+        `${scopedAccounts.length} accounts, ${filteredSales.length} tickets & ${filteredPayments.length} receipts exported`
+      )
+    } catch (err) {
+      toast.dismiss()
+      toast.error("Excel Export Failed", getErrorMessage(err, "Could not build .xlsx workbook"))
+    }
+  }
 
-    const blob = new Blob([html], { type: "application/vnd.ms-excel" })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = `Alpha_Energy_Credit_Customers_${new Date().toISOString().slice(0, 10)}.xls`
-    a.click()
-    URL.revokeObjectURL(url)
-    toast.success("Excel Exported", `${ledgerSummary.accounts.length} credit customer accounts exported`)
+  const exportToPdfOrPrint = (autoTriggerPrint = true) => {
+    const scopedAccounts = getScopedAccounts()
+    if (scopedAccounts.length === 0) {
+      toast.error("Nothing to Export", "No credit customer accounts match active filters")
+      return
+    }
+    const opened = exportCreditCustomersPortfolioA4PDF(
+      {
+        accounts: scopedAccounts,
+        filterMeta: {
+          searchQuery,
+          healthFilter: activeHealth,
+          dateFrom,
+          dateTo,
+        },
+      },
+      autoTriggerPrint
+    )
+    if (!opened) {
+      toast.error("Popup Blocked", "Allow popups in your browser to view the A4 PDF / Print report")
+    }
+  }
+
+  const handlePrintSingleStatementA4 = (cust: CreditCustomerRow) => {
+    const opened = printCustomerStatementA4(
+      {
+        customer: cust,
+        enrichedSales: filteredSales,
+        payments: filteredPayments,
+        fromDate: dateFrom || undefined,
+        toDate: dateTo || undefined,
+      },
+      true
+    )
+    if (!opened) {
+      toast.error("Popup Blocked", "Allow popups in your browser to print the A4 customer statement")
+    }
+  }
+
+  const handleBatchPrintOwingStatements = () => {
+    const owingAccounts = getScopedAccounts().filter((a) => a.effectiveBalance > 0)
+    if (owingAccounts.length === 0) {
+      toast.error("No Owing Accounts", "There are no accounts with outstanding balances in the current view")
+      return
+    }
+    const opened = printBatchCustomerStatementsA4(
+      {
+        accounts: owingAccounts,
+        enrichedSales: filteredSales,
+        payments: filteredPayments,
+        fromDate: dateFrom || undefined,
+        toDate: dateTo || undefined,
+      },
+      true
+    )
+    if (!opened) {
+      toast.error("Popup Blocked", "Allow popups in your browser to print batch A4 statements")
+    }
   }
 
   const exportToCsv = () => {
@@ -711,7 +771,21 @@ export default function CreditCustomersPage() {
                 onClick={exportToExcel}
                 className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => exportToPdfOrPrint(true)}
+                className="rounded-full gap-1.5 text-xs font-bold border-rose-200 text-rose-700 hover:bg-rose-50"
+              >
+                <FileText className="w-3.5 h-3.5" /> PDF
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => exportToPdfOrPrint(false)}
+                className="rounded-full gap-1.5 text-xs font-bold border-slate-300 text-slate-800 hover:bg-slate-100"
+              >
+                <Printer className="w-3.5 h-3.5" /> Print A4
               </Button>
               <Button
                 variant="outline"
@@ -948,19 +1022,39 @@ export default function CreditCustomersPage() {
                 })}
               </div>
 
-              <div className="flex items-center gap-2 pr-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 pr-2 text-xs">
                 {customers[0] && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const topDebtor =
-                        ledgerSummary.accounts.find((a) => a.effectiveBalance > 0)?.customer || customers[0]
-                      setStatementCustomer(topDebtor)
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
-                  >
-                    <FileText className="w-3.5 h-3.5" /> Quick Statement Viewer
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const topDebtor =
+                          ledgerSummary.accounts.find((a) => a.effectiveBalance > 0)?.customer || customers[0]
+                        setStatementCustomer(topDebtor)
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> Quick Statement Viewer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const topDebtor =
+                          ledgerSummary.accounts.find((a) => a.effectiveBalance > 0)?.customer || customers[0]
+                        handlePrintSingleStatementA4(topDebtor)
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Top Statement (A4)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBatchPrintOwingStatements}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Batch Print Owing (A4)
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -969,16 +1063,17 @@ export default function CreditCustomersPage() {
             {hubTab === "directory" ? (
               <CustomerDirectoryGrid
                 loading={loading}
-                accounts={
-                  activeHealth === "all"
-                    ? ledgerSummary.accounts
-                    : ledgerSummary.accounts.filter((a) => a.healthTier === activeHealth)
-                }
+                accounts={getScopedAccounts()}
                 onReceivePayment={(cust) => {
                   setPaymentModalCustomer(cust)
                   setShowReceivePaymentModal(true)
                 }}
                 onOpenStatement={(cust) => setStatementCustomer(cust)}
+                onPrintStatementA4={handlePrintSingleStatementA4}
+                onExportExcel={exportToExcel}
+                onExportPdf={() => exportToPdfOrPrint(true)}
+                onExportCsv={exportToCsv}
+                onBatchPrintStatements={handleBatchPrintOwingStatements}
                 onSyncAccount={handleSyncCustomerBalance}
                 onEditCustomer={(cust) => {
                   setEditingCustomer(cust)

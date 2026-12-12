@@ -8,13 +8,16 @@ import {
   ArrowUpDown,
   Building2,
   CheckCircle2,
+  Download,
   Edit3,
+  FileSpreadsheet,
   FileText,
   HandCoins,
   Loader2,
   Mail,
   MapPin,
   Phone,
+  Printer,
   RefreshCw,
   Save,
   Search,
@@ -310,21 +313,31 @@ export function CustomerDirectoryGrid({
   accounts,
   onReceivePayment,
   onOpenStatement,
+  onPrintStatementA4,
   onSyncAccount,
   onEditCustomer,
   onToggleActive,
   onDeleteCustomer,
   onAddCustomer,
+  onExportExcel,
+  onExportPdf,
+  onExportCsv,
+  onBatchPrintStatements,
 }: {
   loading: boolean
   accounts: EnrichedCreditAccount[]
   onReceivePayment: (cust: CreditCustomerRow) => void
   onOpenStatement: (cust: CreditCustomerRow) => void
+  onPrintStatementA4?: (cust: CreditCustomerRow) => void
   onSyncAccount: (acc: EnrichedCreditAccount) => Promise<void>
   onEditCustomer: (cust: CreditCustomerRow) => void
   onToggleActive: (cust: CreditCustomerRow) => Promise<void>
   onDeleteCustomer: (cust: CreditCustomerRow) => Promise<void>
   onAddCustomer: () => void
+  onExportExcel?: () => void
+  onExportPdf?: () => void
+  onExportCsv?: () => void
+  onBatchPrintStatements?: () => void
 }) {
   const [filter, setFilter] = useState<DirectoryFilter>("all")
   const [quickSearch, setQuickSearch] = useState("")
@@ -439,6 +452,46 @@ export function CustomerDirectoryGrid({
             >
               {compact ? "Comfortable Rows" : "Compact Rows"}
             </button>
+
+            {onExportExcel && (
+              <button
+                type="button"
+                onClick={onExportExcel}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
+              </button>
+            )}
+
+            {onExportPdf && (
+              <button
+                type="button"
+                onClick={onExportPdf}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition"
+              >
+                <Printer className="w-3.5 h-3.5" /> A4 PDF / Print
+              </button>
+            )}
+
+            {onBatchPrintStatements && (
+              <button
+                type="button"
+                onClick={onBatchPrintStatements}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition"
+              >
+                <FileText className="w-3.5 h-3.5" /> Batch A4
+              </button>
+            )}
+
+            {onExportCsv && (
+              <button
+                type="button"
+                onClick={onExportCsv}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold transition"
+              >
+                <Download className="w-3.5 h-3.5" /> CSV
+              </button>
+            )}
 
             <button
               type="button"
@@ -669,11 +722,22 @@ export function CustomerDirectoryGrid({
                           <button
                             type="button"
                             onClick={() => onOpenStatement(c)}
-                            title="View & Print Statement"
+                            title="View Interactive Statement"
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-bold transition"
                           >
                             <FileText className="w-3.5 h-3.5" /> Statement
                           </button>
+
+                          {onPrintStatementA4 && (
+                            <button
+                              type="button"
+                              onClick={() => onPrintStatementA4(c)}
+                              title="Direct A4 Print / PDF Statement"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[10.5px] font-bold shadow-sm transition"
+                            >
+                              <Printer className="w-3.5 h-3.5" /> A4
+                            </button>
+                          )}
 
                           {acc.isOutOfSync && (
                             <button

@@ -31,7 +31,11 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, formatExactPrice } from "@/lib/utils"
-import { exportStyledExcel, exportStyledPDF, exportStyledCSV, type ExportColumn } from "@/lib/credit-export"
+import { exportStyledCSV, type ExportColumn } from "@/lib/credit-export"
+import {
+  exportCustomerStatementExcel,
+  printCustomerStatementA4,
+} from "@/lib/credit-customers-export"
 import {
   buildCustomerStatement,
   type DailyCreditFlowPoint,
@@ -1230,19 +1234,33 @@ export function CustomerStatementModal({
               variant="outline"
               size="sm"
               onClick={async () => {
-                await exportStyledExcel(buildStatementExport())
-                toast.success("Statement Exported", "Excel (.xlsx) statement downloaded")
+                await exportCustomerStatementExcel({
+                  customer,
+                  enrichedSales,
+                  payments,
+                  fromDate,
+                  toDate,
+                })
+                toast.success("Statement Exported", "Premium Excel (.xlsx) statement downloaded")
               }}
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
             </Button>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => exportStyledPDF(buildStatementExport())}
+              onClick={() => {
+                const opened = printCustomerStatementA4(
+                  { customer, enrichedSales, payments, fromDate, toDate },
+                  true
+                )
+                if (!opened) {
+                  toast.error("Popup Blocked", "Allow popups to open A4 Statement PDF / Print")
+                }
+              }}
             >
-              <Printer className="w-3.5 h-3.5" /> PDF / Print
+              <Printer className="w-3.5 h-3.5" /> A4 PDF / Print
             </Button>
             <Button
               type="button"

@@ -20,11 +20,13 @@ import {
   Link2,
   Link2Off,
   Loader2,
+  Moon,
   Printer,
   Receipt,
   RotateCcw,
   Search,
   Smartphone,
+  Sun,
   UserCheck,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
@@ -521,36 +523,51 @@ export function C2BMassiveDataGrid({
                       </td>
 
                       <td className={pad}>
-                        {row.creditorSettledPayment ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10.5px]">
-                            <Landmark className="w-3 h-3" />
-                            Web Credit Office
-                          </span>
-                        ) : row.isSplitLink && row.splitAllocations.length > 1 ? (
-                          <div>
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[10.5px]">
-                              <UserCheck className="w-3 h-3" />
-                              {Array.from(new Set(row.splitAllocations.map((a) => a.attendantName))).join(", ")}
+                        <div className="space-y-1">
+                          {row.creditorSettledPayment ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10.5px]">
+                              <Landmark className="w-3 h-3" />
+                              Web Credit Office
                             </span>
-                            <p className="text-[9.5px] font-mono text-slate-400 mt-0.5">
-                              {row.splitAllocations.length} split allocations
-                            </p>
-                          </div>
-                        ) : row.attendantName ? (
-                          <div>
+                          ) : row.isSplitLink && row.splitAllocations.length > 1 ? (
+                            <div>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[10.5px]">
+                                <UserCheck className="w-3 h-3" />
+                                {Array.from(new Set(row.splitAllocations.map((a) => a.attendantName))).join(", ")}
+                              </span>
+                              <p className="text-[9.5px] font-mono text-slate-400 mt-0.5">
+                                {row.splitAllocations.length} split allocations
+                              </p>
+                            </div>
+                          ) : row.attendantName ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[10.5px]">
                               <UserCheck className="w-3 h-3" />
                               {row.attendantName}
                             </span>
+                          ) : (
+                            <span className="text-[10.5px] text-slate-400 font-semibold">— Assign Staff</span>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9.5px] font-extrabold border ${
+                                row.shiftWindow === "night"
+                                  ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                  : "bg-amber-50 text-amber-700 border-amber-200"
+                              }`}
+                            >
+                              {row.shiftWindow === "night" ? (
+                                <Moon className="w-2.5 h-2.5" />
+                              ) : (
+                                <Sun className="w-2.5 h-2.5" />
+                              )}
+                              {row.shiftWindowLabel}
+                            </span>
                             {row.shiftId && (
-                              <p className="text-[9.5px] font-mono text-slate-400 mt-0.5">
-                                Shift #{row.shiftId}
-                              </p>
+                              <span className="text-[9.5px] font-mono text-slate-400">#{row.shiftId}</span>
                             )}
                           </div>
-                        ) : (
-                          <span className="text-[10.5px] text-slate-400 font-semibold">— Assign Staff</span>
-                        )}
+                        </div>
                       </td>
 
                       <td className={pad}>
