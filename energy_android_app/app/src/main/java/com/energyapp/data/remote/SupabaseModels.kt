@@ -373,6 +373,8 @@ data class StationResponse(
     val isOnline: Boolean = true,
     @SerializedName("is_24_hours")
     val is24Hours: Boolean = false,
+    @SerializedName("last_sync_at")
+    val lastSyncAt: String? = null,
     @SerializedName("created_at")
     val createdAt: String? = null
 )

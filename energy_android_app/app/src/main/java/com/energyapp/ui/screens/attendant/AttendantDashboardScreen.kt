@@ -95,142 +95,29 @@ fun AttendantDashboardScreen(
     val borderLight = AuroraBorder
     val textMuted = TextSecondary
 
-    BackHandler(enabled = uiState.showStartShiftDialog || uiState.showCloseShiftDialog) {
-        if (uiState.showCloseShiftDialog) viewModel.hideCloseShiftDialog()
-        else viewModel.hideStartShiftDialog()
-    }
-
     AuroraScreenCanvas {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                // EXACT AlphaChurch Floating Pearl-White Header — NEVER blocked during Start/Close Shift!
-                if (uiState.showStartShiftDialog) {
-                    AuroraTopBanner(
-                        title = "Open Dispenser Shift",
-                        subtitle = "EPRA Forecourt Session • ${uiState.assignedStationName.ifBlank { "Station" }}",
-                        onNavigateBack = { viewModel.hideStartShiftDialog() },
-                        badgeText = "START SHIFT",
-                        badgeColor = AuroraEmerald,
-                        actions = {
-                            AuroraHeaderIconButton(
-                                icon = Icons.Rounded.Close,
-                                contentDescription = "Close Start Shift",
-                                onClick = { viewModel.hideStartShiftDialog() },
-                                tint = AuroraNavy,
-                                containerColor = AuroraSoftBlue,
-                                borderColor = AuroraBorderBlue
-                            )
-                        }
-                    )
-                } else if (uiState.showCloseShiftDialog && uiState.selectedPumpShiftToClose != null) {
-                    val closingPumpName = uiState.pumps.find { it.pumpId == uiState.selectedPumpShiftToClose!!.pumpId }?.pumpName ?: "Pump"
-                    AuroraTopBanner(
-                        title = "Close $closingPumpName Shift",
-                        subtitle = "Reconciliation & Handover • ${uiState.assignedStationName.ifBlank { "Station" }}",
-                        onNavigateBack = { viewModel.hideCloseShiftDialog() },
-                        badgeText = "CLOSE SHIFT",
-                        badgeColor = AuroraRose,
-                        actions = {
-                            AuroraHeaderIconButton(
-                                icon = Icons.Rounded.Close,
-                                contentDescription = "Cancel Close Shift",
-                                onClick = { viewModel.hideCloseShiftDialog() },
-                                tint = AuroraRose,
-                                containerColor = AuroraSoftRose,
-                                borderColor = Color(0xFFFECDD3)
-                            )
-                        }
-                    )
-                } else {
-                    AuroraTopBanner(
-                        title = fullName.ifEmpty { "Attendant User" },
-                        subtitle = "${if (isDayShift) "☀️ Day Shift" else "🌙 Night Shift"} • eTIMS & EPRA • $currentTime",
-                        badgeText = "ON DUTY",
-                        badgeColor = AuroraEmerald,
-                        actions = {
-                            AuroraHeaderIconButton(
-                                icon = Icons.AutoMirrored.Rounded.ExitToApp,
-                                contentDescription = "Sign Out",
-                                onClick = onLogout,
-                                tint = AuroraRose,
-                                containerColor = AuroraSoftRose,
-                                borderColor = Color(0xFFFECDD3)
-                            )
-                        }
-                    )
-                }
+                AuroraTopBanner(
+                    title = fullName.ifEmpty { "Attendant User" },
+                    subtitle = "${if (isDayShift) "☀️ Day Shift" else "🌙 Night Shift"} • eTIMS & EPRA • $currentTime",
+                    badgeText = "ON DUTY",
+                    badgeColor = AuroraEmerald,
+                    actions = {
+                        AuroraHeaderIconButton(
+                            icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = "Sign Out",
+                            onClick = onLogout,
+                            tint = AuroraRose,
+                            containerColor = AuroraSoftRose,
+                            borderColor = Color(0xFFFECDD3)
+                        )
+                    }
+                )
             },
             containerColor = Color.Transparent
         ) { paddingValues ->
-            if (uiState.showStartShiftDialog) {
-                ExecutiveStartShiftScreenContent(
-                    pumps = uiState.availablePumpsForNewShift,
-                    shifts = uiState.shifts,
-                    selectedPumpId = uiState.selectedPumpId,
-                    selectedShiftId = uiState.selectedShiftId,
-                    openingReading = uiState.openingReading,
-                    openingSalesReading = uiState.openingSalesReading,
-                    openingDipReading = uiState.openingDipReading,
-                    openingCashFloat = uiState.openingCashFloat,
-                    fuelPricePerLiter = uiState.fuelPricePerLiter,
-                    openingAuditNote = uiState.openingAuditNote,
-                    baseline = uiState.baseline,
-                    isLoadingBaseline = uiState.isLoadingBaseline,
-                    customHour = uiState.customOpeningHour,
-                    customMinute = uiState.customOpeningMinute,
-                    isLoading = uiState.isShiftLoading,
-                    errorMessage = uiState.error,
-                    onPumpSelected = { viewModel.updateSelectedPump(it) },
-                    onShiftSelected = { viewModel.updateSelectedShift(it) },
-                    onReadingChanged = { viewModel.updateOpeningReading(it) },
-                    onSalesReadingChanged = { viewModel.updateOpeningSalesReading(it) },
-                    onDipReadingChanged = { viewModel.updateOpeningDipReading(it) },
-                    onCashFloatChanged = { viewModel.updateOpeningCashFloat(it) },
-                    onAuditNoteChanged = { viewModel.updateOpeningAuditNote(it) },
-                    onSyncPhysicalToAuto = { viewModel.syncPhysicalToAuto() },
-                    onTimeChanged = { h, m -> viewModel.updateCustomOpeningTime(h, m) },
-                    onStart = { viewModel.startShift() },
-                    onDismiss = { viewModel.hideStartShiftDialog() },
-                    modifier = Modifier.padding(paddingValues)
-                )
-            } else if (uiState.showCloseShiftDialog && uiState.selectedPumpShiftToClose != null) {
-                val pumpName = uiState.pumps.find { it.pumpId == uiState.selectedPumpShiftToClose!!.pumpId }?.pumpName ?: "Pump"
-                ExecutiveCloseShiftScreenContent(
-                    activeShift = uiState.selectedPumpShiftToClose!!,
-                    pumpName = pumpName,
-                    closingReading = uiState.closingReading,
-                    closingSalesReading = uiState.closingSalesReading,
-                    closingDipReading = uiState.closingDipReading,
-                    closingCashFloat = uiState.closingCashFloat,
-                    closeAuditNote = uiState.closeAuditNote,
-                    closeBaseline = uiState.closeBaseline,
-                    totalSalesAmount = uiState.totalSalesAmount,
-                    amountReceived = uiState.amountReceived,
-                    shiftExpenses = uiState.shiftExpenses,
-                    customHour = uiState.customClosingHour,
-                    customMinute = uiState.customClosingMinute,
-                    mpesaSales = uiState.shiftMpesaSales,
-                    creditSales = uiState.shiftCreditSales,
-                    cashSales = uiState.shiftCashSales,
-                    isLoadingSales = uiState.isLoadingShiftSales,
-                    isLoading = uiState.isShiftLoading,
-                    errorMessage = uiState.error,
-                    onClosingReadingChanged = { viewModel.updateClosingReading(it) },
-                    onClosingSalesReadingChanged = { viewModel.updateClosingSalesReading(it) },
-                    onClosingDipReadingChanged = { viewModel.updateClosingDipReading(it) },
-                    onClosingCashFloatChanged = { viewModel.updateClosingCashFloat(it) },
-                    onAuditNoteChanged = { viewModel.updateCloseAuditNote(it) },
-                    onSyncPhysicalToExpected = { viewModel.syncClosePhysicalToExpected() },
-                    onTotalSalesChanged = { viewModel.updateTotalSalesAmount(it) },
-                    onAmountReceivedChanged = { viewModel.updateAmountReceived(it) },
-                    onExpensesChanged = { viewModel.updateShiftExpenses(it) },
-                    onTimeChanged = { h, m -> viewModel.updateCustomClosingTime(h, m) },
-                    onClose = { viewModel.closeShift() },
-                    onDismiss = { viewModel.hideCloseShiftDialog() },
-                    modifier = Modifier.padding(paddingValues)
-                )
-            } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -240,14 +127,12 @@ fun AttendantDashboardScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // ══════════════════════════════════════════════════════════════════
-                // 2. DISPENSER SHIFT STATUS HERO CARD
+                // 2. DISPENSER SHIFT STATUS HERO CARD (Read-Only · Office Web App Managed)
                 // ══════════════════════════════════════════════════════════════════
                 ExecutiveShiftStatusCard(
                     activeShifts = uiState.activeShifts,
                     pumps = uiState.pumps,
-                    stationName = uiState.assignedStationName,
-                    onStartShift = { viewModel.showStartShiftDialog() },
-                    onCloseShiftForPump = { pumpShift -> viewModel.showCloseShiftDialogForPump(pumpShift) }
+                    stationName = uiState.assignedStationName
                 )
 
                 // ══════════════════════════════════════════════════════════════════
@@ -338,25 +223,20 @@ fun AttendantDashboardScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
             }
-            }
         }
     }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// EXECUTIVE SHIFT STATUS HERO COMPONENT
+// EXECUTIVE SHIFT STATUS HERO COMPONENT (Read-Only · Office Web App Managed)
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
 fun ExecutiveShiftStatusCard(
     activeShifts: List<PumpShiftResponse>,
     pumps: List<PumpResponse>,
-    stationName: String,
-    onStartShift: () -> Unit,
-    onCloseShiftForPump: (PumpShiftResponse) -> Unit
+    stationName: String
 ) {
     val hasActiveShifts = activeShifts.isNotEmpty()
-    val activePumpIds = activeShifts.map { it.pumpId }.toSet()
-    val availablePumps = pumps.filter { it.pumpId !in activePumpIds }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -468,16 +348,29 @@ fun ExecutiveShiftStatusCard(
                                     }
                                 }
 
-                                Button(
-                                    onClick = { onCloseShiftForPump(shift) },
+                                Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(30.dp)
+                                    color = Color(0xFFECFDF5),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0))
                                 ) {
-                                    Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(12.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Close", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.CheckCircle,
+                                            null,
+                                            tint = Color(0xFF059669),
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            "ACTIVE",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF065F46)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -485,52 +378,38 @@ fun ExecutiveShiftStatusCard(
                 }
             }
 
-            // Start Shift Primary Button
-            if (availablePumps.isNotEmpty()) {
-                Button(
-                    onClick = onStartShift,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AuroraNavy),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+            // Office-Controlled Shift Policy Banner (Start & Close managed from Web Portal)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (hasActiveShifts) Color(0xFFF0F9FF) else Color(0xFFFFFBEB),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (hasActiveShifts) Color(0xFFBAE6FD) else Color(0xFFFDE68A)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
+                        imageVector = if (hasActiveShifts) Icons.Rounded.AdminPanelSettings else Icons.Rounded.Schedule,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = Color(0xFFF59E0B)
+                        tint = if (hasActiveShifts) Color(0xFF0369A1) else Color(0xFFB45309),
+                        modifier = Modifier.size(15.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Start Shift (${availablePumps.size} pump${if (availablePumps.size > 1) "s" else ""} available)",
+                        text = if (hasActiveShifts) {
+                            "Shifts are opened & closed exclusively by Office Web Portal"
+                        } else {
+                            "No open shift — contact Office Manager to start your shift via Web Portal"
+                        },
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp,
-                        color = Color.White
+                        color = if (hasActiveShifts) Color(0xFF0C4A6E) else Color(0xFF92400E)
                     )
-                }
-            } else if (pumps.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFECFDF5),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF059669), modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "All ${pumps.size} forecourt dispensers have active shifts",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF065F46)
-                        )
-                    }
                 }
             }
         }

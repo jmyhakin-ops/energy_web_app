@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.rememberNavController
 import com.energyapp.services.C2BAlertMonitorService
@@ -24,6 +25,7 @@ import com.energyapp.ui.screens.license.LicenseManagementScreen
 import com.energyapp.ui.theme.EnergyAppTheme
 import com.energyapp.ui.theme.ThemeMode
 import com.energyapp.util.C2BNotificationTracker
+import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.LicenseManager
 import com.energyapp.util.NotificationHelper
 import com.energyapp.util.PreferencesManager
@@ -157,29 +159,31 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            // Enforce Manager Access Lock for logged-in Pump Attendants:
-                            // If Manager/Admin locks their account when shift ends, terminate session immediately.
+                            // Enforce Manager Access Lock & Shift-Close Lockout for logged-in Pump Attendants:
+                            // When shift closes or Manager locks account, stop popup alerts and clear session until next shift starts.
                             LaunchedEffect(isLoggedIn, userId, roleName) {
-                                val normalizedRole = roleName?.lowercase()?.trim() ?: ""
-                                val isAttendantRole = isLoggedIn && userId != null && (
-                                    normalizedRole.contains("attendant") ||
-                                        (!normalizedRole.contains("admin") &&
-                                            !normalizedRole.contains("manager") &&
-                                            !normalizedRole.contains("director") &&
-                                            !normalizedRole.contains("supervisor") &&
-                                            !userPermissions.contains("view_dashboard"))
-                                )
+                                val isAttendantRole = isLoggedIn &&
+                                    userId != null &&
+                                    CreditorC2BFilter.isAttendantRole(roleName, userPermissions)
                                 if (isAttendantRole && userId != null) {
+                                    var hadOpenShift = false
                                     while (true) {
                                         val allowed = supabaseApiService.isUserLoginAllowed(userId!!)
-                                        if (allowed == false) {
+                                        val activeShifts = supabaseApiService.getActiveShiftsForAttendant(userId!!).getOrNull()
+                                        if (activeShifts != null && activeShifts.isNotEmpty()) {
+                                            hadOpenShift = true
+                                        }
+                                        val shiftJustClosed = hadOpenShift && activeShifts != null && activeShifts.isEmpty()
+                                        if (allowed == false || shiftJustClosed) {
                                             C2BAlertMonitorService.stop(this@MainActivity)
+                                            NotificationManagerCompat.from(this@MainActivity).cancelAll()
+                                            C2BNotificationTracker.resetTracker(this@MainActivity)
                                             preferencesManager.clearUserSessionWithLockout(
-                                                "🔒 Shift Access Ended: Manager/Admin locked your account. Ask your Manager to grant access."
+                                                "🔒 Shift Access Ended: Your shift closed — POS & Android pop-ups are locked until your next shift starts."
                                             )
                                             break
                                         }
-                                        kotlinx.coroutines.delay(20_000L)
+                                        kotlinx.coroutines.delay(10_000L)
                                     }
                                 }
                             }

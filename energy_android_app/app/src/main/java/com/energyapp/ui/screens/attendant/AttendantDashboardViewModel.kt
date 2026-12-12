@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.energyapp.data.remote.*
 import com.energyapp.data.remote.models.*
+import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.PreferencesManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -725,6 +726,24 @@ class AttendantDashboardViewModel @Inject constructor(
                     ) }
                     // Full refresh so dashboard shows new state (clears closed shift cards)
                     loadAllData()
+
+                    // Lock Pump Attendant & block Android pop-up alerts if no other open shifts remain
+                    val uid = currentUserId
+                    if (uid != null && uid > 0) {
+                        val remaining = apiService.getActiveShiftsForAttendant(uid).getOrNull()
+                        if (remaining != null && remaining.isEmpty()) {
+                            val role = preferencesManager.roleName.firstOrNull()
+                            val perms = preferencesManager.userPermissions.firstOrNull() ?: emptySet()
+                            if (CreditorC2BFilter.isAttendantRole(role, perms)) {
+                                try {
+                                    apiService.updateUser(userId = uid, isActive = false)
+                                } catch (_: Exception) { /* ignore network failure */ }
+                                preferencesManager.clearUserSessionWithLockout(
+                                    "🔒 Shift Closed: POS access & Android pop-up alerts are locked until your next shift starts."
+                                )
+                            }
+                        }
+                    }
                 } else {
                     _uiState.update { it.copy(
                         isShiftLoading = false,

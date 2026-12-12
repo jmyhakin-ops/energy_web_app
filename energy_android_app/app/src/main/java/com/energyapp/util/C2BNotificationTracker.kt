@@ -15,6 +15,7 @@ object C2BNotificationTracker {
 
     private const val PREFS_NAME = "c2b_alert_tracker_prefs"
     private const val KEY_SEEN_IDS = "seen_unlinked_c2b_ids"
+    private const val KEY_EXPIRED_HIDDEN_IDS = "expired_hidden_c2b_ids"
     private const val KEY_HAS_BASELINE = "has_initialized_baseline"
     private const val KEY_PENDING_OPEN_POS = "pending_open_pos_unlinked"
     private const val KEY_PENDING_TIMESTAMP = "pending_open_pos_ts"
@@ -73,6 +74,33 @@ object C2BNotificationTracker {
         val seenIds = prefs.getStringSet(KEY_SEEN_IDS, emptySet())?.toMutableSet() ?: return
         ids.forEach { seenIds.remove(it.toString()) }
         prefs.edit().putStringSet(KEY_SEEN_IDS, seenIds).apply()
+    }
+
+    @Synchronized
+    fun getExpiredHiddenIds(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getStringSet(KEY_EXPIRED_HIDDEN_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    @Synchronized
+    fun markIdsExpired(context: Context, ids: Collection<Int>) {
+        if (ids.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = prefs.getStringSet(KEY_EXPIRED_HIDDEN_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        var changed = false
+        for (id in ids) {
+            if (current.add(id.toString())) {
+                changed = true
+            }
+        }
+        if (changed) {
+            val trimmed = if (current.size > 500) {
+                current.mapNotNull { it.toLongOrNull() }.sortedDescending().take(400).map { it.toString() }.toSet()
+            } else {
+                current
+            }
+            prefs.edit().putStringSet(KEY_EXPIRED_HIDDEN_IDS, trimmed).apply()
+        }
     }
 
     fun notifyUiRefresh(newCount: Int = 1) {

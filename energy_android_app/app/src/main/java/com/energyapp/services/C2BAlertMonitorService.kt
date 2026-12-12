@@ -7,9 +7,11 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.energyapp.data.remote.CreditCustomerResponse
 import com.energyapp.data.remote.SupabaseApiService
+import com.energyapp.data.remote.models.StationResponse
 import com.energyapp.util.C2BNotificationTracker
 import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.NotificationHelper
@@ -37,6 +39,11 @@ class C2BAlertMonitorService : Service() {
     private var monitorJob: Job? = null
     private var cachedCreditors: List<CreditCustomerResponse> = emptyList()
     private var lastCreditorRefreshMs: Long = 0L
+    private var cachedStations: List<StationResponse> = emptyList()
+    private var lastStationsRefreshMs: Long = 0L
+    private var lastAccessCheckMs: Long = 0L
+    private var wasOnShiftInMonitor: Boolean = false
+    private var lastVerifiedOnShift: Boolean = true
 
     companion object {
         private const val TAG = "C2BAlertMonitor"
@@ -107,6 +114,54 @@ class C2BAlertMonitorService : Service() {
                     }
 
                     val nowMs = System.currentTimeMillis()
+                    val uid = preferencesManager.userId.first()
+                    val roleName = preferencesManager.roleName.first()
+                    val permissions = preferencesManager.userPermissions.first()
+                    val isAttendant = CreditorC2BFilter.isAttendantRole(roleName, permissions)
+
+                    // 1. Enforce Manager lock & shift-close lockout in background so off-shift attendants stop receiving popups
+                    if (isAttendant && uid != null && uid > 0 && (nowMs - lastAccessCheckMs > 10_000L)) {
+                        lastAccessCheckMs = nowMs
+                        val allowed = supabaseApiService.isUserLoginAllowed(uid)
+                        if (allowed == false) {
+                            Log.w(TAG, "🔒 Attendant $uid locked — stopping notifications and clearing session")
+                            NotificationManagerCompat.from(applicationContext).cancelAll()
+                            C2BNotificationTracker.resetTracker(applicationContext)
+                            preferencesManager.clearUserSessionWithLockout(
+                                "🔒 Shift Closed: Pop-up notifications & POS access are blocked until your next shift starts."
+                            )
+                            stopSelf()
+                            break
+                        }
+
+                        val shiftRes = supabaseApiService.getActiveShiftsForAttendant(uid)
+                        if (shiftRes.isSuccess) {
+                            val activeShifts = shiftRes.getOrNull() ?: emptyList()
+                            if (activeShifts.isNotEmpty()) {
+                                wasOnShiftInMonitor = true
+                                lastVerifiedOnShift = true
+                            } else {
+                                lastVerifiedOnShift = false
+                                if (wasOnShiftInMonitor) {
+                                    Log.w(TAG, "🔒 Shift closed for attendant $uid — blocking notifications until next shift")
+                                    NotificationManagerCompat.from(applicationContext).cancelAll()
+                                    C2BNotificationTracker.resetTracker(applicationContext)
+                                    preferencesManager.clearUserSessionWithLockout(
+                                        "🔒 Shift Closed: Pop-up notifications & POS access are locked until your next shift starts."
+                                    )
+                                    stopSelf()
+                                    break
+                                }
+                            }
+                        }
+                    }
+
+                    // Do not dispatch C2B popup alerts while pump attendant has no open shift
+                    if (isAttendant && !lastVerifiedOnShift) {
+                        delay(POLL_INTERVAL_MS)
+                        continue
+                    }
+
                     if (cachedCreditors.isEmpty() || nowMs - lastCreditorRefreshMs > 60_000L) {
                         supabaseApiService.getCreditCustomers().getOrNull()?.let {
                             cachedCreditors = it
@@ -114,15 +169,39 @@ class C2BAlertMonitorService : Service() {
                         }
                     }
 
+                    if (cachedStations.isEmpty() || nowMs - lastStationsRefreshMs > 30_000L) {
+                        supabaseApiService.getStations().getOrNull()?.let {
+                            cachedStations = it
+                            lastStationsRefreshMs = nowMs
+                        }
+                    }
+
+                    val maxAgeMillis = CreditorC2BFilter.resolveVisibilityWindowMillis(cachedStations)
                     val result = supabaseApiService.getUnlinkedC2BTransactions()
                     if (result.isSuccess) {
                         val rawTxs = result.getOrThrow()
-                        val txs = CreditorC2BFilter.filterOutCreditors(rawTxs, cachedCreditors)
+                        val txs = CreditorC2BFilter.filterVisibleForAttendantApk(
+                            context = applicationContext,
+                            transactions = rawTxs,
+                            creditors = cachedCreditors,
+                            maxAgeMillis = maxAgeMillis
+                        )
                         val newlyArrived = C2BNotificationTracker.filterNewlyArrived(
                             applicationContext,
                             txs
                         )
                         if (newlyArrived.isNotEmpty()) {
+                            // Double-check shift is still active for attendant before sounding popup alert
+                            if (isAttendant && uid != null && uid > 0) {
+                                val allowedNow = supabaseApiService.isUserLoginAllowed(uid)
+                                val activeNow = supabaseApiService.getActiveShiftsForAttendant(uid).getOrNull()
+                                if (allowedNow == false || (activeNow != null && activeNow.isEmpty())) {
+                                    Log.w(TAG, "🔇 Suppressed alert for off-shift/locked attendant $uid")
+                                    NotificationManagerCompat.from(applicationContext).cancelAll()
+                                    delay(POLL_INTERVAL_MS)
+                                    continue
+                                }
+                            }
                             Log.d(TAG, "Detected ${newlyArrived.size} NEW unlinked M-Pesa C2B payment(s)")
                             NotificationHelper.showNewUnlinkedTransactionNotification(
                                 applicationContext,

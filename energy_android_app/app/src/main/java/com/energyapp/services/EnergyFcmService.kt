@@ -2,19 +2,35 @@ package com.energyapp.services
 
 import android.content.Context
 import android.util.Log
+import com.energyapp.data.remote.SupabaseApiService
 import com.energyapp.util.C2BNotificationTracker
+import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.NotificationHelper
+import com.energyapp.util.PreferencesManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import javax.inject.Inject
 
 /**
  * Firebase Cloud Messaging Service mirroring ARMS high-priority notification delivery.
  * Receives background & foreground push alerts (when google-services.json is configured)
  * and renders loud Android heads-up popups that deep-link straight to POS SalesScreen.
  */
+@AndroidEntryPoint
 class EnergyFcmService : FirebaseMessagingService() {
+
+    @Inject
+    lateinit var preferencesManager: PreferencesManager
+
+    @Inject
+    lateinit var supabaseApiService: SupabaseApiService
 
     companion object {
         private const val TAG = "EnergyFcmService"
@@ -25,6 +41,53 @@ class EnergyFcmService : FirebaseMessagingService() {
         Log.d(TAG, "FCM Push received from=${remoteMessage.from}, data=${remoteMessage.data}")
 
         val data = remoteMessage.data
+        val payloadTimestamp = data["transaction_time"] ?: data["timestamp"]
+
+        // Block popup alerts for logged-out, locked, or off-shift pump attendants, creditors, and expired C2B receipts
+        val shouldDeliver = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(4500L) {
+                val loggedIn = preferencesManager.isLoggedIn.first()
+                if (!loggedIn) return@withTimeoutOrNull false
+
+                val uid = preferencesManager.userId.first()
+                val roleName = preferencesManager.roleName.first()
+                val permissions = preferencesManager.userPermissions.first()
+                if (CreditorC2BFilter.isAttendantRole(roleName, permissions) && uid != null && uid > 0) {
+                    val allowed = supabaseApiService.isUserLoginAllowed(uid)
+                    if (allowed == false) return@withTimeoutOrNull false
+
+                    val activeShifts = supabaseApiService.getActiveShiftsForAttendant(uid).getOrNull()
+                    if (activeShifts == null || activeShifts.isEmpty()) {
+                        return@withTimeoutOrNull false
+                    }
+                }
+
+                val creditors = supabaseApiService.getCreditCustomers().getOrNull() ?: emptyList()
+                if (CreditorC2BFilter.isCreditorPayload(
+                        phone = data["phone"],
+                        accountRef = data["account_reference"] ?: data["account_ref"],
+                        customerName = data["customer_name"],
+                        creditors = creditors
+                    )
+                ) {
+                    return@withTimeoutOrNull false
+                }
+
+                val stations = supabaseApiService.getStations().getOrNull() ?: emptyList()
+                val maxAgeMs = CreditorC2BFilter.resolveVisibilityWindowMillis(stations)
+                if (CreditorC2BFilter.isTimestampExpired(payloadTimestamp, maxAgeMs)) {
+                    return@withTimeoutOrNull false
+                }
+
+                true
+            } ?: false
+        }
+
+        if (!shouldDeliver) {
+            Log.d(TAG, "🔇 FCM notification blocked (locked/off-shift attendant, creditor, or expired)")
+            return
+        }
+
         val title = remoteMessage.notification?.title ?: data["title"]
         val body = remoteMessage.notification?.body ?: data["body"] ?: data["message"]
 
@@ -36,7 +99,7 @@ class EnergyFcmService : FirebaseMessagingService() {
             receipt = data["mpesa_receipt"] ?: data["receipt"],
             customerName = data["customer_name"],
             phone = data["phone"],
-            timestamp = data["transaction_time"] ?: data["timestamp"]
+            timestamp = payloadTimestamp
         )
 
         C2BNotificationTracker.notifyUiRefresh(1)

@@ -1,7 +1,9 @@
 package com.energyapp.ui.screens.attendant
 
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +16,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -27,7 +31,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -35,6 +44,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import com.energyapp.R
 import com.energyapp.ui.components.ErrorDialog
 import com.energyapp.ui.components.LoadingDialog
 import com.energyapp.ui.theme.*
@@ -60,127 +71,140 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 fun SalesScreen(
     viewModel: SalesViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToLubes: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    var pumpExpandTrigger by remember { mutableIntStateOf(0) }
 
-    com.energyapp.ui.components.AuroraScreenCanvas {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White,
+                        Color(0xFFF3F8FF),
+                        Color(0xFFEAF3FE)
+                    )
+                )
+            )
+    ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             topBar = {
-                // Aurora Deep Royal Navy Canopy Header
                 LightHeader(
                     receiptNumber = uiState.receiptNumber,
                     userName = uiState.loggedInUserName,
                     shiftName = uiState.currentShiftName,
                     pumpName = uiState.selectedPump?.pumpName ?: "",
                     stationName = uiState.assignedStationName,
-                    onNavigateBack = onNavigateBack
+                    onNavigateBack = onNavigateBack,
+                    onNavigateToLubes = onNavigateToLubes
                 )
             }
         ) { paddingValues ->
-        // Main Content - Use weight(1f) to restrict scrolling to the top area and pin buttons at the bottom
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .imePadding()
-                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp)
-        ) {
-            // Scrollable content area
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
             ) {
-                // AttendantInfoCard removed — info is now in the header bar
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (uiState.pendingTransactions.isNotEmpty()) {
+                        PendingTransactionsBadge(
+                            pendingCount = uiState.pendingTransactions.count {
+                                it.status == PendingStatus.WAITING_FOR_PIN || it.status == PendingStatus.PROCESSING
+                            },
+                            completedCount = uiState.pendingTransactions.count { it.status == PendingStatus.COMPLETED },
+                            onClick = { viewModel.togglePendingDialog() }
+                        )
+                    }
 
-                // Pending Transactions Badge (if any)
-                if (uiState.pendingTransactions.isNotEmpty()) {
-                    PendingTransactionsBadge(
-                        pendingCount = uiState.pendingTransactions.count {
-                            it.status == PendingStatus.WAITING_FOR_PIN || it.status == PendingStatus.PROCESSING
-                        },
-                        completedCount = uiState.pendingTransactions.count { it.status == PendingStatus.COMPLETED },
-                        onClick = { viewModel.togglePendingDialog() }
-                    )
-                }
-
-                if (uiState.pumps.isEmpty()) {
-                    NoPumpsWarning()
-                } else {
-                    // Fuel Type / Pump Switcher Dropdown (shows fuel type + exact price + live tank stock)
-                    if (uiState.pumps.isNotEmpty()) {
+                    if (uiState.pumps.isEmpty()) {
+                        NoPumpsWarning()
+                        DualFuelLubesCardsRow(
+                            onSelectFuel = { pumpExpandTrigger++ },
+                            onNavigateToLubes = onNavigateToLubes
+                        )
+                    } else {
+                        // 1. Compact Pump / Rate Strip
                         val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
                         FuelTypePumpSwitcher(
                             pumps = uiState.pumps,
                             selectedPump = uiState.selectedPump,
                             tankStock = activeTank,
+                            expandSignal = pumpExpandTrigger,
                             onPumpSelect = { viewModel.selectPump(it) }
                         )
-                    }
 
-                    // C2B Transaction Grid — TOP PRIORITY for speed!
-                    C2BTransactionGrid(
-                        transactions = uiState.c2bTransactions,
-                        selectedTransaction = uiState.selectedC2BTransaction,
-                        isLoading = uiState.isLoadingC2B,
-                        error = uiState.c2bError,
-                        onTransactionSelect = viewModel::selectC2BTransaction,
-                        onRefresh = viewModel::refreshC2BTransactions,
-                        onLinkPayment = viewModel::linkC2BPayment,
-                        isProcessing = uiState.isProcessing
-                    )
+                        // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
+                        C2BTransactionGrid(
+                            transactions = uiState.c2bTransactions,
+                            selectedTransaction = uiState.selectedC2BTransaction,
+                            isLoading = uiState.isLoadingC2B,
+                            error = uiState.c2bError,
+                            onTransactionSelect = viewModel::selectC2BTransaction,
+                            onRefresh = viewModel::refreshC2BTransactions,
+                            onLinkPayment = viewModel::linkC2BPayment,
+                            isProcessing = uiState.isProcessing
+                        )
 
-                    // Amount & Liters (below C2B for manual sales)
-                    AmountLitersSection(
-                        amount = uiState.amount,
-                        onAmountChange = viewModel::onAmountChange,
-                        litersSold = uiState.litersSold,
-                        enabled = !uiState.isProcessing
-                    )
+                        // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets
+                        AmountLitersSection(
+                            amount = uiState.amount,
+                            onAmountChange = viewModel::onAmountChange,
+                            litersSold = uiState.litersSold,
+                            enabled = !uiState.isProcessing
+                        )
 
-                    // Validation Error
-                    uiState.validationError?.let { error ->
-                        ErrorBanner(error)
+                        // Validation Error Banner
+                        uiState.validationError?.let { error ->
+                            ErrorBanner(error)
+                        }
+
+                        // 4. Dual Fuel > & Lubricants > Action Cards
+                        DualFuelLubesCardsRow(
+                            onSelectFuel = {
+                                pumpExpandTrigger++
+                                coroutineScope.launch { scrollState.animateScrollTo(0) }
+                            },
+                            onNavigateToLubes = onNavigateToLubes
+                        )
                     }
                 }
-            } // End of scrollable column
 
-            // Pinned Action Buttons (Always Visible at Bottom)
-            if (uiState.pumps.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                val hasAmount = uiState.amount.isNotEmpty() && (uiState.amount.toDoubleOrNull() ?: 0.0) > 0.0
-
-                if (uiState.selectedC2BTransaction != null) {
-                    AuroraPillButton(
-                        text = if (uiState.isProcessing) "Linking Forecourt Sale..." else "LINK M-PESA (${uiState.selectedC2BTransaction?.displayAmount})",
-                        onClick = viewModel::linkC2BPayment,
-                        icon = Icons.Rounded.Link,
-                        enabled = !uiState.isProcessing,
-                        isLoading = uiState.isProcessing,
-                        gradientColors = listOf(AuroraNavy, AuroraEmerald),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                // 5. Pinned Glossy Navy Capsule CTA: Record Sale
+                if (uiState.pumps.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                } else {
-                    AuroraPillButton(
-                        text = "Record Cash",
-                        onClick = {
-                            viewModel.setPaymentMethod(PaymentMethod.CASH)
-                            viewModel.processPayment()
+                    RecordSaleCapsuleButton(
+                        text = when {
+                            uiState.isProcessing -> "Processing Sale..."
+                            uiState.selectedC2BTransaction != null -> "Link M-Pesa (${uiState.selectedC2BTransaction?.displayAmount})"
+                            else -> "Record Sale"
                         },
-                        icon = Icons.Rounded.Payments,
-                        enabled = !uiState.isProcessing && hasAmount,
-                        gradientColors = listOf(AuroraAmber, AuroraAmberBright),
-                        modifier = Modifier.fillMaxWidth()
+                        isLoading = uiState.isProcessing,
+                        enabled = !uiState.isProcessing,
+                        onClick = {
+                            if (uiState.selectedC2BTransaction != null) {
+                                viewModel.linkC2BPayment()
+                            } else {
+                                viewModel.setPaymentMethod(PaymentMethod.CASH)
+                                viewModel.processPayment()
+                            }
+                        }
                     )
                 }
             }
-        }
         }
     }
 
@@ -260,21 +284,422 @@ fun LightHeader(
     shiftName: String = "",
     pumpName: String = "",
     stationName: String = "",
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToLubes: () -> Unit = {}
 ) {
-    val subParts = buildList {
-        add(if (pumpName.isNotEmpty()) "⛽ $pumpName" else "⛽ Forecourt")
-        if (shiftName.isNotEmpty()) add(shiftName)
-        if (receiptNumber.isNotEmpty()) add(receiptNumber)
-    }.joinToString(" • ")
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+            .statusBarsPadding()
+    ) {
+        // Right-aligned daytime AlphaPlus station canopy illustration
+        Image(
+            painter = painterResource(id = R.drawable.alphaplus_station_canopy),
+            contentDescription = "AlphaPlus Station Canopy",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .fillMaxWidth(0.50f)
+                .height(86.dp)
+                .padding(bottom = 2.dp)
+        )
 
-    AuroraTopBanner(
-        title = "Record Sale",
-        subtitle = subParts,
-        onNavigateBack = onNavigateBack,
-        badgeText = userName.ifEmpty { "POS" },
-        badgeColor = AuroraEmerald
-    )
+        // Signature smooth blue bottom curve wave sweeping across the header base
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(22.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val wavePath = Path().apply {
+                moveTo(0f, h * 0.72f)
+                cubicTo(
+                    w * 0.28f, h * 0.10f,
+                    w * 0.62f, h * 0.56f,
+                    w, h * 0.25f
+                )
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(
+                path = wavePath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFF0A4FD3),
+                        Color(0xFF2563EB),
+                        Color(0xFF38BDF8),
+                        Color(0xFF1D4ED8)
+                    )
+                )
+            )
+            // Soft pearl highlight curve under the canopy
+            val glossLine = Path().apply {
+                moveTo(0f, h * 0.80f)
+                cubicTo(
+                    w * 0.30f, h * 0.28f,
+                    w * 0.65f, h * 0.68f,
+                    w, h * 0.42f
+                )
+            }
+            drawPath(
+                path = glossLine,
+                color = Color(0xFF93C5FD).copy(alpha = 0.55f),
+                style = Stroke(width = 2.5f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
+        ) {
+            // Top bar: Back button left + Centered Green-Bordered Attendant Pill
+            Box(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { onNavigateBack() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color(0xFF0F294A),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White,
+                    border = BorderStroke(1.2.dp, Color(0xFF4ADE80)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = Color(0xFF15803D),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = userName.ifBlank { "ATTENDANT" }.uppercase(java.util.Locale.US),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF15803D),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            letterSpacing = 0.4.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Brand Lockup Row on left (Nozzle emblem + AlphaPlus Fuel Station + Tagline)
+            Row(
+                modifier = Modifier.fillMaxWidth(0.58f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(56.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color(0xFF0A3D91),
+                                    Color(0xFF1D4ED8),
+                                    Color(0xFF38BDF8),
+                                    Color(0xFF0A3D91)
+                                )
+                            ),
+                            startAngle = 115f,
+                            sweepAngle = 215f,
+                            useCenter = false,
+                            style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_nozzle_gold),
+                        contentDescription = "Fuel Nozzle",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .padding(start = 2.dp)
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Alpha",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            color = Color(0xFF0A224E)
+                        )
+                        Text(
+                            text = "Plus",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            color = Color(0xFF2563EB)
+                        )
+                    }
+                    Text(
+                        text = "Fuel Station",
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0F2B5B),
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        text = "Fueling a Better Tomorrow",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontStyle = FontStyle.Italic,
+                        color = Color(0xFF1D4ED8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DualFuelLubesCardsRow(
+    onSelectFuel: () -> Unit,
+    onNavigateToLubes: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        ModeVisualCard(
+            title = "Fuel",
+            drawableRes = R.drawable.ic_nozzle_gold,
+            onClick = onSelectFuel,
+            modifier = Modifier.weight(1f)
+        )
+        ModeVisualCard(
+            title = "Lubricants",
+            drawableRes = R.drawable.ic_lubes_bottles,
+            onClick = onNavigateToLubes,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ModeVisualCard(
+    title: String,
+    drawableRes: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(74.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+        shadowElevation = 3.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Subtle curved blue accent wave along the card bottom matching mockup
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(22.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val path = Path().apply {
+                    moveTo(0f, h * 0.78f)
+                    cubicTo(w * 0.35f, h * 0.45f, w * 0.65f, h * 0.15f, w, h * 0.55f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color(0xFFE0F2FE),
+                            Color(0xFF93C5FD),
+                            Color(0xFF3B82F6),
+                            Color(0xFF1D4ED8)
+                        )
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Image(
+                    painter = painterResource(id = drawableRes),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(54.dp)
+                )
+                Text(
+                    text = title,
+                    fontSize = if (title.length > 6) 14.5.sp else 17.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF0A224E),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF0A367E),
+                    modifier = Modifier.size(23.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RecordSaleCapsuleButton(
+    text: String,
+    isLoading: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .shadow(8.dp, RoundedCornerShape(28.dp), spotColor = Color(0xFF071B45).copy(alpha = 0.35f))
+            .clip(RoundedCornerShape(28.dp))
+            .clickable(enabled = enabled) { onClick() },
+        shape = RoundedCornerShape(28.dp),
+        color = Color.Transparent
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color(0xFF042254),
+                            Color(0xFF0B46A2),
+                            Color(0xFF0F56C2),
+                            Color(0xFF042254)
+                        )
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            // Diagonal glossy sky-blue side streaks on both capsule ends matching mockup
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val leftStripe1 = Path().apply {
+                    moveTo(w * 0.04f, h)
+                    lineTo(w * 0.09f, 0f)
+                    lineTo(w * 0.14f, 0f)
+                    lineTo(w * 0.09f, h)
+                    close()
+                }
+                val leftStripe2 = Path().apply {
+                    moveTo(w * 0.11f, h)
+                    lineTo(w * 0.16f, 0f)
+                    lineTo(w * 0.21f, 0f)
+                    lineTo(w * 0.16f, h)
+                    close()
+                }
+                val rightStripe1 = Path().apply {
+                    moveTo(w * 0.79f, 0f)
+                    lineTo(w * 0.84f, 0f)
+                    lineTo(w * 0.89f, h)
+                    lineTo(w * 0.84f, h)
+                    close()
+                }
+                val rightStripe2 = Path().apply {
+                    moveTo(w * 0.86f, 0f)
+                    lineTo(w * 0.91f, 0f)
+                    lineTo(w * 0.96f, h)
+                    lineTo(w * 0.91f, h)
+                    close()
+                }
+                drawPath(leftStripe1, color = Color(0xFF38BDF8).copy(alpha = 0.36f))
+                drawPath(leftStripe2, color = Color(0xFF60A5FA).copy(alpha = 0.22f))
+                drawPath(rightStripe1, color = Color(0xFF60A5FA).copy(alpha = 0.22f))
+                drawPath(rightStripe2, color = Color(0xFF38BDF8).copy(alpha = 0.36f))
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Print,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Text(
+                    text = text,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    letterSpacing = 0.3.sp
+                )
+            }
+        }
+    }
 }
 // ==================== ATTENDANT INFO CARD ====================
 
@@ -543,126 +968,146 @@ fun AmountLitersSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Amount Input Card
+            // Left Card: Amount (KES)
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = Color.White,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
                 shadowElevation = 2.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.Payments, null, tint = Color(0xFF059669), modifier = Modifier.size(15.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = Color(0xFF1D4ED8),
+                            modifier = Modifier.size(17.dp)
+                        )
                         Text(
                             text = "Amount (KES)",
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF059669)
-                        )
-                    }
-                    TextField(
-                        value = amount,
-                        onValueChange = onAmountChange,
-                        enabled = enabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFFF0FDF4)),
-                        placeholder = {
-                            Text("0", color = Color(0xFF94A3B8), fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                        },
-                        textStyle = MaterialTheme.typography.headlineSmall.copy(
-                            color = Color(0xFF0F172A),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            textAlign = TextAlign.Center
-                        ),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            disabledIndicatorColor = Color.Transparent,
-                            cursorColor = Color(0xFF059669)
-                        )
-                    )
-                }
-            }
-            // Liters Display Card
-            Surface(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                color = Color.White,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                shadowElevation = 2.dp
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Rounded.LocalGasStation, null, tint = Color(0xFF2563EB), modifier = Modifier.size(15.dp))
-                        Text(
-                            text = "Volume (Litres)",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF2563EB)
+                            color = Color(0xFF0A224E)
                         )
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFFEFF6FF)),
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFEBF2FC)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (amount.isEmpty()) {
+                            Text(
+                                text = "0",
+                                color = Color(0xFF0A224E),
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Black,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        BasicTextField(
+                            value = amount,
+                            onValueChange = onAmountChange,
+                            enabled = enabled,
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color(0xFF0A224E),
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Black,
+                                textAlign = TextAlign.Center
+                            ),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            cursorBrush = SolidColor(Color(0xFF1D4ED8)),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            // Right Card: Volume (Litres)
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                shadowElevation = 2.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalGasStation,
+                            contentDescription = null,
+                            tint = Color(0xFF1D4ED8),
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = "Volume (Litres)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0A224E)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFEBF2FC)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = String.format(java.util.Locale.US, "%.2f L", litersSold),
-                            fontSize = 20.sp,
+                            fontSize = 21.sp,
                             fontWeight = FontWeight.Black,
-                            color = Color(0xFF1D4ED8)
+                            color = Color(0xFF0A224E)
                         )
                     }
                 }
             }
         }
-        // Quick Amount Presets
+
+        // Quick Amount Presets (500, 1k, 2k, 3k, 5k)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             listOf("500", "1000", "2000", "3000", "5000").forEach { preset ->
+                val isSelected = amount.trim() == preset
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (isSelected) Color(0xFFDCEBFF) else Color.White,
+                    border = BorderStroke(1.dp, if (isSelected) Color(0xFF2563EB) else Color(0xFFBFDBFE)),
+                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
                         .clickable(enabled = enabled) { onAmountChange(preset) }
                 ) {
-                    Text(
-                        text = if (preset.toInt() >= 1000) "${preset.toInt() / 1000}k" else preset,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF334155),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (preset.toInt() >= 1000) "${preset.toInt() / 1000}k" else preset,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSelected) Color(0xFF1D4ED8) else Color(0xFF0F172A),
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
@@ -1203,58 +1648,65 @@ fun FuelTypePumpSwitcher(
     pumps: List<Pump>,
     selectedPump: Pump?,
     tankStock: StartShiftBaseline? = null,
+    expandSignal: Int = 0,
     onPumpSelect: (Pump) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
+    LaunchedEffect(expandSignal) {
+        if (expandSignal > 0) {
+            expanded = true
+        }
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(0.6.dp, Color(0xFFD6E4FA)),
+        border = BorderStroke(1.dp, Color(0xFFD0E2FA)),
         shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Auto-hidden ultra-slim toggle strip; tap to reveal Super Petrol / Pump / Rate / Tank Stock & selector
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("⛽", fontSize = 13.sp)
-                    val tankLabel = tankStock?.let { " • Tank ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
+                    Icon(
+                        imageVector = Icons.Rounded.LocalGasStation,
+                        contentDescription = null,
+                        tint = Color(0xFFDC2626),
+                        modifier = Modifier.size(19.dp)
+                    )
+                    val tankLabel = tankStock?.let { "  •  Tank ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
                     Text(
-                        text = if (expanded) {
-                            selectedPump?.fuelTypeName ?: "Select Fuel"
-                        } else {
-                            "${selectedPump?.pumpName ?: "Pump"} • ${selectedPump?.fuelTypeName ?: "Fuel"}$tankLabel"
-                        },
-                        fontSize = 11.5.sp,
+                        text = "${selectedPump?.pumpName ?: "Pump"}  •  ${selectedPump?.fuelTypeName ?: "Fuel"}$tankLabel",
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = AuroraNavy,
+                        color = Color(0xFF0A224E),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = AuroraSoftBlue,
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFFBFDBFE))
+                    color = Color(0xFFDCEBFF),
+                    border = BorderStroke(1.dp, Color(0xFF93C5FD))
                 ) {
                     Text(
                         text = if (expanded) "Hide ▲" else "Pump / Rate ▾",
-                        fontSize = 9.5.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = AuroraBlue,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                        color = Color(0xFF1D4ED8),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -1640,305 +2092,250 @@ fun C2BTransactionGrid(
         label = "pulseAlpha"
     )
 
-    // Bright Frosted Pearl Shell matching AuroraTopBanner topmost bar
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(20.dp),
-                spotColor = Color(0xFF0F285A).copy(alpha = 0.12f)
-            ),
-        shape = RoundedCornerShape(20.dp),
-        color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFD6E4FA))
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 1. SLIM BRIGHT PEARL HEADER WITH SIGNATURE TOPMOST EMERALD->NAVY WAVE
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-            ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val w = size.width
-                    val h = size.height
-                    // Thin dot texture + signature top-left bright Emerald/Cobalt/Mint wave matching AuroraTopBanner
-                    val ribbonTop = Path().apply {
-                        moveTo(0f, 0f)
-                        lineTo(w * 0.88f, 0f)
-                        cubicTo(w * 0.68f, h * 0.24f, w * 0.45f, h * 0.14f, w * 0.22f, h * 0.20f)
-                        cubicTo(w * 0.08f, h * 0.16f, w * 0.035f, h * 0.56f, w * 0.025f, h)
-                        lineTo(0f, h)
-                        close()
-                    }
-                    drawPath(
-                        path = ribbonTop,
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xFF16A34A),
-                                Color(0xFF059669),
-                                Color(0xFF071E4E),
-                                Color(0xFF2563EB),
-                                Color(0xFF34D399).copy(alpha = 0.85f)
-                            )
-                        )
-                    )
-                }
-
-                // Ultra-Compact Single-Strip Header Row (~38dp total height so datagrid fills screen)
+        // Card 1: Clean Frosted M-Pesa Till Strip (Green phone icon + pulsing green dot + Search button)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, Color(0xFFBBF7D0)),
+            shadowElevation = 2.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(Brush.linearGradient(listOf(AuroraEmerald, AuroraMint))),
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF22C55E), Color(0xFF15803D))
+                                    )
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PhoneAndroid,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
                                     text = "M-Pesa Till",
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = AuroraNavy,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color(0xFF0F172A),
+                                    maxLines = 1
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .size(5.dp)
-                                        .background(AuroraEmerald.copy(alpha = pulseAlpha), CircleShape)
+                                        .size(9.dp)
+                                        .background(Color(0xFF22C55E).copy(alpha = pulseAlpha), CircleShape)
                                 )
                             }
                             Text(
                                 text = "Tap payment to link",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AuroraEmerald,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF16A34A),
+                                maxLines = 1
                             )
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (transactions.isNotEmpty()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isSearchExpanded) AuroraSoftBlue else Color(0xFFF5F8FD),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    0.6.dp,
-                                    if (isSearchExpanded) AuroraBlue else Color(0xFFD6E4FA)
-                                ),
-                                modifier = Modifier
-                                    .size(25.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        isSearchExpanded = !isSearchExpanded
-                                        if (!isSearchExpanded) searchQuery = ""
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                        contentDescription = "Search Till",
-                                        tint = AuroraBlue,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSearchExpanded) Color(0xFFDBEAFE) else Color(0xFFF3F8FF),
+                        border = BorderStroke(1.2.dp, Color(0xFF93C5FD)),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                isSearchExpanded = !isSearchExpanded
+                                if (!isSearchExpanded) searchQuery = ""
                             }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = "Search Till",
+                                tint = Color(0xFF1D4ED8),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
-            }
 
-            // Very Thin Emerald-Cobalt Accent Hairline Divider under header
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.8.dp)
-                    .background(Brush.horizontalGradient(listOf(AuroraEmerald, AuroraBlue, AuroraMint)))
-            )
-
-            // Expandable Slim Single-Line Pearl Search Pill (keeps Till Feed compact until tapped)
-            if (isSearchExpanded || searchQuery.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFFF8FBFF))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.White,
-                        border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFBFDBFE)),
+                if (isSearchExpanded || searchQuery.isNotEmpty()) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp)
+                            .background(Color(0xFFF8FBFF))
+                            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                     ) {
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White,
+                            border = BorderStroke(0.8.dp, Color(0xFFBFDBFE)),
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .fillMaxWidth()
+                                .height(36.dp)
                         ) {
-                            Icon(
-                                Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = AuroraBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Filter customer, phone, M-Pesa ref, KES...",
-                                        fontSize = 11.5.sp,
-                                        color = TextTertiary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = AuroraBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Filter customer, phone, M-Pesa ref, KES...",
+                                            fontSize = 11.5.sp,
+                                            color = TextTertiary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = AuroraNavy,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        cursorBrush = SolidColor(AuroraBlue),
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(
-                                        color = AuroraNavy,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    cursorBrush = SolidColor(AuroraBlue),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            if (searchQuery.isNotEmpty()) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Clear",
-                                    tint = TextSecondary,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { searchQuery = "" }
-                                )
+                                if (searchQuery.isNotEmpty()) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Clear Search",
+                                        tint = TextSecondary,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { searchQuery = "" }
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFFBFEFF))
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+        if (error != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = AuroraSoftRose,
+                border = BorderStroke(0.8.dp, Color(0xFFFECACA)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (error != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = AuroraSoftRose,
-                        border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFFECACA)),
-                        modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = error,
+                    color = AuroraRose,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        if (filteredTransactions.isEmpty() && !isLoading) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, Color(0xFFD0E2FA)),
+                shadowElevation = 1.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(AuroraSoftEmerald),
+                        contentAlignment = Alignment.Center
                     ) {
+                        Icon(
+                            Icons.Rounded.Sensors,
+                            null,
+                            tint = AuroraEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Column {
                         Text(
-                            text = error,
-                            color = AuroraRose,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(8.dp)
+                            text = if (searchQuery.isNotBlank()) "No matching Till payments" else "No unlinked Till payments",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F172A)
+                        )
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "Clear search to show waiting receipts."
+                            else "Listening live for new M-Pesa Till payments.",
+                            fontSize = 10.sp,
+                            color = TextSecondary
                         )
                     }
                 }
-
-                if (filteredTransactions.isEmpty() && !isLoading) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFF8FBFF),
-                        border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFBFDBFE))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(AuroraSoftEmerald),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Sensors,
-                                    null,
-                                    tint = AuroraEmerald,
-                                    modifier = Modifier.size(18.dp)
-                                )
+            }
+        } else if (filteredTransactions.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 225.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                filteredTransactions.forEachIndexed { index, transaction ->
+                    C2BTransactionCard(
+                        index = index + 1,
+                        transaction = transaction,
+                        isSelected = selectedTransaction?.id == transaction.id,
+                        alternate = index % 2 == 1,
+                        onClick = {
+                            if (!isProcessing) {
+                                onTransactionSelect(transaction)
                             }
-                            Text(
-                                text = if (searchQuery.isNotBlank()) "No matching Till payments" else "No unlinked Till payments",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AuroraNavy
-                            )
-                            Text(
-                                text = if (searchQuery.isNotBlank()) "Clear filter to view all payments."
-                                else "Live monitor checks every 4s. New payments alert & appear here.",
-                                fontSize = 10.5.sp,
-                                color = TextSecondary,
-                                textAlign = TextAlign.Center
-                            )
                         }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 520.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        filteredTransactions.forEachIndexed { index, transaction ->
-                            C2BTransactionCard(
-                                index = index + 1,
-                                transaction = transaction,
-                                isSelected = selectedTransaction?.id == transaction.id,
-                                alternate = index % 2 == 1,
-                                onClick = {
-                                    onTransactionSelect(
-                                        if (selectedTransaction?.id == transaction.id) null else transaction
-                                    )
-                                }
-                            )
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -1953,260 +2350,189 @@ fun C2BTransactionCard(
     index: Int = 1,
     alternate: Boolean = false
 ) {
-    // Bright Pearl-White & Soft Mist palette matching the topmost AlphaChurch banner
-    val cardTop = if (isSelected) Color(0xFFECFDF5) else Color.White
-    val cardBottom = when {
-        isSelected -> Color(0xFFD1FAE5)
-        alternate -> Color(0xFFF3F8FF)
-        else -> Color(0xFFFAFDFF)
-    }
-    // Very thin premium UI border color
-    val thinBorderColor = when {
-        isSelected -> AuroraEmerald
-        alternate -> Color(0xFF93C5FD).copy(alpha = 0.65f)
-        else -> Color(0xFF6EE7B7).copy(alpha = 0.65f)
-    }
-
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
-        color = Color.Transparent,
-        border = androidx.compose.foundation.BorderStroke(
-            width = if (isSelected) 1.2.dp else 0.6.dp,
-            color = thinBorderColor
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelected) Color(0xFFF0FDF4) else Color.White,
+        border = BorderStroke(
+            width = if (isSelected) 1.4.dp else 1.dp,
+            color = if (isSelected) Color(0xFF22C55E) else Color(0xFFCBD5E1)
         ),
-        shadowElevation = if (isSelected) 3.dp else 1.dp
+        shadowElevation = if (isSelected) 3.dp else 2.dp
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(cardTop, cardBottom)))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Signature Bright Topmost Theme Corner Wave Accent + Thin Left Edge Hairline
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                val accentWave = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(w * 0.28f, 0f)
-                    cubicTo(w * 0.16f, h * 0.12f, w * 0.05f, h * 0.25f, 0f, h * 0.65f)
-                    close()
-                }
-                drawPath(
-                    path = accentWave,
-                    brush = Brush.linearGradient(
-                        colors = if (isSelected) {
-                            listOf(AuroraEmerald.copy(alpha = 0.28f), AuroraMint.copy(alpha = 0.12f))
-                        } else {
-                            listOf(Color(0xFF22C55E).copy(alpha = 0.16f), Color(0xFF3B82F6).copy(alpha = 0.10f))
-                        }
-                    )
-                )
-            }
-
+            // Row 1: Blue Avatar + Name | Divider | KES Amount + Vibrant Green LINK Pill Button
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Very thin (2dp) Emerald->Blue accent line on left edge
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = Color(0xFF1D4ED8),
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = transaction.customerName?.ifBlank { "Forecourt Customer" } ?: "Forecourt Customer",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0F172A),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 Box(
                     modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(
-                            Brush.verticalGradient(
-                                if (isSelected) listOf(AuroraEmerald, AuroraMint)
-                                else listOf(Color(0xFF10B981), Color(0xFF2563EB))
-                            )
-                        )
+                        .padding(horizontal = 8.dp)
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(Color(0xFFCBD5E1))
                 )
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Line 1: Index + Customer Name + Masked Phone | KES Amount + Compact Bright Link Pill
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .background(
-                                        if (isSelected) AuroraEmerald else AuroraSoftBlue,
-                                        CircleShape
-                                    )
-                                    .border(
-                                        0.6.dp,
-                                        if (isSelected) AuroraEmerald else Color(0xFF93C5FD),
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                } else {
-                                    Icon(Icons.Rounded.Payments, null, tint = AuroraNavy, modifier = Modifier.size(12.dp))
-                                }
-                            }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    text = transaction.customerName?.ifBlank { "Forecourt Customer" } ?: "Forecourt Customer",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = AuroraNavy,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val phoneDisplay = transaction.maskedPhone
-                                if (phoneDisplay.isNotEmpty()) {
-                                    Text(
-                                        text = phoneDisplay,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = AuroraBlue,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "KES ${String.format(java.util.Locale.US, "%,.0f", transaction.amount)}",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Black,
-                                color = AuroraNavyDark,
-                                maxLines = 1
-                            )
-
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.Transparent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            if (isSelected) listOf(AuroraEmerald, AuroraMint)
-                                            else listOf(Color(0xFF10B981), Color(0xFF2563EB))
-                                        )
-                                    )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.Bolt,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(10.dp)
-                                    )
-                                    Text(
-                                        text = if (isSelected) "LINKED" else "LINK",
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = Color.White,
-                                        letterSpacing = 0.4.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Very thin luminous UI hairline separator
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        AuroraEmerald.copy(alpha = 0.35f),
-                                        AuroraBlue.copy(alpha = 0.25f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
+                    Text(
+                        text = "KES ${String.format(java.util.Locale.US, "%,.0f", transaction.amount)}",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0F172A),
+                        maxLines = 1
                     )
 
-                    // Line 2: M-Pesa Receipt Chip | Real Calendar Date + Real Clock Time
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Transparent,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color(0xFF22C55E),
+                                        Color(0xFF16A34A),
+                                        Color(0xFF15803D)
+                                    )
+                                )
+                            )
+                            .clickable { onClick() }
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = AuroraSoftEmerald,
-                            border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFF6EE7B7))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            Icon(
+                                imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.Link,
+                                contentDescription = "Link Payment",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
-                                text = transaction.mpesaReceipt,
-                                fontSize = 10.sp,
+                                text = if (isSelected) "LINKED" else "LINK",
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = AuroraEmerald,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                color = Color.White,
+                                letterSpacing = 0.4.sp
                             )
                         }
+                    }
+                }
+            }
 
+            // Row 2: Receipt Green-Outlined Pill | Calendar Date Pill | Clock Time Pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, Color(0xFF4ADE80))
+                ) {
+                    Text(
+                        text = transaction.mpesaReceipt,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF15803D),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+
+                val realDate = transaction.displayRealDate
+                if (realDate.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFFF3F8FF),
+                        border = BorderStroke(1.dp, Color(0xFF93C5FD))
+                    ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            val realDate = transaction.displayRealDate
-                            val realTime = transaction.displayRealTime
-                            if (realDate.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = AuroraSoftBlue,
-                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFF93C5FD))
-                                ) {
-                                    Text(
-                                        text = realDate,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = AuroraBlue,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            if (realTime.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xFFF5F3FF),
-                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFFC4B5FD))
-                                ) {
-                                    Text(
-                                        text = realTime,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = AuroraNavy,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null,
+                                tint = Color(0xFF1D4ED8),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = realDate,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F2B5B),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                val realTime = transaction.displayRealTime
+                if (realTime.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFFF3F8FF),
+                        border = BorderStroke(1.dp, Color(0xFF93C5FD))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = Color(0xFF1D4ED8),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = realTime,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F2B5B),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }

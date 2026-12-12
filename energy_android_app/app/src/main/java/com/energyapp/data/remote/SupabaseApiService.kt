@@ -400,6 +400,30 @@ interface SupabaseApi {
         @Query("credit_customer_id") creditCustomerId: String,
         @Body updateData: Map<String, @JvmSuppressWildcards Any?>
     ): List<CreditCustomerResponse>
+
+    // ==================== Lubricants & Lubricant Sales ====================
+    @GET("lubricants")
+    suspend fun getLubricants(
+        @Query("is_active") isActive: String = "eq.true",
+        @Query("order") order: String = "lubricant_name.asc"
+    ): List<LubricantResponse>
+
+    @PATCH("lubricants")
+    suspend fun updateLubricant(
+        @Query("lubricant_id") lubricantId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<LubricantResponse>
+
+    @GET("lubricant_sales")
+    suspend fun getLubricantSales(
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 50
+    ): List<LubricantSaleResponse>
+
+    @POST("lubricant_sales")
+    suspend fun createLubricantSale(
+        @Body sale: Map<String, @JvmSuppressWildcards Any>
+    ): List<LubricantSaleResponse>
 }
 
 // ==================== Data Models ====================
@@ -583,6 +607,38 @@ data class CreditCustomerResponse(
     @SerializedName("credit_limit") val creditLimit: Double?,
     @SerializedName("outstanding_balance") val outstandingBalance: Double?,
     @SerializedName("is_active") val isActive: Boolean
+)
+
+// Lubricant Product Model (mirrors Supabase lubricants table)
+data class LubricantResponse(
+    @SerializedName("lubricant_id") val lubricantId: Int,
+    @SerializedName("lubricant_code") val lubricantCode: String = "",
+    @SerializedName("lubricant_name") val lubricantName: String,
+    val brand: String? = null,
+    val category: String = "engine_oil",
+    @SerializedName("size_ml") val sizeMl: Int = 1000,
+    val unit: String? = null,
+    @SerializedName("selling_price") val sellingPrice: Double = 0.0,
+    @SerializedName("buying_price") val buyingPrice: Double = 0.0,
+    @SerializedName("stock_quantity") val stockQuantity: Int = 0,
+    @SerializedName("reorder_level") val reorderLevel: Int = 5,
+    @SerializedName("color_code") val colorCode: String? = null,
+    @SerializedName("is_active") val isActive: Boolean = true
+)
+
+// Lubricant Sale Model (mirrors Supabase lubricant_sales table)
+data class LubricantSaleResponse(
+    @SerializedName("sale_id") val saleId: Int? = null,
+    val id: Int? = null,
+    @SerializedName("lubricant_id") val lubricantId: Int,
+    @SerializedName("station_id") val stationId: Int? = null,
+    @SerializedName("attendant_id") val attendantId: Int? = null,
+    val quantity: Int,
+    @SerializedName("unit_price") val unitPrice: Double,
+    @SerializedName("total_amount") val totalAmount: Double,
+    @SerializedName("payment_method") val paymentMethod: String,
+    @SerializedName("mpesa_receipt") val mpesaReceipt: String? = null,
+    @SerializedName("created_at") val createdAt: String? = null
 )
 
 @Singleton
@@ -2571,19 +2627,20 @@ class SupabaseApiService @Inject constructor(
     }
 
     /**
-     * Link a C2B transaction to a sale
+     * Link a C2B transaction to either a fuel sale (non-null saleId) or a lubricant sale (null saleId to avoid fuel FK clash).
      */
-    suspend fun linkC2BTransactionToSale(
+    private suspend fun markC2BTransactionLinked(
         transactionId: Int,
-        saleId: Int,
+        saleId: Int?,
         linkedBy: Int
     ): Result<C2BTransactionResponse> = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "🔗 Linking C2B transaction $transactionId to sale $saleId...")
-            // 1. Mark linked on live Daraja host (c2bApi) WITHOUT linked_sale_id (avoids foreign key constraint error on px)
+            val nowIso = java.time.Instant.now().toString()
+            Log.d(TAG, "Linking C2B transaction $transactionId (fuelSaleId=$saleId)...")
+            // 1. Mark linked on live Daraja host (c2bApi) WITHOUT linked_sale_id
             val c2bUpdate = mapOf<String, Any?>(
                 "is_linked" to true,
-                "linked_at" to java.time.Instant.now().toString()
+                "linked_at" to nowIso
             )
             val c2bResult = try {
                 c2bApi.linkC2BTransaction("eq.$transactionId", c2bUpdate)
@@ -2591,13 +2648,13 @@ class SupabaseApiService @Inject constructor(
                 Log.w(TAG, "Error linking on c2bApi: ${e.message}")
                 emptyList()
             }
-            // 2. Also mark linked on user's main project (modp) with full linked_sale_id and linked_by
-            val modpUpdate = mapOf<String, Any?>(
-                "is_linked" to true,
-                "linked_sale_id" to saleId,
-                "linked_at" to java.time.Instant.now().toString(),
-                "linked_by" to linkedBy
-            )
+            // 2. Also mark linked on main project (modp)
+            val modpUpdate = buildMap<String, Any?> {
+                put("is_linked", true)
+                put("linked_at", nowIso)
+                put("linked_by", linkedBy)
+                if (saleId != null) put("linked_sale_id", saleId)
+            }
             val apiResult = try {
                 api.linkC2BTransaction("eq.$transactionId", modpUpdate)
             } catch (e: Exception) {
@@ -2605,10 +2662,8 @@ class SupabaseApiService @Inject constructor(
             }
             val res = if (c2bResult.isNotEmpty()) c2bResult else apiResult
             if (res.isNotEmpty()) {
-                Log.d(TAG, "✅ C2B transaction linked successfully")
                 Result.success(res.first())
             } else {
-                // Succeeded locally
                 Result.success(
                     C2BTransactionResponse(
                         id = transactionId,
@@ -2620,7 +2675,7 @@ class SupabaseApiService @Inject constructor(
                         customerName = null,
                         isLinked = true,
                         linkedSaleId = saleId,
-                        linkedAt = null,
+                        linkedAt = nowIso,
                         linkedBy = linkedBy,
                         stationId = null,
                         createdAt = null
@@ -2628,7 +2683,98 @@ class SupabaseApiService @Inject constructor(
                 )
             }
         } catch (e: Exception) {
-            Log.e(TAG, "❌ Error linking C2B transaction: ${e.message}")
+            Log.e(TAG, "Error linking C2B transaction: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Link a C2B transaction to a fuel sale
+     */
+    suspend fun linkC2BTransactionToSale(
+        transactionId: Int,
+        saleId: Int,
+        linkedBy: Int
+    ): Result<C2BTransactionResponse> = markC2BTransactionLinked(transactionId, saleId, linkedBy)
+
+    /**
+     * Fetch active lubricant catalog
+     */
+    suspend fun getLubricants(): Result<List<LubricantResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(api.getLubricants())
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching lubricants: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetch recent lubricant sales
+     */
+    suspend fun getRecentLubricantSales(limit: Int = 40): Result<List<LubricantSaleResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(api.getLubricantSales(limit = limit))
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching lubricant sales: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Record a lubricant sale (Cash or M-Pesa C2B linked), decrement stock, and mark C2B receipt linked if provided.
+     */
+    suspend fun recordLubricantSale(
+        lubricant: LubricantResponse,
+        quantity: Int,
+        totalAmount: Double,
+        paymentMethod: String,
+        stationId: Int,
+        attendantId: Int,
+        c2bTransaction: C2BTransactionResponse? = null
+    ): Result<LubricantSaleResponse> = withContext(Dispatchers.IO) {
+        try {
+            val saleMap = mutableMapOf<String, Any>(
+                "lubricant_id" to lubricant.lubricantId,
+                "quantity" to quantity,
+                "unit_price" to lubricant.sellingPrice,
+                "total_amount" to totalAmount,
+                "payment_method" to paymentMethod
+            )
+            if (stationId > 0) saleMap["station_id"] = stationId
+            if (attendantId > 0) saleMap["attendant_id"] = attendantId
+            if (c2bTransaction != null && c2bTransaction.mpesaReceipt.isNotBlank()) {
+                saleMap["mpesa_receipt"] = c2bTransaction.mpesaReceipt
+            }
+
+            val createdList = api.createLubricantSale(saleMap)
+            val createdSale = createdList.firstOrNull()
+                ?: throw Exception("Database returned empty response on lubricant sale")
+
+            val newStock = maxOf(0, lubricant.stockQuantity - quantity)
+            try {
+                api.updateLubricant(
+                    lubricantId = "eq.${lubricant.lubricantId}",
+                    updateData = mapOf("stock_quantity" to newStock)
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Stock update warning for lube ${lubricant.lubricantId}: ${e.message}")
+            }
+
+            if (c2bTransaction != null) {
+                val linkResult = markC2BTransactionLinked(
+                    transactionId = c2bTransaction.id,
+                    saleId = null,
+                    linkedBy = attendantId
+                )
+                if (linkResult.isFailure) {
+                    Log.w(TAG, "Lube sale saved, but C2B mark-linked returned warning: ${linkResult.exceptionOrNull()?.message}")
+                }
+            }
+
+            Result.success(createdSale)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error recording lubricant sale: ${e.message}")
             Result.failure(e)
         }
     }

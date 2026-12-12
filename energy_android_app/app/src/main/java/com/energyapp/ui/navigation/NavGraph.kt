@@ -10,6 +10,8 @@ import androidx.navigation.compose.composable
 import com.energyapp.ui.screens.admin.*
 import com.energyapp.ui.screens.attendant.AttendantDashboardScreen
 import com.energyapp.ui.screens.attendant.AttendantShiftDetailsScreen
+import com.energyapp.ui.screens.attendant.LubricantSalesScreen
+import com.energyapp.ui.screens.attendant.LubricantSalesViewModel
 import com.energyapp.ui.screens.attendant.SalesScreen
 import com.energyapp.ui.screens.attendant.SalesViewModel
 import com.energyapp.ui.screens.login.LoginScreen
@@ -230,6 +232,20 @@ fun NavGraph(
                 // Pass both userId and fullName to the ViewModel
                 viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
                 SalesScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToLubes = { navController.navigate(Screen.LubricantSales.route) }
+                )
+            }
+        }
+
+        composable(Screen.LubricantSales.route) {
+            val userId by preferencesManager.userId.collectAsState(initial = null)
+            val fullName by preferencesManager.fullName.collectAsState(initial = "")
+            if (userId != null) {
+                val viewModel: LubricantSalesViewModel = hiltViewModel()
+                viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
+                LubricantSalesScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() }
                 )

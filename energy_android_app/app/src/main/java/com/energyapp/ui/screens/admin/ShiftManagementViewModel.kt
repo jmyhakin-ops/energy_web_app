@@ -379,6 +379,9 @@ class ShiftManagementViewModel @Inject constructor(
                         openingSalesDisplay = "0",
                         baseline = null
                     )
+                    if (userId > 0) {
+                        try { apiService.updateUser(userId = userId, isActive = true) } catch (_: Exception) {}
+                    }
                     loadData()
                 } else {
                     _uiState.value = _uiState.value.copy(
@@ -510,6 +513,18 @@ class ShiftManagementViewModel @Inject constructor(
                                     notes = "Admin shift close $pLabel: Physical $closingDipVal L vs Expected $expectedCloseDip L (Var ${if (tankVariance >= 0) "+" else ""}${String.format(Locale.US, "%.2f", tankVariance)} L)"
                                 )
                             )
+                        } catch (_: Exception) { /* non-critical */ }
+                    }
+                    val attId = shift?.attendantId
+                    if (attId != null && attId > 0) {
+                        try {
+                            val remaining = apiService.getActiveShiftsForAttendant(attId).getOrNull()
+                            if (remaining != null && remaining.isEmpty()) {
+                                val attUser = apiService.getAllUsers().getOrNull()?.find { it.userId == attId }
+                                if (attUser != null && attUser.roleId == 2) {
+                                    apiService.updateUser(userId = attId, isActive = false)
+                                }
+                            }
                         } catch (_: Exception) { /* non-critical */ }
                     }
                     _uiState.value = _uiState.value.copy(
