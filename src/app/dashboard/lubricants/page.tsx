@@ -841,6 +841,12 @@ export default function LubricantsPage() {
     )
     const lowStock = lubricants.filter((l) => l.stock_quantity <= l.reorder_level).length
     const salesTotal = lubricantSales.reduce((s, x) => s + Number(x.total_amount || 0), 0)
+    const salesMpesaTotal = lubricantSales
+      .filter((x) => (x.payment_method || "").toLowerCase() === "mpesa")
+      .reduce((s, x) => s + Number(x.total_amount || 0), 0)
+    const salesCashTotal = lubricantSales
+      .filter((x) => (x.payment_method || "").toLowerCase() === "cash")
+      .reduce((s, x) => s + Number(x.total_amount || 0), 0)
     const salesUnits = lubricantSales.reduce((s, x) => s + Number(x.quantity || 0), 0)
 
     return {
@@ -851,6 +857,8 @@ export default function LubricantsPage() {
       profitPool,
       lowStock,
       salesTotal,
+      salesMpesaTotal,
+      salesCashTotal,
       salesUnits,
       salesCount: lubricantSales.length,
     }
@@ -1436,12 +1444,22 @@ export default function LubricantsPage() {
           </div>
         ) : (
           <div className="bg-white/95 rounded-[24px] border border-slate-200/80 shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-black text-slate-900">Lubricant POS Sales Ledger</h3>
-                <p className="text-xs text-slate-500">{lubricantSales.length} recorded transactions</p>
+                <p className="text-xs text-slate-500">
+                  {lubricantSales.length} recorded transactions · {stats.salesUnits} units sold
+                </p>
               </div>
-              <span className="font-mono font-black text-emerald-700 text-sm">{formatCurrency(stats.salesTotal)}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono font-bold text-xs">
+                  M-Pesa: {formatCurrency(stats.salesMpesaTotal)}
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-mono font-bold text-xs">
+                  Cash: {formatCurrency(stats.salesCashTotal)}
+                </span>
+                <span className="font-mono font-black text-slate-900 text-sm">{formatCurrency(stats.salesTotal)}</span>
+              </div>
             </div>
             {lubricantSales.length === 0 ? (
               <div className="py-14 text-center text-xs text-slate-400">
@@ -1474,12 +1492,20 @@ export default function LubricantsPage() {
                           {s.attendant_id ? userMap.get(s.attendant_id) || `Staff #${s.attendant_id}` : "—"}
                         </td>
                         <td className="px-4 py-3 text-center uppercase font-bold">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]">
-                            {s.payment_method}
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[10px] ${
+                              (s.payment_method || "").toLowerCase() === "mpesa"
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                            }`}
+                          >
+                            {Number(s.quantity || 0) === 0 ? "CASH BALANCE (SPLIT)" : s.payment_method}
                             {s.mpesa_receipt ? ` (${s.mpesa_receipt})` : ""}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right font-mono font-bold">{s.quantity}</td>
+                        <td className="px-4 py-3 text-right font-mono font-bold">
+                          {Number(s.quantity || 0) === 0 ? "Split" : s.quantity}
+                        </td>
                         <td className="px-4 py-3 text-right font-mono font-black text-emerald-700">
                           {formatCurrency(s.total_amount)}
                         </td>

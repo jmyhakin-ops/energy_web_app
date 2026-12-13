@@ -1,11 +1,10 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { motion, AnimatePresence } from "framer-motion"
 import {
-  Fuel,
   Lock,
   Eye,
   EyeOff,
@@ -14,36 +13,61 @@ import {
   ShieldCheck,
   KeyRound,
   ArrowLeft,
-  ArrowRight,
+  LogIn,
   CheckCircle,
-  CheckCircle2,
   RefreshCw,
   User,
   AlertCircle,
   Check,
   Cloud,
   Smartphone,
+  Fuel,
   Gauge,
+  Sun,
+  Moon,
+  Headphones,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
-import { PosBottomTaskbar } from "@/components/layout/pos-bottom-taskbar"
-import { AlphaEnergyBrandIcon, AlphaEnergySecureMark } from "@/components/ui/alpha-energy-icon"
 
 const OTP_LENGTH = 6
 
 const CAPABILITY_BADGES = [
   { label: "Pump & Tank Inventory", icon: Fuel },
   { label: "M-Pesa C2B & Billing", icon: Smartphone },
-  { label: "Secure & Reliable", icon: ShieldCheck },
+  { label: "eTIMS & EPRA Ready", icon: ShieldCheck },
   { label: "Cloud Backup", icon: Cloud },
 ]
 
-const HERO_BULLETS = [
-  "Fuel & Forecourt Pumps",
-  "Safaricom M-Pesa C2B",
-  "Shifts, Dips & Refills",
-  "Creditors & KRA Payroll",
-]
+/** Reusable signature smooth blue curve wave matching Android AlphaPlus POS cards */
+function AlphaPlusWaveSvg({
+  heightClass = "h-3.5",
+  gradId = "alphaCardWaveGrad",
+}: {
+  heightClass?: string
+  gradId?: string
+}) {
+  return (
+    <svg
+      viewBox="0 0 400 24"
+      preserveAspectRatio="none"
+      className={`w-full ${heightClass} block pointer-events-none select-none`}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#E0F2FE" />
+          <stop offset="35%" stopColor="#93C5FD" />
+          <stop offset="70%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#1D4ED8" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M 0 18 C 136 10, 268 3, 400 13 L 400 24 L 0 24 Z"
+        fill={`url(#${gradId})`}
+      />
+    </svg>
+  )
+}
 
 export default function LoginPage() {
   const router = useRouter()
@@ -61,7 +85,46 @@ export default function LoginPage() {
     password: "",
   })
 
-  // Secret SuperAdmin OTP toggle (5 taps on brand emblem)
+  // Live Nairobi clock & Day/Night shift state
+  const [clockTime, setClockTime] = useState("--:-- --")
+  const [clockDate, setClockDate] = useState("Kenya EAT")
+  const [isDayShift, setIsDayShift] = useState(true)
+
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date()
+      setClockTime(
+        now.toLocaleTimeString("en-US", {
+          timeZone: "Africa/Nairobi",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        })
+      )
+      setClockDate(
+        now.toLocaleDateString("en-GB", {
+          timeZone: "Africa/Nairobi",
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+        })
+      )
+      const nairobiHour = Number(
+        now.toLocaleString("en-US", {
+          timeZone: "Africa/Nairobi",
+          hour: "numeric",
+          hour12: false,
+        })
+      )
+      setIsDayShift(nairobiHour >= 6 && nairobiHour <= 17)
+    }
+    updateClock()
+    const timer = setInterval(updateClock, 15_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  // Secret SuperAdmin OTP toggle (5 taps on brand nozzle emblem)
   const [, setClickCount] = useState(0)
   const [showSuperAdminModal, setShowSuperAdminModal] = useState(false)
   const [superAdminCreds, setSuperAdminCreds] = useState({ username: "", password: "" })
@@ -177,7 +240,7 @@ export default function LoginPage() {
     try {
       const result = await verifyOtp(userPhone, otp)
       if (result.success) {
-        toast.success("Login Successful!", "Welcome to AlphaEnergy POS")
+        toast.success("Login Successful!", "Welcome to AlphaPlus Fuel Station POS")
         router.push("/dashboard")
       } else {
         toast.error(result.error || "Invalid OTP", "Please try again")
@@ -209,152 +272,191 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col justify-between bg-[#071426] text-white relative">
-      {/* Main Full-Viewport POS Showcase & Login Workspace */}
-      <main className="relative flex-1 flex items-center overflow-hidden">
-        {/* Background Modern Petrol Station Artwork on Center-Right with Seamless Left Dark Gradient Blend */}
-        <div className="absolute inset-0 pointer-events-none select-none overflow-hidden">
-          <img
-            src="/petrol-station-bg.png"
-            alt="AlphaEnergy Forecourt Station"
-            className="hidden md:block absolute right-[12%] lg:right-[18%] top-0 h-full w-[58%] object-cover object-center opacity-90"
-          />
-          {/* Smooth Gradient Blend Scrim */}
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                "linear-gradient(90deg, #071426 0%, #071426 28%, rgba(7,20,38,0.68) 46%, rgba(7,20,38,0.18) 68%, rgba(7,20,38,0.88) 92%, #071426 100%)",
-            }}
-          />
+    <div
+      className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col justify-between text-[#0A224E]"
+      style={{
+        background: "linear-gradient(180deg, #FFFFFF 0%, #F3F8FF 52%, #EAF3FE 100%)",
+      }}
+    >
+      {/* 1. EXACT ALPHAPULS PETROL STATION CANOPY HEADER + GLOSSY CURVED BLUE WAVE */}
+      <header className="relative w-full bg-white shrink-0 overflow-hidden">
+        {/* Right-Aligned Daytime AlphaPlus Station Canopy Artwork */}
+        <img
+          src="/images/alphaplus-canopy.png"
+          alt="AlphaPlus Fuel Station Canopy"
+          className="hidden sm:block pointer-events-none select-none absolute right-2 md:right-8 bottom-1 h-[96px] md:h-[116px] w-auto object-contain opacity-95"
+        />
 
-          {/* Signature Emerald & Amber Curved Foreground Ribbon Swoosh (AlphaRetail Style) */}
-          <svg
-            viewBox="0 0 1440 820"
-            preserveAspectRatio="xMidYMid slice"
-            className="hidden lg:block absolute inset-0 w-full h-full"
-          >
-            <defs>
-              <linearGradient id="emeraldSwoosh" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#10b981" />
-                <stop offset="55%" stopColor="#059669" />
-                <stop offset="100%" stopColor="#22c55e" />
-              </linearGradient>
-              <linearGradient id="goldSwoosh" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#fbbf24" />
-                <stop offset="100%" stopColor="#d97706" />
-              </linearGradient>
-              <path id="ribbonCurvePath" d="M 415 565 Q 690 735 1030 615" />
-            </defs>
-
-            {/* Outer Amber Gold Ring Arc */}
-            <path
-              d="M 555 -30 C 375 215, 360 545, 585 730 C 785 885, 1110 790, 1230 560"
-              fill="none"
-              stroke="url(#goldSwoosh)"
-              strokeWidth="22"
-              strokeLinecap="round"
-              opacity="0.92"
-            />
-            {/* Inner Bold Emerald Ribbon Arc */}
-            <path
-              d="M 595 -40 C 390 225, 395 570, 645 710 C 865 835, 1165 710, 1240 430"
-              fill="none"
-              stroke="url(#emeraldSwoosh)"
-              strokeWidth="36"
-              strokeLinecap="round"
-              opacity="0.96"
-            />
-            {/* Highlight Specular Edge */}
-            <path
-              d="M 595 -40 C 390 225, 395 570, 645 710 C 865 835, 1165 710, 1240 430"
-              fill="none"
-              stroke="rgba(255,255,255,0.28)"
-              strokeWidth="4"
-              strokeLinecap="round"
-            />
-            <text
-              fill="#ffffff"
-              fontSize="20"
-              fontWeight="800"
-              letterSpacing="0.5"
-              fontFamily="Inter, Segoe UI, sans-serif"
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-3 pb-6 flex items-center justify-between gap-4">
+          {/* Left: 3D Nozzle Emblem inside Signature Blue Sweep Ring + AlphaPlus Lockup */}
+          <div className="flex items-center gap-3.5">
+            <button
+              type="button"
+              onClick={handleSecretClick}
+              title="AlphaPlus Fuel Station POS"
+              className="relative w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center rounded-full hover:scale-105 active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
             >
-              <textPath href="#ribbonCurvePath" startOffset="12%">
-                Fuel Smarter &amp; Grow with AlphaEnergy
-              </textPath>
-            </text>
-          </svg>
+              <svg viewBox="0 0 80 80" className="absolute inset-0 w-full h-full" aria-hidden="true">
+                <defs>
+                  <linearGradient id="nozzleSweepArc" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#0A3D91" />
+                    <stop offset="45%" stopColor="#1D4ED8" />
+                    <stop offset="100%" stopColor="#38BDF8" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M 22 68 A 32 32 0 1 1 56 12"
+                  fill="none"
+                  stroke="url(#nozzleSweepArc)"
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <img
+                src="/images/ic-nozzle-gold.png"
+                alt="Fuel Nozzle"
+                className="relative z-10 w-10 h-10 sm:w-12 sm:h-12 object-contain translate-x-0.5"
+              />
+            </button>
+
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-black italic tracking-tight leading-none">
+                <span className="text-[#0A224E]">Alpha</span>
+                <span className="text-[#2563EB]">Plus</span>
+              </h1>
+              <p className="text-base sm:text-xl font-bold text-[#0F2B5B] leading-tight mt-0.5">
+                Fuel Station
+              </p>
+              <p className="text-[11px] sm:text-xs font-semibold italic text-[#1D4ED8]">
+                Fueling a Better Tomorrow
+              </p>
+            </div>
+          </div>
+
+          {/* Center-Right: Green-Bordered POS LIVE Pill & Shift Badge */}
+          <div className="flex items-center gap-2.5 sm:mr-48 md:mr-64">
+            <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F3F8FF] border border-[#BFDBFE] text-[11px] font-bold text-[#0A224E] shadow-xs">
+              {isDayShift ? (
+                <Sun className="w-3.5 h-3.5 text-amber-500" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-[#1D4ED8]" />
+              )}
+              {isDayShift ? "Day Shift" : "Night Shift"}
+            </span>
+
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-white border-[1.5px] border-[#4ADE80] text-[11.5px] font-extrabold text-[#15803D] shadow-sm tracking-wide">
+              <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse" />
+              POS LIVE
+            </span>
+          </div>
         </div>
 
-        {/* Content Container: Fitted Side-by-Side Hero Left + Clean Sign-In Card Right */}
-        <div className="relative z-20 max-w-7xl w-full mx-auto px-5 sm:px-8 lg:px-10 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
-          {/* LEFT SHOWCASE COLUMN (Zero Metric Cards) */}
+        {/* Signature Smooth Blue Bottom Curve Wave */}
+        <svg
+          viewBox="0 0 1440 44"
+          preserveAspectRatio="none"
+          className="relative z-10 w-full h-5 sm:h-6 block pointer-events-none select-none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="alphaHeaderWaveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#0A4FD3" />
+              <stop offset="35%" stopColor="#2563EB" />
+              <stop offset="70%" stopColor="#38BDF8" />
+              <stop offset="100%" stopColor="#1D4ED8" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M 0 31 C 400 4, 890 25, 1440 11 L 1440 44 L 0 44 Z"
+            fill="url(#alphaHeaderWaveGrad)"
+          />
+          <path
+            d="M 0 35 C 430 12, 930 30, 1440 18"
+            fill="none"
+            stroke="#93C5FD"
+            strokeOpacity="0.6"
+            strokeWidth="2.5"
+          />
+        </svg>
+      </header>
+
+      {/* 2. MAIN FORECOURT WORKSPACE STAGE */}
+      <main className="relative flex-1 flex items-center overflow-y-auto lg:overflow-hidden py-5 px-4 sm:px-8">
+        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-center">
+          {/* LEFT ALPHAPULS FORECOURT SHOWCASE COLUMN */}
           <motion.div
-            initial={{ opacity: 0, x: -18 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.45 }}
-            className="lg:col-span-6 space-y-5"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4 }}
+            className="lg:col-span-6 space-y-4"
           >
-            {/* Brand Header Lockup */}
-            <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={handleSecretClick}
-                className="group relative rounded-[18px] transition-transform duration-200 hover:scale-[1.04] active:scale-95 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                title="AlphaEnergy Enterprise POS"
-              >
-                <AlphaEnergyBrandIcon size={62} showGlow />
-              </button>
-              <div>
-                <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white leading-none">
-                  Alpha<span className="text-emerald-400">Energy</span>
-                </h1>
-                <p className="text-[11px] sm:text-xs font-extrabold tracking-[0.18em] text-slate-300 uppercase mt-1.5">
-                  ENTERPRISE FUEL POS SYSTEM
-                </p>
+            {/* Rounded Capability Telemetry Pill Bar matching Record Sale */}
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#93C5FD] shadow-sm text-[11px] font-extrabold text-[#1D4ED8] tracking-wider uppercase">
+              <span className="w-2 h-2 rounded-full bg-[#2563EB]" />
+              Enterprise Forecourt Management Portal
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-2xl sm:text-3xl lg:text-[34px] font-black tracking-tight text-[#0A224E] leading-[1.14]">
+                Control Every Pump,{" "}
+                <span className="text-[#2563EB]">Shift &amp; C2B Settlement.</span>
+              </h2>
+              <p className="text-sm text-[#475569] font-medium max-w-lg leading-relaxed">
+                Real-time Safaricom Till reconciliation, underground tank dips, multi-SKU lubricant sales,
+                credit customer billing, and eTIMS-ready station analytics.
+              </p>
+            </div>
+
+            {/* Dual Visual Cards Matching Record Sale's "Fuel >" & "Lubricants >" Curved Wave Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-xl">
+              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3.5 pb-6 flex items-center gap-3">
+                <img
+                  src="/images/ic-nozzle-gold.png"
+                  alt="Fuel Dispensers"
+                  className="w-11 h-11 object-contain shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-black text-[#0A224E] truncate">Fuel &amp; Dispensers</p>
+                  <p className="text-[11px] font-semibold text-[#1D4ED8] truncate">
+                    Live M-Pesa C2B &amp; Tank Dips
+                  </p>
+                </div>
+                <div className="absolute inset-x-0 bottom-0">
+                  <AlphaPlusWaveSvg heightClass="h-3" gradId="alphaFuelCardWave" />
+                </div>
+              </div>
+
+              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3.5 pb-6 flex items-center gap-3">
+                <img
+                  src="/images/ic-lubes-bottles.png"
+                  alt="Lubricants POS"
+                  className="w-11 h-11 object-contain shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-black text-[#0A224E] truncate">Lubricants &amp; Shop</p>
+                  <p className="text-[11px] font-semibold text-[#1D4ED8] truncate">
+                    Multi-SKU Cart &amp; Split Ledger
+                  </p>
+                </div>
+                <div className="absolute inset-x-0 bottom-0">
+                  <AlphaPlusWaveSvg heightClass="h-3" gradId="alphaLubesCardWave" />
+                </div>
               </div>
             </div>
 
-            {/* Bold Main Headline */}
-            <div className="space-y-3 max-w-md">
-              <h2 className="text-2xl sm:text-3xl lg:text-[34px] font-black tracking-tight text-white leading-[1.15]">
-                Everything You Need
-                <br />
-                to Run Your Stations.
-              </h2>
-
-              <ul className="space-y-2 pt-1">
-                {HERO_BULLETS.map((bullet) => (
-                  <li key={bullet} className="flex items-center gap-2.5 text-sm sm:text-base font-bold text-slate-100">
-                    <span className="w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-400 flex items-center justify-center shrink-0">
-                      <Check className="w-3.5 h-3.5" strokeWidth={3} />
-                    </span>
-                    <span>{bullet}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Script Glow Tagline */}
-            <p
-              className="text-2xl sm:text-3xl italic font-semibold text-emerald-400 tracking-wide drop-shadow-[0_0_16px_rgba(16,185,129,0.45)]"
-              style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
-            >
-              Smart Stations...
-              <span className="block pl-6 text-emerald-300">Better Tomorrow!</span>
-            </p>
-
-            {/* 4 Premium Pill Badges (No Metric Cards) */}
-            <div className="flex flex-wrap gap-2.5 max-w-md pt-1">
+            {/* Compact Light Pill Chips */}
+            <div className="flex flex-wrap gap-2 max-w-xl pt-0.5">
               {CAPABILITY_BADGES.map((cap) => {
                 const Icon = cap.icon
                 return (
                   <span
                     key={cap.label}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#0b1b33]/85 backdrop-blur-md border border-white/15 text-xs font-bold text-slate-100 shadow-sm hover:border-emerald-400/50 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#BFDBFE] text-[11.5px] font-bold text-[#0A224E] shadow-xs"
                   >
-                    <Icon className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="w-4 h-4 rounded-full bg-[#EFF6FF] border border-[#93C5FD] flex items-center justify-center shrink-0">
+                      <Check className="w-2.5 h-2.5 text-[#1D4ED8]" strokeWidth={3} />
+                    </span>
+                    <Icon className="w-3.5 h-3.5 text-[#2563EB]" />
                     {cap.label}
                   </span>
                 )
@@ -362,7 +464,7 @@ export default function LoginPage() {
             </div>
           </motion.div>
 
-          {/* RIGHT CRISP FITTING SIGN-IN CARD */}
+          {/* RIGHT FLOATING WHITE ALPHAPULS SIGN-IN CARD */}
           <div className="lg:col-span-6 flex justify-center lg:justify-end">
             <AnimatePresence mode="wait">
               {step === "credentials" && (
@@ -371,187 +473,210 @@ export default function LoginPage() {
                   initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, x: -20 }}
-                  transition={{ duration: 0.35 }}
-                  className="w-full max-w-[400px] bg-white rounded-[24px] shadow-[0_28px_75px_rgba(0,0,0,0.55)] border border-white p-6 sm:p-7 text-slate-900 space-y-4"
+                  transition={{ duration: 0.32 }}
+                  className="relative w-full max-w-[420px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden"
                 >
-                  {/* Secure Access Mini Header */}
-                  <div className="flex items-center gap-3 pb-1">
-                    <AlphaEnergySecureMark size={40} />
-                    <div>
-                      <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">
-                        SECURE ACCESS
-                      </p>
-                      <p className="text-xs text-slate-500 font-medium">
-                        Sign in to your AlphaEnergy account
-                      </p>
-                    </div>
-                  </div>
+                  <div className="p-6 sm:p-7 pb-8 space-y-4">
+                    {/* Top Secure Access Header */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-[#0A224E] flex items-center justify-center shadow-sm shrink-0">
+                          <Lock className="w-4 h-4 text-[#60A5FA]" />
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#1D4ED8]">
+                            SECURE FORECOURT ACCESS
+                          </p>
+                          <h3 className="text-2xl font-black tracking-tight text-[#0A224E] leading-tight">
+                            Welcome back
+                          </h3>
+                        </div>
+                      </div>
 
-                  {/* Welcome Heading */}
-                  <div>
-                    <h3 className="text-2xl font-black tracking-tight text-slate-900">Welcome back</h3>
-                    <p className="text-xs text-slate-500 font-medium mt-0.5">
-                      Sign in to continue to <strong className="text-slate-800">AlphaEnergy POS</strong>
+                      <span className="px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#86EFAC] text-[10px] font-extrabold text-[#15803D] shrink-0">
+                        eTIMS
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-[#475569] font-medium -mt-1">
+                      Sign in to continue to <strong className="text-[#0A224E]">AlphaPlus Fuel Station POS</strong>
                     </p>
-                  </div>
 
-                  {/* Error Banner */}
-                  {formError && (
-                    <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      <span>{formError}</span>
-                    </div>
-                  )}
-
-                  {/* Credentials Form */}
-                  <form onSubmit={handleCredentialsSubmit} className="space-y-3.5">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
-                        <User className="w-3.5 h-3.5 text-slate-500" />
-                        Username
-                      </label>
-                      <div className="relative">
-                        <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={formData.username}
-                          onChange={(e) => {
-                            setFormError(null)
-                            setFormData({ ...formData, username: e.target.value })
-                          }}
-                          placeholder="Enter your username"
-                          className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/70 focus:border-emerald-500 transition"
-                          autoComplete="username"
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                          <Lock className="w-3.5 h-3.5 text-slate-500" />
-                          Password or PIN
-                        </label>
-                        {capsLock && (
-                          <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                            Caps Lock ON
-                          </span>
-                        )}
-                      </div>
-                      <div className="relative">
-                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type={showPassword ? "text" : "password"}
-                          value={formData.password}
-                          onChange={(e) => {
-                            setFormError(null)
-                            setFormData({ ...formData, password: e.target.value })
-                          }}
-                          onKeyUp={(e) => setCapsLock(e.getModifierState("CapsLock"))}
-                          placeholder="Enter your password or PIN"
-                          className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 text-sm font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/70 focus:border-emerald-500 transition"
-                          autoComplete="current-password"
-                          required
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword(!showPassword)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 transition-colors"
-                          aria-label={showPassword ? "Hide password" : "Show password"}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between text-xs pt-0.5">
-                      <Link
-                        href="/"
-                        className="text-slate-500 hover:text-slate-800 font-semibold inline-flex items-center gap-1"
-                      >
-                        <Gauge className="w-3.5 h-3.5 text-emerald-600" /> Platform Tour
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => setShowForgotHelp((v) => !v)}
-                        className="text-blue-700 hover:text-blue-900 font-bold"
-                      >
-                        Forgot password?
-                      </button>
-                    </div>
-
-                    {showForgotHelp && (
-                      <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-800 font-medium">
-                        Contact your Station Manager or Super Admin (+254 720 316 175) to reset your account PIN/password.
+                    {/* Error Banner */}
+                    {formError && (
+                      <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>{formError}</span>
                       </div>
                     )}
 
-                    <button
-                      type="submit"
-                      disabled={loading}
-                      className="w-full py-3 rounded-xl bg-[#0d2240] hover:bg-gradient-to-r hover:from-[#0d2240] hover:to-emerald-700 text-white font-black text-sm shadow-lg shadow-slate-900/20 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60"
-                    >
-                      {loading ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Signing In...
-                        </>
-                      ) : (
-                        <>
-                          <ArrowRight className="w-4 h-4" />
-                          Sign In
-                        </>
-                      )}
-                    </button>
-                  </form>
+                    {/* Credentials Form */}
+                    <form onSubmit={handleCredentialsSubmit} className="space-y-3.5">
+                      <div>
+                        <label className="block text-xs font-bold text-[#0A224E] mb-1.5 flex items-center gap-1.5">
+                          <User className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                          Username
+                        </label>
+                        <div className="relative">
+                          <User className="w-4 h-4 text-[#1D4ED8] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={formData.username}
+                            onChange={(e) => {
+                              setFormError(null)
+                              setFormData({ ...formData, username: e.target.value })
+                            }}
+                            placeholder="Enter your username"
+                            className="w-full pl-10 pr-3.5 py-2.5 rounded-[14px] border border-[#BFDBFE] bg-[#F8FBFF] text-sm font-semibold text-[#0A224E] placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 focus:border-[#2563EB] transition"
+                            autoComplete="username"
+                            required
+                          />
+                        </div>
+                      </div>
 
-                  {/* Security Note & Card Footer */}
-                  <div className="space-y-3 pt-1">
-                    <p className="text-center text-[11px] text-slate-500 font-medium flex items-center justify-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                      Your data is protected and secure
-                    </p>
-                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-[10.5px] text-slate-400 font-semibold">
-                      <span>© 2026 AlphaEnergy POS v3.8</span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span className="text-emerald-700 font-bold">Online</span>
-                        <span>|</span>
-                        <span>Enterprise Ready</span>
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="text-xs font-bold text-[#0A224E] flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                            Password or PIN
+                          </label>
+                          {capsLock && (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                              Caps Lock ON
+                            </span>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <Lock className="w-4 h-4 text-[#1D4ED8] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type={showPassword ? "text" : "password"}
+                            value={formData.password}
+                            onChange={(e) => {
+                              setFormError(null)
+                              setFormData({ ...formData, password: e.target.value })
+                            }}
+                            onKeyUp={(e) => setCapsLock(e.getModifierState("CapsLock"))}
+                            placeholder="Enter your password or PIN"
+                            className="w-full pl-10 pr-10 py-2.5 rounded-[14px] border border-[#BFDBFE] bg-[#F8FBFF] text-sm font-semibold text-[#0A224E] placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 focus:border-[#2563EB] transition"
+                            autoComplete="current-password"
+                            required
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#1D4ED8] transition-colors"
+                            aria-label={showPassword ? "Hide password" : "Show password"}
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs pt-0.5">
+                        <Link
+                          href="/"
+                          className="text-[#475569] hover:text-[#0A224E] font-bold inline-flex items-center gap-1"
+                        >
+                          <Gauge className="w-3.5 h-3.5 text-[#1D4ED8]" /> Platform Tour
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => setShowForgotHelp((v) => !v)}
+                          className="text-[#1D4ED8] hover:text-[#0A224E] font-bold"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
+
+                      {showForgotHelp && (
+                        <div className="p-2.5 rounded-xl bg-[#EFF6FF] border border-[#93C5FD] text-[11px] text-[#0A224E] font-semibold">
+                          Contact Station Manager or Support (+254 720 316 175) to reset credentials.
+                        </div>
+                      )}
+
+                      {/* Signature Glossy Navy Capsule CTA matching Android Record Sale / Sign In */}
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="relative w-full h-[50px] rounded-full overflow-hidden text-white font-extrabold text-[15px] shadow-[0_8px_22px_rgba(7,27,69,0.34)] active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+                        style={{
+                          background:
+                            "linear-gradient(90deg, #042254 0%, #0B46A2 38%, #0F56C2 62%, #042254 100%)",
+                        }}
+                      >
+                        {/* Diagonal Glossy Sky-Blue Streaks on Capsule Ends */}
+                        <svg
+                          viewBox="0 0 400 50"
+                          preserveAspectRatio="none"
+                          className="absolute inset-0 w-full h-full pointer-events-none select-none"
+                          aria-hidden="true"
+                        >
+                          <polygon points="16,50 36,0 56,0 36,50" fill="rgba(56,189,248,0.34)" />
+                          <polygon points="44,50 64,0 84,0 64,50" fill="rgba(96,165,250,0.20)" />
+                          <polygon points="316,0 336,0 356,50 336,50" fill="rgba(96,165,250,0.20)" />
+                          <polygon points="344,0 364,0 384,50 364,50" fill="rgba(56,189,248,0.34)" />
+                        </svg>
+
+                        <span className="relative z-10 inline-flex items-center gap-2">
+                          {loading ? (
+                            <>
+                              <Loader2 className="w-5 h-5 animate-spin" />
+                              Signing In...
+                            </>
+                          ) : (
+                            <>
+                              <LogIn className="w-5 h-5" />
+                              Sign In
+                            </>
+                          )}
+                        </span>
+                      </button>
+                    </form>
+
+                    {/* Security Footer Line */}
+                    <div className="pt-2.5 border-t border-slate-200 flex items-center justify-between text-[11px] font-semibold">
+                      <span className="inline-flex items-center gap-1.5 text-[#475569]">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A]" />
+                        Protected &amp; eTIMS Ready
                       </span>
+                      <span className="text-[#1D4ED8] font-bold">POS v3.8</span>
                     </div>
+                  </div>
+
+                  {/* Signature Bottom Curved Blue Wave inside Card */}
+                  <div className="absolute inset-x-0 bottom-0">
+                    <AlphaPlusWaveSvg heightClass="h-3.5" gradId="alphaLoginCardWave" />
                   </div>
                 </motion.div>
               )}
 
-              {/* OTP Verification Step */}
+              {/* OTP Verification Step matching AlphaPlus Blue/White Card */}
               {step === "otp" && (
                 <motion.div
                   key="otp"
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -20 }}
-                  className="w-full max-w-[400px] bg-white rounded-[24px] shadow-[0_28px_75px_rgba(0,0,0,0.55)] border border-white p-6 sm:p-7 text-slate-900 space-y-4"
+                  className="relative w-full max-w-[420px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden p-6 sm:p-7 pb-9 space-y-4"
                 >
                   <button
                     onClick={() => {
                       setStep("credentials")
                       setOtp("")
                     }}
-                    className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 text-xs font-semibold"
+                    className="inline-flex items-center gap-1.5 text-slate-500 hover:text-[#0A224E] text-xs font-bold"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" /> Back to credentials
                   </button>
 
                   <div className="text-center">
-                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center mb-2.5 shadow-md mx-auto">
-                      <Shield className="w-5 h-5 text-white" />
+                    <div className="w-11 h-11 rounded-xl bg-[#0A224E] flex items-center justify-center mb-2.5 shadow-md mx-auto">
+                      <Shield className="w-5 h-5 text-[#60A5FA]" />
                     </div>
-                    <h3 className="text-lg font-black text-slate-900">Verify Login OTP</h3>
+                    <h3 className="text-lg font-black text-[#0A224E]">Verify Login OTP</h3>
                     <p className="text-xs text-slate-500 mt-1">
                       Enter the 6-digit code sent to{" "}
-                      <span className="font-semibold text-slate-800">
+                      <span className="font-semibold text-[#0A224E]">
                         {userPhone ? `${userPhone.slice(0, 7)}****` : "your phone"}
                       </span>
                     </p>
@@ -559,7 +684,7 @@ export default function LoginPage() {
 
                   <form onSubmit={handleOtpSubmit} className="space-y-3.5">
                     <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <KeyRound className="w-4 h-4 text-[#1D4ED8] absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         inputMode="numeric"
@@ -567,7 +692,7 @@ export default function LoginPage() {
                         onChange={(e) => handleOtpChange(e.target.value)}
                         placeholder="000000"
                         maxLength={OTP_LENGTH}
-                        className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder-slate-300 focus:bg-white focus:border-emerald-500 outline-none text-center text-lg font-extrabold tracking-[0.35em]"
+                        className="w-full pl-10 pr-4 py-3 bg-[#F8FBFF] border border-[#BFDBFE] rounded-[14px] text-[#0A224E] placeholder-slate-300 focus:bg-white focus:border-[#2563EB] outline-none text-center text-lg font-extrabold tracking-[0.35em]"
                         required
                         autoFocus
                       />
@@ -576,7 +701,7 @@ export default function LoginPage() {
                     <button
                       type="submit"
                       disabled={loading || otp.length !== OTP_LENGTH}
-                      className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-sm shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                      className="w-full py-3 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white font-black text-sm shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       {loading ? (
                         <>
@@ -599,13 +724,17 @@ export default function LoginPage() {
                           type="button"
                           onClick={handleResendOtp}
                           disabled={loading}
-                          className="inline-flex items-center gap-1.5 text-blue-600 font-semibold text-xs hover:underline"
+                          className="inline-flex items-center gap-1.5 text-[#1D4ED8] font-bold text-xs hover:underline"
                         >
                           <RefreshCw className="w-3.5 h-3.5" /> Resend OTP Code
                         </button>
                       )}
                     </div>
                   </form>
+
+                  <div className="absolute inset-x-0 bottom-0">
+                    <AlphaPlusWaveSvg heightClass="h-3.5" gradId="alphaOtpCardWave" />
+                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -613,8 +742,34 @@ export default function LoginPage() {
         </div>
       </main>
 
-      {/* Flush AlphaRetail-Style Dark Bottom Taskbar */}
-      <PosBottomTaskbar />
+      {/* 3. LIGHT FROSTED ALPHAPULS BOTTOM FOOTER STRIP (MATCHING ANDROID APK LOGIN) */}
+      <footer className="relative z-20 w-full bg-white/95 border-t border-[#BFDBFE] text-[#0A224E] px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 font-bold">
+            <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse" />
+            <span>{clockTime}</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-slate-600 font-semibold">{clockDate}</span>
+          </span>
+
+          <span className="text-slate-300 hidden sm:inline">|</span>
+
+          <a
+            href="tel:+254720316175"
+            className="hidden sm:inline-flex items-center gap-1.5 text-slate-600 hover:text-[#1D4ED8] font-semibold transition-colors"
+            title="24/7 Support: +254 720 316 175"
+          >
+            <Headphones className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            <span>24/7 Support</span>
+          </a>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs">
+          <span className="font-black italic text-[#0A224E]">Alpha</span>
+          <span className="font-black italic text-[#2563EB] -ml-1">Plus</span>
+          <span className="text-slate-400 font-semibold hidden sm:inline">• Fueling a Better Tomorrow</span>
+        </div>
+      </footer>
 
       {/* SuperAdmin OTP Override Modal */}
       <AnimatePresence>
@@ -623,13 +778,13 @@ export default function LoginPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-[22px] p-5 w-full max-w-sm shadow-2xl border border-white text-slate-900"
+              className="bg-white rounded-[22px] p-5 w-full max-w-sm shadow-2xl border border-[#93C5FD] text-slate-900"
             >
               <div className="flex items-center gap-2.5 mb-2.5 text-rose-600">
                 <Shield className="w-5 h-5" />
@@ -647,7 +802,7 @@ export default function LoginPage() {
                   placeholder="Superadmin Username"
                   value={superAdminCreds.username}
                   onChange={(e) => setSuperAdminCreds({ ...superAdminCreds, username: e.target.value })}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[13px] outline-none focus:border-blue-500"
+                  className="w-full px-3.5 py-2 bg-[#F8FBFF] border border-[#BFDBFE] rounded-xl text-[13px] outline-none focus:border-blue-600"
                   required
                 />
                 <input
@@ -655,7 +810,7 @@ export default function LoginPage() {
                   placeholder="Superadmin Password"
                   value={superAdminCreds.password}
                   onChange={(e) => setSuperAdminCreds({ ...superAdminCreds, password: e.target.value })}
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[13px] outline-none focus:border-blue-500"
+                  className="w-full px-3.5 py-2 bg-[#F8FBFF] border border-[#BFDBFE] rounded-xl text-[13px] outline-none focus:border-blue-600"
                   required
                 />
                 <div className="flex gap-2.5 pt-1">
