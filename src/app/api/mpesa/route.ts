@@ -11,6 +11,7 @@
 
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import { sanitizeDbSchema } from "@/lib/supabase"
 
 // Live Daraja Edge Function host (pxcdaivlvltmdifxietb hosts running stkpush & check-status)
 const MPESA_BASE_URL =
@@ -30,11 +31,11 @@ const edgeHeaders = {
   Authorization: `Bearer ${MPESA_FUNCTIONS_KEY}`,
 }
 
-function getPrimaryDbClient() {
+function getPrimaryDbClient(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (!url || !key) return null
-  return createClient(url, key)
+  return createClient(url, key, { db: { schema } })
 }
 
 function getEdgeHostDbClient() {
@@ -82,7 +83,10 @@ async function safeParseJson(response: Response): Promise<Record<string, unknown
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const { phone, amount, account, description, station_id } = body
+    const { phone, amount, account, description, station_id, schema: bodySchema } = body
+    const activeSchema = sanitizeDbSchema(
+      bodySchema || request.headers.get("x-db-schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
 
     if (!phone || !amount) {
       return NextResponse.json(
@@ -115,7 +119,7 @@ export async function POST(request: NextRequest) {
     const numericStationId = station_id ? Number(station_id) : 1
 
     // 1. Check if the selected station has saved Daraja credentials in primary Supabase `stations`
-    const primaryDb = getPrimaryDbClient()
+    const primaryDb = getPrimaryDbClient(activeSchema)
     if (primaryDb) {
       try {
         const { data: stationCfg } = await primaryDb
@@ -126,32 +130,45 @@ export async function POST(request: NextRequest) {
           .eq("station_id", numericStationId)
           .maybeSingle()
 
-        const cKey = String(stationCfg?.mpesa_consumer_key || "").trim()
-        const cSec = String(stationCfg?.mpesa_consumer_secret || "").trim()
-        const shortCode = String(stationCfg?.mpesa_shortcode || stationCfg?.mpesa_till_number || "").trim()
-        const passkey = String(stationCfg?.mpesa_passkey || "").trim()
-        const tillNumber = String(stationCfg?.mpesa_till_number || shortCode).trim()
+        // Prefer dedicated separated STK columns if available on stations or c2b_station_settings
+        let cKey = String(stationCfg?.mpesa_consumer_key || "").trim()
+        let cSec = String(stationCfg?.mpesa_consumer_secret || "").trim()
+        let shortCode = String(stationCfg?.mpesa_shortcode || stationCfg?.mpesa_till_number || "").trim()
+        let passkey = String(stationCfg?.mpesa_passkey || "").trim()
+        let tillNumber = String(stationCfg?.mpesa_till_number || shortCode).trim()
+        let environment = "production"
+        let txType = "CustomerBuyGoodsOnline"
+        const schemaQuery =
+          activeSchema !== "public" ? `&schema=${encodeURIComponent(activeSchema)}` : ""
+        let callbackUrl = `https://energy-web-app-sage.vercel.app/api/pay/stk-callback?station_id=${numericStationId}${schemaQuery}`
+
+        try {
+          const { data: extCfg } = await primaryDb
+            .from("c2b_station_settings")
+            .select("*")
+            .eq("station_id", numericStationId)
+            .maybeSingle()
+          if (extCfg) {
+            if (extCfg.stk_environment === "sandbox" || extCfg.daraja_environment === "sandbox") {
+              environment = "sandbox"
+            } else if (extCfg.stk_environment === "production") {
+              environment = "production"
+            }
+            if (extCfg.stk_transaction_type) txType = String(extCfg.stk_transaction_type)
+            else if (extCfg.transaction_type) txType = String(extCfg.transaction_type)
+            else if (extCfg.c2b_channel === "paybill") txType = "CustomerPayBillOnline"
+            if (extCfg.stk_consumer_key) cKey = String(extCfg.stk_consumer_key).trim()
+            if (extCfg.stk_consumer_secret) cSec = String(extCfg.stk_consumer_secret).trim()
+            if (extCfg.stk_shortcode) shortCode = String(extCfg.stk_shortcode).trim()
+            if (extCfg.stk_party_b) tillNumber = String(extCfg.stk_party_b).trim()
+            if (extCfg.stk_passkey) passkey = String(extCfg.stk_passkey).trim()
+            if (extCfg.stk_callback_url) callbackUrl = String(extCfg.stk_callback_url)
+          }
+        } catch {
+          // Optional extended settings table not created yet
+        }
 
         if (cKey && cSec && shortCode && passkey) {
-          let environment = "production"
-          let txType = "CustomerBuyGoodsOnline"
-          let callbackUrl = `https://energy-web-app-sage.vercel.app/api/pay/stk-callback?station_id=${numericStationId}`
-
-          try {
-            const { data: extCfg } = await primaryDb
-              .from("c2b_station_settings")
-              .select("daraja_environment, c2b_channel, transaction_type, stk_callback_url")
-              .eq("station_id", numericStationId)
-              .maybeSingle()
-            if (extCfg) {
-              if (extCfg.daraja_environment === "sandbox") environment = "sandbox"
-              if (extCfg.transaction_type) txType = String(extCfg.transaction_type)
-              else if (extCfg.c2b_channel === "paybill") txType = "CustomerPayBillOnline"
-              if (extCfg.stk_callback_url) callbackUrl = String(extCfg.stk_callback_url)
-            }
-          } catch {
-            // Optional extended settings table not created yet
-          }
 
           const baseUrl =
             environment === "production"
@@ -248,9 +265,31 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           )
         }
-      } catch {
-        // Fallback to edge host if direct lookup fails
+      } catch (isolatedErr) {
+        if (activeSchema !== "public") {
+          return NextResponse.json(
+            {
+              success: false,
+              message:
+                isolatedErr instanceof Error
+                  ? isolatedErr.message
+                  : `STK Push error in isolated schema "${activeSchema}"`,
+            },
+            { status: 500 }
+          )
+        }
+        // Fallback to edge host only on default public schema
       }
+    }
+
+    if (activeSchema !== "public") {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Station #${numericStationId} in isolated customer schema "${activeSchema}" must have its own Daraja Consumer Key, Secret, ShortCode, and Passkey saved in Settings -> M-Pesa C2B & Daraja (shared pxcda fallback is disabled for isolated tenants).`,
+        },
+        { status: 400 }
+      )
     }
 
     const controller = new AbortController()
@@ -339,6 +378,11 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const checkoutRequestId = searchParams.get("checkoutRequestId")?.trim()
+    const activeSchema = sanitizeDbSchema(
+      searchParams.get("schema") ||
+        request.headers.get("x-db-schema") ||
+        process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
 
     if (!checkoutRequestId) {
       return NextResponse.json(
@@ -348,7 +392,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Check primary DB first (fast path for station-saved Daraja STK transactions)
-    const primaryFastDb = getPrimaryDbClient()
+    const primaryFastDb = getPrimaryDbClient(activeSchema)
     if (primaryFastDb) {
       try {
         const { data: localTx } = await primaryFastDb
@@ -370,8 +414,21 @@ export async function GET(request: NextRequest) {
           })
         }
       } catch {
-        // Fall through to edge status check
+        // Fall through
       }
+    }
+
+    if (activeSchema !== "public") {
+      return NextResponse.json({
+        success: true,
+        resultCode: null,
+        resultDesc: "Waiting for station STK callback...",
+        checkoutRequestId,
+        amount: null,
+        mpesaReceiptNumber: null,
+        transactionDate: null,
+        status: "pending",
+      })
     }
 
     const response = await fetch(

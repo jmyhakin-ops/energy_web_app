@@ -4,11 +4,59 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js'
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
-// Create Supabase client only if credentials are provided
+export const DB_SCHEMA_STORAGE_KEY = 'alpha_energy_db_schema'
+
+export function sanitizeDbSchema(raw?: string | null): string {
+    const src = (raw || '').trim().toLowerCase()
+    let clean = ''
+    for (let i = 0; i < src.length; i++) {
+        const ch = src.charCodeAt(i)
+        const isLower = ch >= 97 && ch <= 122
+        const isDigit = ch >= 48 && ch <= 57
+        if (isLower || isDigit || ch === 95) {
+            clean += src[i]
+        }
+    }
+    return clean || 'public'
+}
+
+export function getActiveDbSchema(): string {
+    const envSchema = process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    if (typeof window !== 'undefined') {
+        const stored = window.localStorage.getItem(DB_SCHEMA_STORAGE_KEY)
+        if (stored && stored.trim()) return sanitizeDbSchema(stored)
+    }
+    return sanitizeDbSchema(envSchema || 'public')
+}
+
+export function setActiveDbSchema(schema: string): string {
+    const clean = sanitizeDbSchema(schema)
+    if (typeof window !== 'undefined') {
+        if (clean === 'public') {
+            window.localStorage.removeItem(DB_SCHEMA_STORAGE_KEY)
+        } else {
+            window.localStorage.setItem(DB_SCHEMA_STORAGE_KEY, clean)
+        }
+    }
+    return clean
+}
+
+export const activeDbSchema = getActiveDbSchema()
+
+// Create Supabase client targeting the active PostgreSQL schema (default: "public")
 let supabase: SupabaseClient | null = null
 
 if (supabaseUrl && supabaseAnonKey) {
-    supabase = createClient(supabaseUrl, supabaseAnonKey)
+    supabase = createClient(supabaseUrl, supabaseAnonKey, {
+        db: { schema: activeDbSchema as "public" },
+    })
+}
+
+export function createSchemaSupabaseClient(schema?: string | null): SupabaseClient | null {
+    if (!supabaseUrl || !supabaseAnonKey) return null
+    return createClient(supabaseUrl, supabaseAnonKey, {
+        db: { schema: sanitizeDbSchema(schema || activeDbSchema) as "public" },
+    })
 }
 
 // Helper to check if Supabase is configured

@@ -26,8 +26,15 @@ import {
   Sun,
   Moon,
   Headphones,
+  Database,
+  X,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
+import {
+  getActiveDbSchema,
+  setActiveDbSchema,
+  sanitizeDbSchema,
+} from "@/lib/supabase"
 
 const OTP_LENGTH = 6
 
@@ -84,6 +91,32 @@ export default function LoginPage() {
     username: "",
     password: "",
   })
+
+  // Isolated PostgreSQL tenant DB schema support (same Supabase project, separate schema)
+  const [dbSchema, setDbSchema] = useState("public")
+  const [showSchemaModal, setShowSchemaModal] = useState(false)
+  const [schemaDraft, setSchemaDraft] = useState("public")
+
+  useEffect(() => {
+    const active = getActiveDbSchema()
+    setDbSchema(active)
+    setSchemaDraft(active)
+  }, [])
+
+  const handleApplySchema = (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = sanitizeDbSchema(schemaDraft.trim() || "public")
+    setActiveDbSchema(clean)
+    setDbSchema(clean)
+    setShowSchemaModal(false)
+    toast.success(
+      "Database Workspace Switched",
+      `Connecting to schema "${clean}" inside Supabase...`
+    )
+    window.setTimeout(() => {
+      window.location.reload()
+    }, 350)
+  }
 
   // Live Nairobi clock & Day/Night shift state
   const [clockTime, setClockTime] = useState("--:-- --")
@@ -203,10 +236,14 @@ export default function LoginPage() {
     try {
       const response = await fetch("/api/login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": dbSchema,
+        },
         body: JSON.stringify({
           username: formData.username.trim(),
           password: formData.password,
+          schema: dbSchema,
         }),
       })
 
@@ -762,6 +799,25 @@ export default function LoginPage() {
             <Headphones className="w-3.5 h-3.5 text-[#1D4ED8]" />
             <span>24/7 Support</span>
           </a>
+
+          <span className="text-slate-300">|</span>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSchemaDraft(dbSchema)
+              setShowSchemaModal(true)
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-bold transition-colors ${
+              dbSchema !== "public"
+                ? "bg-[#EFF6FF] border-[#2563EB] text-[#0A224E]"
+                : "bg-slate-50 border-slate-200 text-slate-600 hover:border-[#93C5FD] hover:text-[#1D4ED8]"
+            }`}
+            title="Switch isolated PostgreSQL DB schema inside same Supabase project"
+          >
+            <Database className="w-3 h-3 text-[#2563EB]" />
+            <span>DB: {dbSchema}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 text-xs">
@@ -770,6 +826,76 @@ export default function LoginPage() {
           <span className="text-slate-400 font-semibold hidden sm:inline">• Fueling a Better Tomorrow</span>
         </div>
       </footer>
+
+      {/* Tenant DB Schema Switcher Modal */}
+      <AnimatePresence>
+        {showSchemaModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-[22px] p-5 w-full max-w-sm shadow-2xl border border-[#93C5FD] text-slate-900"
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-2 text-[#0A224E]">
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#0A224E] text-white flex items-center justify-center">
+                    <Database className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-extrabold text-sm">Customer DB Schema</h3>
+                    <p className="text-[11px] text-slate-500">Same Supabase • Isolated Tables</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSchemaModal(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600 mb-3 leading-relaxed">
+                Leave as <strong>public</strong> for the default station tables, or enter an
+                isolated customer schema slug (e.g. <code>stn_eldoret</code>) created in
+                Settings → New Customer DB.
+              </p>
+              <form onSubmit={handleApplySchema} className="space-y-3">
+                <input
+                  type="text"
+                  placeholder="public or stn_eldoret"
+                  value={schemaDraft}
+                  onChange={(e) => setSchemaDraft(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-[#F8FBFF] border border-[#BFDBFE] rounded-xl text-[13px] font-bold text-[#0A224E] outline-none focus:border-blue-600"
+                  required
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSchemaDraft("public")
+                    }}
+                    className="px-3 py-2 text-xs text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl font-bold"
+                  >
+                    Reset Public
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 text-xs text-white bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] rounded-xl font-bold shadow-sm"
+                  >
+                    Connect &amp; Reload
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* SuperAdmin OTP Override Modal */}
       <AnimatePresence>

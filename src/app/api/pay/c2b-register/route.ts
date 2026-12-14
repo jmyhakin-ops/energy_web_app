@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import { sanitizeDbSchema } from "@/lib/supabase"
 import {
   buildDefaultConfirmationUrl,
   buildDefaultValidationUrl,
   validateDarajaCallbackUrl,
 } from "@/lib/mpesa-station-config"
 
-function getPrimaryDb() {
+function getPrimaryDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (!url || !key) return null
-  return createClient(url, key)
+  return createClient(url, key, { db: { schema } })
 }
 
 async function getDarajaAccessToken(
@@ -57,8 +58,9 @@ async function getDarajaAccessToken(
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      action?: "register" | "simulate"
+      action?: "register" | "simulate" | "test_oauth"
       stationId?: number
+      schema?: string
       environment?: "production" | "sandbox"
       version?: "v2" | "v1"
       shortCode?: string
@@ -75,30 +77,50 @@ export async function POST(request: NextRequest) {
 
     const action = body.action || "register"
     const stationId = Number(body.stationId || 1)
+    const schema = sanitizeDbSchema(
+      body.schema || request.headers.get("x-db-schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
     const environment = body.environment === "sandbox" ? "sandbox" : "production"
     const version = body.version === "v1" ? "v1" : "v2"
 
-    // Resolve saved credentials from Supabase stations if not overridden cleanly in body
+    // Resolve saved C2B credentials (separated c2b_* first, then fallback stations.mpesa_*)
     let consumerKey = (body.consumerKey || "").trim()
     let consumerSecret = (body.consumerSecret || "").trim()
     let shortCode = (body.shortCode || "").trim()
 
-    const primaryDb = getPrimaryDb()
+    const primaryDb = getPrimaryDb(schema)
     if (primaryDb && (!consumerKey || !consumerSecret || !shortCode)) {
-      const { data: st } = await primaryDb
-        .from("stations")
-        .select("mpesa_consumer_key, mpesa_consumer_secret, mpesa_shortcode, mpesa_till_number")
-        .eq("station_id", stationId)
-        .maybeSingle()
+      try {
+        const { data: extCfg } = await primaryDb
+          .from("c2b_station_settings")
+          .select("c2b_consumer_key, c2b_consumer_secret, c2b_shortcode")
+          .eq("station_id", stationId)
+          .maybeSingle()
+        if (extCfg) {
+          consumerKey = consumerKey || String(extCfg.c2b_consumer_key || "").trim()
+          consumerSecret = consumerSecret || String(extCfg.c2b_consumer_secret || "").trim()
+          shortCode = shortCode || String(extCfg.c2b_shortcode || "").trim()
+        }
+      } catch {
+        // c2b_station_settings optional
+      }
 
-      if (st) {
-        consumerKey = consumerKey || String(st.mpesa_consumer_key || "").trim()
-        consumerSecret = consumerSecret || String(st.mpesa_consumer_secret || "").trim()
-        shortCode = shortCode || String(st.mpesa_shortcode || st.mpesa_till_number || "").trim()
+      if (!consumerKey || !consumerSecret || !shortCode) {
+        const { data: st } = await primaryDb
+          .from("stations")
+          .select("mpesa_consumer_key, mpesa_consumer_secret, mpesa_shortcode, mpesa_till_number")
+          .eq("station_id", stationId)
+          .maybeSingle()
+
+        if (st) {
+          consumerKey = consumerKey || String(st.mpesa_consumer_key || "").trim()
+          consumerSecret = consumerSecret || String(st.mpesa_consumer_secret || "").trim()
+          shortCode = shortCode || String(st.mpesa_shortcode || st.mpesa_till_number || "").trim()
+        }
       }
     }
 
-    if (!consumerKey || !consumerSecret || !shortCode) {
+    if (!consumerKey || !consumerSecret || (!shortCode && action !== "test_oauth")) {
       return NextResponse.json(
         {
           success: false,
@@ -119,10 +141,10 @@ export async function POST(request: NextRequest) {
       (request.headers.get("host") ? `https://${request.headers.get("host")}` : undefined)
 
     const confirmationUrl = (
-      body.confirmationUrl || buildDefaultConfirmationUrl(stationId, origin)
+      body.confirmationUrl || buildDefaultConfirmationUrl(stationId, origin, schema)
     ).trim()
     const validationUrl = (
-      body.validationUrl || buildDefaultValidationUrl(stationId, origin)
+      body.validationUrl || buildDefaultValidationUrl(stationId, origin, schema)
     ).trim()
     const responseType = body.responseType === "Cancelled" ? "Cancelled" : "Completed"
 
@@ -154,6 +176,17 @@ export async function POST(request: NextRequest) {
         },
         { status: 401 }
       )
+    }
+
+    if (action === "test_oauth") {
+      return NextResponse.json({
+        success: true,
+        environment,
+        shortCode,
+        stationId,
+        schema,
+        message: `Daraja OAuth Verified! Live Access Token issued by ${environment} gateway.`,
+      })
     }
 
     if (action === "simulate") {
@@ -276,6 +309,7 @@ export async function POST(request: NextRequest) {
         endpoint: registerEndpoint,
         shortCode,
         stationId,
+        schema,
         version,
         confirmationUrl,
         validationUrl,

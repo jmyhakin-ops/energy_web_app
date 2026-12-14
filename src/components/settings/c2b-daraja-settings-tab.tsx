@@ -6,10 +6,10 @@ import {
   Building2,
   CheckCircle2,
   Copy,
+  Database,
   Eye,
   EyeOff,
   Globe,
-  Info,
   KeyRound,
   Link2,
   Loader2,
@@ -23,11 +23,10 @@ import {
   Sparkles,
   Terminal,
   X,
+  Zap,
 } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { toast } from "@/components/ui/toast"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import { getErrorMessage } from "@/lib/utils"
 import {
   DEFAULT_APP_ORIGIN,
@@ -43,27 +42,116 @@ import {
   type C2BResponseType,
   type DarajaEnvironment,
   type DarajaRegisterVersion,
+  type SaveStationConfigResult,
   type StationC2BConfig,
 } from "@/lib/mpesa-station-config"
 
 const EDGE_CALLBACK_BASE = "https://pxcdaivlvltmdifxietb.supabase.co/functions/v1/c2b-callback"
+
+const SEPARATION_UPGRADE_SQL = `-- Run ONCE in Supabase SQL Editor if separated STK/C2B profile table isn't added yet
+ALTER TABLE stations
+  ADD COLUMN IF NOT EXISTS stk_environment VARCHAR(20) DEFAULT 'production',
+  ADD COLUMN IF NOT EXISTS stk_transaction_type VARCHAR(40) DEFAULT 'CustomerBuyGoodsOnline',
+  ADD COLUMN IF NOT EXISTS stk_shortcode VARCHAR(30),
+  ADD COLUMN IF NOT EXISTS stk_party_b VARCHAR(30),
+  ADD COLUMN IF NOT EXISTS stk_consumer_key VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS stk_consumer_secret VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS stk_passkey VARCHAR(255);
+
+CREATE TABLE IF NOT EXISTS c2b_station_settings (
+  id SERIAL PRIMARY KEY,
+  station_id INTEGER NOT NULL UNIQUE REFERENCES stations(station_id) ON DELETE CASCADE,
+  daraja_environment VARCHAR(20) NOT NULL DEFAULT 'production',
+  register_version VARCHAR(10) NOT NULL DEFAULT 'v2',
+  c2b_channel VARCHAR(30) NOT NULL DEFAULT 'buy_goods',
+  c2b_environment VARCHAR(20) NOT NULL DEFAULT 'production',
+  c2b_shortcode VARCHAR(30),
+  c2b_till_number VARCHAR(30),
+  c2b_consumer_key VARCHAR(255),
+  c2b_consumer_secret VARCHAR(255),
+  transaction_type VARCHAR(40) NOT NULL DEFAULT 'CustomerBuyGoodsOnline',
+  response_type VARCHAR(20) NOT NULL DEFAULT 'Completed',
+  confirmation_url TEXT,
+  validation_url TEXT,
+  stk_environment VARCHAR(20) NOT NULL DEFAULT 'production',
+  stk_transaction_type VARCHAR(40) NOT NULL DEFAULT 'CustomerBuyGoodsOnline',
+  stk_shortcode VARCHAR(30),
+  stk_party_b VARCHAR(30),
+  stk_consumer_key VARCHAR(255),
+  stk_consumer_secret VARCHAR(255),
+  stk_passkey VARCHAR(255),
+  stk_callback_url TEXT,
+  hide_creditor_c2b BOOLEAN NOT NULL DEFAULT true,
+  auto_link_creditor_c2b BOOLEAN NOT NULL DEFAULT false,
+  auto_lock_on_shift_close BOOLEAN NOT NULL DEFAULT true,
+  apk_visibility_seconds INTEGER NOT NULL DEFAULT 180,
+  last_registered_at TIMESTAMPTZ,
+  last_register_status TEXT,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE c2b_station_settings
+  ADD COLUMN IF NOT EXISTS c2b_environment VARCHAR(20) NOT NULL DEFAULT 'production',
+  ADD COLUMN IF NOT EXISTS c2b_shortcode VARCHAR(30),
+  ADD COLUMN IF NOT EXISTS c2b_till_number VARCHAR(30),
+  ADD COLUMN IF NOT EXISTS c2b_consumer_key VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS c2b_consumer_secret VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS stk_environment VARCHAR(20) NOT NULL DEFAULT 'production',
+  ADD COLUMN IF NOT EXISTS stk_transaction_type VARCHAR(40) NOT NULL DEFAULT 'CustomerBuyGoodsOnline',
+  ADD COLUMN IF NOT EXISTS stk_shortcode VARCHAR(30),
+  ADD COLUMN IF NOT EXISTS stk_party_b VARCHAR(30),
+  ADD COLUMN IF NOT EXISTS stk_consumer_key VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS stk_consumer_secret VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS stk_passkey VARCHAR(255);
+
+ALTER TABLE c2b_station_settings ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Allow public read/write c2b_station_settings" ON c2b_station_settings;
+CREATE POLICY "Allow public read/write c2b_station_settings" ON c2b_station_settings FOR ALL USING (true) WITH CHECK (true);
+GRANT ALL ON c2b_station_settings TO anon, authenticated, service_role;`
+
+function ApkCardWave({ gradId }: { gradId: string }) {
+  return (
+    <svg
+      viewBox="0 0 400 24"
+      preserveAspectRatio="none"
+      className="w-full h-3 block pointer-events-none select-none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#E0F2FE" />
+          <stop offset="35%" stopColor="#93C5FD" />
+          <stop offset="70%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#1D4ED8" />
+        </linearGradient>
+      </defs>
+      <path d="M 0 18 C 136 10, 268 3, 400 13 L 400 24 L 0 24 Z" fill={`url(#${gradId})`} />
+    </svg>
+  )
+}
 
 export function C2BDarajaSettingsTab() {
   const [loading, setLoading] = useState(true)
   const [configs, setConfigs] = useState<StationC2BConfig[]>([])
   const [selectedStationId, setSelectedStationId] = useState<number>(0)
   const [draft, setDraft] = useState<StationC2BConfig | null>(null)
+  const [activeSchema, setActiveSchema] = useState("public")
 
-  const [showKey, setShowKey] = useState(false)
-  const [showSecret, setShowSecret] = useState(false)
-  const [showPasskey, setShowPasskey] = useState(false)
+  // Separate reveal states for C2B vs STK secrets
+  const [showC2BKey, setShowC2BKey] = useState(false)
+  const [showC2BSecret, setShowC2BSecret] = useState(false)
+  const [showStkKey, setShowStkKey] = useState(false)
+  const [showStkSecret, setShowStkSecret] = useState(false)
+  const [showStkPasskey, setShowStkPasskey] = useState(false)
 
   const [saving, setSaving] = useState(false)
+  const [lastDbSaveResult, setLastDbSaveResult] = useState<SaveStationConfigResult | null>(null)
   const [registering, setRegistering] = useState(false)
+  const [testingStkOauth, setTestingStkOauth] = useState(false)
   const [simulating, setSimulating] = useState(false)
   const [apiResult, setApiResult] = useState<Record<string, unknown> | null>(null)
 
-  // New Customer / Station quick creator
+  // Quick Add Branch Station inside active schema
   const [showNewStationForm, setShowNewStationForm] = useState(false)
   const [creatingStation, setCreatingStation] = useState(false)
   const [newCustomer, setNewCustomer] = useState({
@@ -76,13 +164,18 @@ export function C2BDarajaSettingsTab() {
     mpesa_till_number: "",
     mpesa_consumer_key: "",
     mpesa_consumer_secret: "",
-    mpesa_passkey: "",
+    stk_shortcode: "",
+    stk_passkey: "",
   })
 
   const appOrigin =
     typeof window !== "undefined" && window.location.origin.startsWith("https://")
       ? window.location.origin
       : DEFAULT_APP_ORIGIN
+
+  useEffect(() => {
+    setActiveSchema(getActiveDbSchema())
+  }, [])
 
   const loadStations = useCallback(
     async (preferStationId?: number) => {
@@ -91,8 +184,10 @@ export function C2BDarajaSettingsTab() {
         return
       }
       setLoading(true)
+      const schemaNow = getActiveDbSchema()
+      setActiveSchema(schemaNow)
       try {
-        const list = await fetchAllStationC2BConfigs(supabase, appOrigin)
+        const list = await fetchAllStationC2BConfigs(supabase, appOrigin, schemaNow)
         setConfigs(list)
         const targetId =
           preferStationId && list.some((c) => c.station_id === preferStationId)
@@ -126,6 +221,7 @@ export function C2BDarajaSettingsTab() {
     const found = configs.find((c) => c.station_id === stationId)
     setDraft(found ? { ...found } : null)
     setApiResult(null)
+    setLastDbSaveResult(null)
   }
 
   const updateDraft = (patch: Partial<StationC2BConfig>) => {
@@ -136,35 +232,53 @@ export function C2BDarajaSettingsTab() {
     if (!draft) return
     if (mode === "vercel") {
       updateDraft({
-        confirmation_url: buildDefaultConfirmationUrl(draft.station_id, appOrigin),
-        validation_url: buildDefaultValidationUrl(draft.station_id, appOrigin),
-        stk_callback_url: buildDefaultStkCallbackUrl(draft.station_id, appOrigin),
+        confirmation_url: buildDefaultConfirmationUrl(draft.station_id, appOrigin, activeSchema),
+        validation_url: buildDefaultValidationUrl(draft.station_id, appOrigin, activeSchema),
+        stk_callback_url: buildDefaultStkCallbackUrl(draft.station_id, appOrigin, activeSchema),
       })
-      toast.success("URLs Updated", "Pointing to Web App isolated endpoint (?station_id=" + draft.station_id + ")")
+      toast.success(
+        "Web App Isolated URLs Applied",
+        `?station_id=${draft.station_id}${activeSchema !== "public" ? `&schema=${activeSchema}` : ""}`
+      )
     } else {
       updateDraft({
         confirmation_url: `${EDGE_CALLBACK_BASE}?station_id=${draft.station_id}`,
         validation_url: `${EDGE_CALLBACK_BASE}?station_id=${draft.station_id}`,
         stk_callback_url: "https://pxcdaivlvltmdifxietb.supabase.co/functions/v1/callback",
       })
-      toast.success("URLs Updated", "Pointing to Supabase Edge Function (?station_id=" + draft.station_id + ")")
+      toast.success("Edge Function URLs Applied", `station_id=${draft.station_id}`)
     }
+  }
+
+  const handleCopyC2BToStk = () => {
+    if (!draft) return
+    updateDraft({
+      stk_environment: draft.daraja_environment,
+      stk_transaction_type:
+        draft.c2b_channel === "paybill" ? "CustomerPayBillOnline" : "CustomerBuyGoodsOnline",
+      stk_shortcode: draft.mpesa_shortcode || draft.stk_shortcode,
+      stk_party_b: draft.mpesa_till_number || draft.mpesa_shortcode || draft.stk_party_b,
+      stk_consumer_key: draft.mpesa_consumer_key || draft.stk_consumer_key,
+      stk_consumer_secret: draft.mpesa_consumer_secret || draft.stk_consumer_secret,
+    })
+    toast.success("Copied C2B App to STK", "Now enter or verify your Lipa Na M-Pesa Passkey below, then Save.")
   }
 
   const handleSaveCredentials = async () => {
     if (!draft || !supabase) return
     setSaving(true)
     try {
-      const { syncedSecondary, extendedTableSaved } = await saveStationC2BConfig(supabase, draft)
+      const result = await saveStationC2BConfig(supabase, draft, activeSchema)
+      setLastDbSaveResult(result)
       setConfigs((prev) => prev.map((c) => (c.station_id === draft.station_id ? { ...draft } : c)))
       toast.success(
-        "C2B Settings Saved to DB",
-        `${draft.station_name} synced cleanly (${syncedSecondary ? "Primary + Live C2B DB" : "Primary DB"}${
-          extendedTableSaved ? " + Profile Table" : ""
-        }). Web App & Energy APK will now read these live settings.`
+        "C2B & STK Credentials Saved",
+        result.separatedColumnsSaved
+          ? `${draft.station_name} persisted to DB (stations + separated c2b_station_settings).`
+          : `${draft.station_name} saved to stations table DB${result.profileTableSaved ? " + base profile" : ""}.`
       )
     } catch (err) {
-      toast.error("Save Failed", getErrorMessage(err, "Could not update station M-Pesa settings"))
+      toast.error("Database Save Failed", getErrorMessage(err, "Could not update station M-Pesa settings"))
     } finally {
       setSaving(false)
     }
@@ -184,8 +298,8 @@ export function C2BDarajaSettingsTab() {
     }
     if (!draft.mpesa_consumer_key.trim() || !draft.mpesa_consumer_secret.trim() || !draft.mpesa_shortcode.trim()) {
       toast.error(
-        "Missing Daraja Credentials",
-        "Consumer Key, Consumer Secret, and Store / Head Office ShortCode are required."
+        "Missing C2B Credentials",
+        "C2B Consumer Key, C2B Consumer Secret, and C2B Store/HO ShortCode are required."
       )
       return
     }
@@ -193,17 +307,21 @@ export function C2BDarajaSettingsTab() {
     setRegistering(true)
     setApiResult(null)
     try {
-      // Auto-save first so DB always stays in sync before registering
       if (supabase) {
-        await saveStationC2BConfig(supabase, draft)
+        const resSave = await saveStationC2BConfig(supabase, draft, activeSchema)
+        setLastDbSaveResult(resSave)
       }
 
       const res = await fetch("/api/pay/c2b-register", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
         body: JSON.stringify({
           action: "register",
           stationId: draft.station_id,
+          schema: activeSchema,
           environment: draft.daraja_environment,
           version: draft.register_version,
           shortCode: draft.mpesa_shortcode.trim(),
@@ -230,6 +348,47 @@ export function C2BDarajaSettingsTab() {
     }
   }
 
+  const handleTestStkOAuth = async () => {
+    if (!draft) return
+    const key = (draft.stk_consumer_key || "").trim()
+    const secret = (draft.stk_consumer_secret || "").trim()
+    if (!key || !secret) {
+      toast.error("Missing STK App Keys", "Enter STK Consumer Key and STK Consumer Secret first.")
+      return
+    }
+    setTestingStkOauth(true)
+    setApiResult(null)
+    try {
+      const res = await fetch("/api/pay/c2b-register", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({
+          action: "test_oauth",
+          stationId: draft.station_id,
+          schema: activeSchema,
+          environment: draft.stk_environment,
+          shortCode: draft.stk_shortcode.trim() || draft.mpesa_shortcode.trim(),
+          consumerKey: key,
+          consumerSecret: secret,
+        }),
+      })
+      const json = (await res.json()) as Record<string, unknown>
+      setApiResult(json)
+      if (json.success) {
+        toast.success("STK Push OAuth Verified", String(json.message || "Token issued"))
+      } else {
+        toast.error("STK OAuth Rejected", String(json.message || "Check STK Consumer Key & Secret"))
+      }
+    } catch (err) {
+      toast.error("Test Failed", getErrorMessage(err, "Network error"))
+    } finally {
+      setTestingStkOauth(false)
+    }
+  }
+
   const handleSimulateOrPing = async () => {
     if (!draft) return
     setSimulating(true)
@@ -238,10 +397,14 @@ export function C2BDarajaSettingsTab() {
       if (draft.daraja_environment === "sandbox") {
         const res = await fetch("/api/pay/c2b-register", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-db-schema": activeSchema,
+          },
           body: JSON.stringify({
             action: "simulate",
             stationId: draft.station_id,
+            schema: activeSchema,
             environment: "sandbox",
             version: draft.register_version,
             shortCode: draft.mpesa_shortcode.trim(),
@@ -259,13 +422,14 @@ export function C2BDarajaSettingsTab() {
         if (json.success) toast.success("Sandbox C2B Simulated", "Check C2B Payments Center in a few seconds.")
         else toast.error("Simulation Failed", String(json.message || "Check credentials"))
       } else {
+        const schemaQuery = activeSchema !== "public" ? `&schema=${encodeURIComponent(activeSchema)}` : ""
         const res = await fetch(
-          `/api/pay/c2b-confirm?station_id=${draft.station_id}`,
+          `/api/pay/c2b-confirm?station_id=${draft.station_id}${schemaQuery}`,
           { method: "GET" }
         )
         const json = (await res.json()) as Record<string, unknown>
         setApiResult(json)
-        if (res.ok) toast.success("Webhook Reachable", `Endpoint is live and isolated for station_id=${draft.station_id}`)
+        if (res.ok) toast.success("Webhook Live", `Isolated endpoint active for station_id=${draft.station_id} (${activeSchema})`)
         else toast.error("Webhook Check Failed", "Endpoint returned non-200 status")
       }
     } catch (err) {
@@ -279,15 +443,17 @@ export function C2BDarajaSettingsTab() {
     e.preventDefault()
     if (!supabase) return
     if (!newCustomer.station_name.trim()) {
-      toast.error("Validation Error", "Enter Customer / Station Name")
+      toast.error("Validation Error", "Enter Station Name")
       return
     }
 
     setCreatingStation(true)
     try {
       const maxNum = configs.reduce((acc, s) => {
-        const m = s.station_code.match(/^TP(\d+)$/i)
-        return Math.max(acc, m ? parseInt(m[1], 10) : 0, s.station_id)
+        const idx = s.station_code.toUpperCase().startsWith("TP")
+          ? parseInt(s.station_code.slice(2), 10)
+          : 0
+        return Math.max(acc, Number.isFinite(idx) ? idx : 0, s.station_id)
       }, 11)
       const nextCode = `TP${String(maxNum + 1).padStart(2, "0")}`
 
@@ -304,7 +470,7 @@ export function C2BDarajaSettingsTab() {
           mpesa_till_number: newCustomer.mpesa_till_number.trim() || null,
           mpesa_consumer_key: newCustomer.mpesa_consumer_key.trim() || null,
           mpesa_consumer_secret: newCustomer.mpesa_consumer_secret.trim() || null,
-          mpesa_passkey: newCustomer.mpesa_passkey.trim() || null,
+          mpesa_passkey: newCustomer.stk_passkey.trim() || null,
           is_active: true,
           is_online: true,
         })
@@ -314,25 +480,26 @@ export function C2BDarajaSettingsTab() {
       if (insErr) throw insErr
 
       const newId = Number(inserted.station_id)
-      // Mirror to secondary C2B Supabase host cleanly
-      try {
-        await getSecondaryC2BClient().from("stations").insert({
-          station_id: newId,
-          station_code: nextCode,
-          station_name: newCustomer.station_name.trim().toUpperCase(),
-          station_type: "petrol_station",
-          mpesa_shortcode: newCustomer.mpesa_shortcode.trim() || null,
-          mpesa_till_number: newCustomer.mpesa_till_number.trim() || null,
-          is_active: true,
-          is_online: true,
-        })
-      } catch {
-        // non-fatal mirror
+      if (activeSchema === "public") {
+        try {
+          await getSecondaryC2BClient().from("stations").insert({
+            station_id: newId,
+            station_code: nextCode,
+            station_name: newCustomer.station_name.trim().toUpperCase(),
+            station_type: "petrol_station",
+            mpesa_shortcode: newCustomer.mpesa_shortcode.trim() || null,
+            mpesa_till_number: newCustomer.mpesa_till_number.trim() || null,
+            is_active: true,
+            is_online: true,
+          })
+        } catch {
+          // non-fatal mirror
+        }
       }
 
       toast.success(
-        "New Customer Station Created",
-        `${inserted.station_name} (${nextCode}, ID #${newId}) provisioned with isolated C2B URLs.`
+        "Branch Station Added",
+        `${inserted.station_name} (${nextCode}, ID #${newId}) created inside schema "${activeSchema}".`
       )
       setShowNewStationForm(false)
       setNewCustomer({
@@ -345,11 +512,12 @@ export function C2BDarajaSettingsTab() {
         mpesa_till_number: "",
         mpesa_consumer_key: "",
         mpesa_consumer_secret: "",
-        mpesa_passkey: "",
+        stk_shortcode: "",
+        stk_passkey: "",
       })
       await loadStations(newId)
     } catch (err) {
-      toast.error("Creation Failed", getErrorMessage(err, "Could not create new customer station"))
+      toast.error("Creation Failed", getErrorMessage(err, "Could not create branch station"))
     } finally {
       setCreatingStation(false)
     }
@@ -367,632 +535,755 @@ export function C2BDarajaSettingsTab() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center py-16 gap-3 text-slate-500 text-sm font-medium">
-        <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-        Loading station C2B &amp; Daraja profiles from Supabase...
+      <div className="flex items-center justify-center py-14 gap-2.5 text-[#0A224E] text-xs font-bold">
+        <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
+        Loading station C2B &amp; STK credentials from Supabase ({activeSchema})...
       </div>
     )
   }
 
   return (
-    <div className="space-y-5">
-      {/* 1. Station / Customer Selector & "+ New Customer Station" Header */}
-      <Card className="border-blue-200/80 shadow-sm">
-        <CardHeader className="pb-3">
+    <div className="space-y-4">
+      {/* 1. Station Selector & Quick Add Branch Card (AlphaPlus Wave Style) */}
+      <div className="relative rounded-[22px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_10px_28px_rgba(10,61,145,0.08)] overflow-hidden">
+        <div className="p-4 sm:p-5 pb-6 space-y-3.5">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <CardTitle className="flex items-center gap-3 text-base sm:text-lg">
-              <div className="p-2.5 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-xl text-white shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#22C55E] to-[#15803D] text-white flex items-center justify-center shadow-sm shrink-0">
                 <Radio className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-black text-slate-900">C2B &amp; Safaricom Daraja Credentials (Multi-Station)</h3>
-                <p className="text-xs text-slate-500 font-normal">
-                  Saved directly to Supabase — both Web App &amp; Energy Android APK read from these live station settings.
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm sm:text-base font-black text-[#0A224E]">
+                    Select Station Profile
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full bg-[#EFF6FF] border border-[#93C5FD] text-[10px] font-extrabold text-[#1D4ED8]">
+                    Schema: {activeSchema}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  M-Pesa C2B auto-receive and STK Push prompt credentials are separated below and saved cleanly to DB.
                 </p>
               </div>
-            </CardTitle>
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => loadStations()}>
-                <RefreshCw className="w-3.5 h-3.5" /> Refresh DB
-              </Button>
-              <Button
+              <button
                 type="button"
-                variant="aurora"
-                size="sm"
-                onClick={() => setShowNewStationForm((v) => !v)}
+                onClick={() => loadStations()}
+                className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] hover:bg-[#EFF6FF] text-[#0A224E] text-xs font-bold inline-flex items-center gap-1.5 transition"
               >
-                <Plus className="w-3.5 h-3.5" /> New Customer / Station C2B
-              </Button>
+                <RefreshCw className="w-3.5 h-3.5 text-[#2563EB]" /> Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewStationForm((v) => !v)}
+                className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#042254] to-[#0F56C2] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition hover:opacity-95"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Branch Station
+              </button>
             </div>
           </div>
-        </CardHeader>
 
-        <CardContent className="space-y-4">
-          {/* Quick Inline Provisioner for Another Customer / Station */}
           {showNewStationForm && (
             <form
               onSubmit={handleCreateNewCustomerStation}
-              className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-emerald-50 via-white to-blue-50 border border-emerald-200 space-y-4"
+              className="p-4 rounded-2xl bg-[#F8FBFF] border border-[#93C5FD] space-y-3"
             >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-600" />
-                  <h4 className="text-sm font-black text-slate-900">
-                    Add Another Customer / Separate Station (Non-Clashing C2B)
-                  </h4>
-                </div>
+                <p className="text-xs font-black text-[#0A224E] flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-[#2563EB]" />
+                  Add Branch Station inside Schema &quot;{activeSchema}&quot;
+                </p>
                 <button
                   type="button"
                   onClick={() => setShowNewStationForm(false)}
-                  className="p-1 rounded-lg hover:bg-slate-200/60 text-slate-500"
+                  className="p-1 rounded-lg hover:bg-slate-200/70 text-slate-500"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-
-              <p className="text-xs text-slate-600 leading-relaxed">
-                This creates a separate station record with its own <code>station_id</code>, dedicated Daraja ShortCode/Till, and isolated webhook URL (<code>?station_id=NEW_ID</code>) so transactions and Android APK pop-ups never mix with existing stations.
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Customer / Station Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. ELDORET HIGHWAY ENERGY"
-                    value={newCustomer.station_name}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, station_name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">City / Location</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Eldoret"
-                    value={newCustomer.city}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Manager / Owner Phone</label>
-                  <input
-                    type="tel"
-                    placeholder="+2547..."
-                    value={newCustomer.manager_phone}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, manager_phone: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Station Name * (e.g. KERICHO WELL 2)"
+                  value={newCustomer.station_name}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, station_name: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-xs font-bold text-[#0A224E]"
+                />
+                <input
+                  type="text"
+                  placeholder="City / Town"
+                  value={newCustomer.city}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, city: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-xs font-semibold"
+                />
+                <input
+                  type="text"
+                  placeholder="C2B Customer Till (e.g. 9969251)"
+                  value={newCustomer.mpesa_till_number}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_till_number: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-xs font-mono font-bold"
+                />
+                <input
+                  type="text"
+                  placeholder="C2B HO / Store ShortCode"
+                  value={newCustomer.mpesa_shortcode}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_shortcode: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-xs font-mono font-bold"
+                />
+                <input
+                  type="text"
+                  placeholder="C2B Consumer Key"
+                  value={newCustomer.mpesa_consumer_key}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_consumer_key: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-xs font-mono"
+                />
+                <input
+                  type="password"
+                  placeholder="C2B Consumer Secret"
+                  value={newCustomer.mpesa_consumer_secret}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_consumer_secret: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-[#BFDBFE] bg-white text-xs font-mono"
+                />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Store / HO ShortCode</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 6048169 or PayBill"
-                    value={newCustomer.mpesa_shortcode}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_shortcode: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Display Till Number</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 5566778"
-                    value={newCustomer.mpesa_till_number}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_till_number: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Daraja Consumer Key</label>
-                  <input
-                    type="text"
-                    placeholder="From Daraja App"
-                    value={newCustomer.mpesa_consumer_key}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_consumer_key: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Daraja Consumer Secret</label>
-                  <input
-                    type="password"
-                    placeholder="From Daraja App"
-                    value={newCustomer.mpesa_consumer_secret}
-                    onChange={(e) => setNewCustomer({ ...newCustomer, mpesa_consumer_secret: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono"
-                  />
-                </div>
-              </div>
-
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setShowNewStationForm(false)}>
+                <button
+                  type="button"
+                  onClick={() => setShowNewStationForm(false)}
+                  className="px-3 py-1.5 rounded-full text-xs font-bold text-slate-600 hover:bg-slate-200/70"
+                >
                   Cancel
-                </Button>
-                <Button type="submit" size="sm" disabled={creatingStation}>
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingStation}
+                  className="px-4 py-1.5 rounded-full bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
                   {creatingStation ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                  {creatingStation ? "Creating..." : "Create Isolated Customer Station"}
-                </Button>
+                  Create Branch Station
+                </button>
               </div>
             </form>
           )}
 
-          {/* Station Pills Selector */}
-          <div>
-            <p className="text-xs font-bold text-slate-600 mb-2">Select Station / Customer Profile to Configure:</p>
-            <div className="flex flex-wrap gap-2">
-              {configs.map((st) => {
-                const active = st.station_id === selectedStationId
-                const configured = Boolean((st.mpesa_shortcode || st.mpesa_till_number) && st.mpesa_consumer_key)
-                const hasClash = (clashes[st.station_id] || []).length > 0
-                return (
-                  <button
-                    key={st.station_id}
-                    type="button"
-                    onClick={() => selectStation(st.station_id)}
-                    className={`px-3 py-2 rounded-xl border text-left transition flex items-center gap-2 ${
-                      active
-                        ? "bg-slate-900 text-white border-slate-900 shadow-sm"
-                        : "bg-[#f8fbff] text-slate-800 border-slate-200 hover:border-blue-400"
-                    }`}
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        hasClash ? "bg-rose-500" : configured ? "bg-emerald-500" : "bg-amber-400"
-                      }`}
-                    />
-                    <div>
-                      <p className="text-xs font-extrabold leading-tight">
-                        {st.station_code} · {st.station_name}
-                      </p>
-                      <p className={`text-[10px] font-mono ${active ? "text-sky-300" : "text-slate-500"}`}>
-                        {st.mpesa_till_number
-                          ? `Till ${st.mpesa_till_number}${st.mpesa_shortcode ? ` • HO ${st.mpesa_shortcode}` : ""}`
-                          : st.mpesa_shortcode
-                          ? `ShortCode ${st.mpesa_shortcode}`
-                          : `No Till Configured (ID #${st.station_id})`}
-                      </p>
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
+          {/* Compact Station Pills */}
+          <div className="flex flex-wrap gap-2">
+            {configs.map((st) => {
+              const active = st.station_id === selectedStationId
+              const hasClash = Boolean(clashes[st.station_id]?.length)
+              return (
+                <button
+                  key={st.station_id}
+                  type="button"
+                  onClick={() => selectStation(st.station_id)}
+                  className={`px-3 py-2 rounded-2xl border text-left transition flex items-center gap-2 ${
+                    active
+                      ? "bg-[#0A224E] text-white border-[#0A224E] shadow-md"
+                      : "bg-[#F8FBFF] text-[#0A224E] border-[#BFDBFE] hover:border-[#2563EB]"
+                  }`}
+                >
+                  <Building2 className={`w-3.5 h-3.5 ${active ? "text-emerald-400" : "text-[#2563EB]"}`} />
+                  <div>
+                    <p className="text-xs font-black leading-tight">{st.station_name}</p>
+                    <p className={`text-[10px] font-mono ${active ? "text-sky-200" : "text-slate-500"}`}>
+                      {st.station_code} • C2B Till: {st.mpesa_till_number || "—"} • STK SC: {st.stk_shortcode || "—"}
+                    </p>
+                  </div>
+                  {hasClash && <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />}
+                </button>
+              )
+            })}
           </div>
-        </CardContent>
-      </Card>
 
-      {/* 2. Selected Station Credentials + Daraja v2 URL Registration Form */}
-      {draft && (
-        <Card className="border-slate-200 shadow-sm">
-          <CardHeader className="pb-3 border-b border-slate-100">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Building2 className="w-5 h-5 text-blue-600" />
-                <div>
-                  <h4 className="font-black text-slate-900 text-sm sm:text-base">
-                    {draft.station_name} ({draft.station_code} • Station ID #{draft.station_id})
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    Credentials below are stored in Supabase <code>stations</code> and shared live with the Android APK.
-                  </p>
-                </div>
-              </div>
-
-              {currentClashes.length > 0 ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
-                  <AlertTriangle className="w-3.5 h-3.5" /> Clash Warning
-                </span>
-              ) : draft.mpesa_consumer_key && (draft.mpesa_shortcode || draft.mpesa_till_number) ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Ready for Web &amp; APK
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-xs font-bold">
-                  <Info className="w-3.5 h-3.5" /> Credentials Incomplete
-                </span>
-              )}
-            </div>
-          </CardHeader>
-
-          <CardContent className="pt-5 space-y-5">
-            {currentClashes.length > 0 && (
-              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
-                <p className="font-extrabold flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 shrink-0" /> Multi-Station Credential Overlap Detected
-                </p>
+          {currentClashes.length > 0 && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
                 {currentClashes.map((w, i) => (
-                  <p key={i}>• {w}</p>
+                  <p key={i} className="text-[11px] font-semibold">
+                    {w}
+                  </p>
                 ))}
               </div>
-            )}
+            </div>
+          )}
+        </div>
+        <div className="absolute inset-x-0 bottom-0">
+          <ApkCardWave gradId="c2bStationPickerWave" />
+        </div>
+      </div>
 
-            {/* Channel + Environment + New Daraja Method Selector */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-              <div className="p-3 rounded-xl bg-[#f8fbff] border border-blue-100 space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wide">
-                  1. Account Type
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {[
-                    { id: "buy_goods" as const, label: "Buy Goods Till" },
-                    { id: "paybill" as const, label: "PayBill" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => updateDraft({ c2b_channel: opt.id })}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-bold border transition ${
-                        draft.c2b_channel === opt.id
-                          ? "bg-blue-700 text-white border-blue-700"
-                          : "bg-white text-slate-700 border-slate-200"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+      {draft && (
+        <>
+          {/* Exact APK M-Pesa Live Summary Strip */}
+          <div className="rounded-[18px] bg-white border-[1.5px] border-[#BBF7D0] shadow-[0_6px_18px_rgba(22,163,74,0.08)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#22C55E] to-[#15803D] text-white flex items-center justify-center shrink-0 shadow-sm">
+                <Smartphone className="w-4 h-4" />
               </div>
-
-              <div className="p-3 rounded-xl bg-[#f8fbff] border border-blue-100 space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wide">
-                  2. Daraja Environment
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {[
-                    { id: "production" as DarajaEnvironment, label: "Production Live" },
-                    { id: "sandbox" as DarajaEnvironment, label: "Sandbox Test" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => updateDraft({ daraja_environment: opt.id })}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-bold border transition ${
-                        draft.daraja_environment === opt.id
-                          ? "bg-emerald-600 text-white border-emerald-600"
-                          : "bg-white text-slate-700 border-slate-200"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-[#0A224E]">M-Pesa Till</span>
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] animate-pulse" />
+                  <span className="text-xs font-black text-[#15803D]">
+                    {draft.mpesa_till_number || "Not Set"}
+                  </span>
                 </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#f8fbff] border border-blue-100 space-y-1.5">
-                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wide">
-                  3. Daraja C2B Register API
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {[
-                    { id: "v2" as DarajaRegisterVersion, label: "v2 (New Method)" },
-                    { id: "v1" as DarajaRegisterVersion, label: "v1 (Legacy)" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => updateDraft({ register_version: opt.id })}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-bold border transition ${
-                        draft.register_version === opt.id
-                          ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-white text-slate-700 border-slate-200"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+                <p className="text-[11px] font-semibold text-[#15803D]">
+                  {draft.station_name} • C2B SC: {draft.mpesa_shortcode || "—"} | STK SC: {draft.stk_shortcode || "—"}
+                </p>
               </div>
             </div>
 
-            {/* ShortCode / Till + Timeout ResponseType */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  {draft.c2b_channel === "buy_goods"
-                    ? "Store / Head Office ShortCode *"
-                    : "PayBill ShortCode *"}
-                </label>
-                <input
-                  type="text"
-                  value={draft.mpesa_shortcode}
-                  onChange={(e) => updateDraft({ mpesa_shortcode: e.target.value })}
-                  placeholder={draft.c2b_channel === "buy_goods" ? "e.g. 6048169" : "e.g. 522533"}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-sm font-bold text-slate-900 focus:border-blue-500 outline-none"
-                />
-                <p className="text-[10.5px] text-slate-500 mt-1">
-                  {draft.c2b_channel === "buy_goods"
-                    ? "Used for Daraja C2B v2 registration & STK BusinessShortCode"
-                    : "PayBill ShortCode registered in Safaricom G2 / Daraja"}
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  {draft.c2b_channel === "buy_goods" ? "Till Number (Customer Facing) *" : "Till / Account Prefix"}
-                </label>
-                <input
-                  type="text"
-                  value={draft.mpesa_till_number}
-                  onChange={(e) => updateDraft({ mpesa_till_number: e.target.value })}
-                  placeholder={draft.c2b_channel === "buy_goods" ? "e.g. 9969251" : "e.g. Same as PayBill"}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-sm font-bold text-slate-900 focus:border-blue-500 outline-none"
-                />
-                <p className="text-[10.5px] text-slate-500 mt-1">
-                  Shown live inside Energy APK &amp; Web C2B Till monitor
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Validation Timeout Response
-                </label>
-                <select
-                  value={draft.response_type}
-                  onChange={(e) => updateDraft({ response_type: e.target.value as C2BResponseType })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-800 bg-white focus:border-blue-500 outline-none"
+            <div className="flex flex-wrap items-center gap-2">
+              {lastDbSaveResult && (
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border inline-flex items-center gap-1 ${
+                    lastDbSaveResult.separatedColumnsSaved
+                      ? "bg-[#DCFCE7] border-[#86EFAC] text-[#15803D]"
+                      : "bg-amber-50 border-amber-300 text-amber-800"
+                  }`}
                 >
-                  <option value="Completed">Completed (Accept on timeout — Recommended)</option>
-                  <option value="Cancelled">Cancelled (Reject on validation timeout)</option>
-                </select>
-                <p className="text-[10.5px] text-slate-500 mt-1">
-                  Prevents failed forecourt payments if network hiccups
+                  <Database className="w-3 h-3" />
+                  {lastDbSaveResult.separatedColumnsSaved
+                    ? "DB Synced: Stations + Separated STK/C2B"
+                    : "DB Saved to Stations (Run SQL below for full separation)"}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveCredentials}
+                disabled={saving}
+                className="px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md hover:opacity-95 disabled:opacity-60"
+              >
+                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                Save Both C2B &amp; STK to DB
+              </button>
+            </div>
+          </div>
+
+          {/* Upgrade SQL notice ONLY if c2b_station_settings or separated stk_* columns aren't in DB yet */}
+          {lastDbSaveResult?.needsMigrationSql && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="text-amber-950 space-y-0.5">
+                <p className="font-black">
+                  Stations row saved! One-time SQL needed for dedicated separated STK vs C2B profile table:
                 </p>
+                <p className="text-[11px] text-amber-800">
+                  Run the SQL upgrade once in Supabase SQL Editor so separate STK Consumer Key/Secret &amp; ShortCode never overwrite C2B keys across browsers.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(SEPARATION_UPGRADE_SQL, "Separated STK+C2B SQL")}
+                className="px-3.5 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy Upgrade SQL
+              </button>
+            </div>
+          )}
+
+          {/* TWO CLEARLY SEPARATED CREDENTIAL CARDS SIDE BY SIDE / STACKED */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {/* ================================================================= */}
+            {/* SECTION 1: M-PESA C2B CREDENTIALS (Auto-Receive & v2 Registration) */}
+            {/* ================================================================= */}
+            <div className="relative rounded-[22px] bg-white border-[1.5px] border-[#34D399] shadow-[0_12px_32px_rgba(22,163,74,0.08)] overflow-hidden">
+              <div className="p-4 sm:p-5 pb-7 space-y-3.5">
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-emerald-100">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#22C55E] to-[#15803D] text-white flex items-center justify-center shadow-sm">
+                      <Radio className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-black uppercase tracking-wider text-[#15803D]">
+                        Section 1 • C2B Credentials
+                      </span>
+                      <h3 className="text-sm font-black text-[#0A224E]">
+                        M-Pesa C2B (Till / Paybill Receiver &amp; v2 URLs)
+                      </h3>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] border border-[#86EFAC] text-[10px] font-extrabold text-[#15803D]">
+                    {draft.register_version.toUpperCase()} API
+                  </span>
+                </div>
+
+                {/* C2B Environment, Register API, Channel */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">C2B Env</label>
+                    <select
+                      value={draft.daraja_environment}
+                      onChange={(e) =>
+                        updateDraft({ daraja_environment: e.target.value as DarajaEnvironment })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E]"
+                    >
+                      <option value="production">Production</option>
+                      <option value="sandbox">Sandbox</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">Daraja Reg</label>
+                    <select
+                      value={draft.register_version}
+                      onChange={(e) =>
+                        updateDraft({ register_version: e.target.value as DarajaRegisterVersion })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E]"
+                    >
+                      <option value="v2">v2 (Latest)</option>
+                      <option value="v1">v1 (Legacy)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">Channel</label>
+                    <select
+                      value={draft.c2b_channel}
+                      onChange={(e) =>
+                        updateDraft({ c2b_channel: e.target.value as C2BChannelType })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E]"
+                    >
+                      <option value="buy_goods">Buy Goods Till</option>
+                      <option value="paybill">Paybill</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* C2B ShortCode & Display Till */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      C2B Store / HO ShortCode *
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.mpesa_shortcode}
+                      onChange={(e) => updateDraft({ mpesa_shortcode: e.target.value })}
+                      placeholder="e.g. 9969251 or HO No."
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E] focus:bg-white focus:outline-none focus:border-[#16A34A]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      Customer Display Till (APK)
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.mpesa_till_number}
+                      onChange={(e) => updateDraft({ mpesa_till_number: e.target.value })}
+                      placeholder="Shown on APK Till strip"
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E] focus:bg-white focus:outline-none focus:border-[#16A34A]"
+                    />
+                  </div>
+                </div>
+
+                {/* C2B Consumer Key & Secret */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      C2B Consumer Key *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showC2BKey ? "text" : "password"}
+                        value={draft.mpesa_consumer_key}
+                        onChange={(e) => updateDraft({ mpesa_consumer_key: e.target.value })}
+                        placeholder="Daraja C2B Consumer Key"
+                        className="w-full pl-3 pr-8 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono text-[#0A224E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowC2BKey((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0A224E]"
+                      >
+                        {showC2BKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      C2B Consumer Secret *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showC2BSecret ? "text" : "password"}
+                        value={draft.mpesa_consumer_secret}
+                        onChange={(e) => updateDraft({ mpesa_consumer_secret: e.target.value })}
+                        placeholder="Daraja C2B Consumer Secret"
+                        className="w-full pl-3 pr-8 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono text-[#0A224E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowC2BSecret((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0A224E]"
+                      >
+                        {showC2BSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* C2B Confirmation & Validation URLs */}
+                <div className="p-3 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-[#0A224E] flex items-center gap-1">
+                      <Link2 className="w-3.5 h-3.5 text-[#15803D]" /> C2B Callback URLs (No Reserved Words)
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyWebhookPreset("vercel")}
+                        className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200"
+                      >
+                        Web App Isolated
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyWebhookPreset("supabase_edge")}
+                        className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold hover:bg-slate-300"
+                      >
+                        Edge Legacy
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[10px] font-bold text-slate-500 mb-0.5">
+                      <span>Confirmation URL</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText(draft.confirmation_url, "Confirmation URL")}
+                        className="text-[#1D4ED8] hover:underline"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <input
+                      type="url"
+                      value={draft.confirmation_url}
+                      onChange={(e) => updateDraft({ confirmation_url: e.target.value })}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-mono bg-white ${
+                        urlValidationConf.valid ? "border-[#BFDBFE]" : "border-rose-400"
+                      }`}
+                    />
+                    {!urlValidationConf.valid && (
+                      <p className="text-[10px] text-rose-600 font-bold mt-0.5">{urlValidationConf.reason}</p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="sm:col-span-2">
+                      <span className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                        Validation URL
+                      </span>
+                      <input
+                        type="url"
+                        value={draft.validation_url}
+                        onChange={(e) => updateDraft({ validation_url: e.target.value })}
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-mono bg-white ${
+                          urlValidationVal.valid ? "border-[#BFDBFE]" : "border-rose-400"
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                        Response Type
+                      </span>
+                      <select
+                        value={draft.response_type}
+                        onChange={(e) =>
+                          updateDraft({ response_type: e.target.value as C2BResponseType })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-[#BFDBFE] bg-white text-[11px] font-bold"
+                      >
+                        <option value="Completed">Completed</option>
+                        <option value="Cancelled">Cancelled</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* C2B Action Buttons */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={registering}
+                    onClick={handleRegisterDarajaUrls}
+                    className="flex-1 min-w-[175px] px-4 py-2 rounded-full bg-gradient-to-r from-[#16A34A] to-[#059669] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60"
+                  >
+                    {registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    Register C2B URLs ({draft.register_version})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={simulating}
+                    onClick={handleSimulateOrPing}
+                    className="px-3.5 py-2 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] hover:bg-[#EFF6FF] text-[#0A224E] text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    {simulating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5 text-[#2563EB]" />}
+                    {draft.daraja_environment === "sandbox" ? "Simulate" : "Ping C2B"}
+                  </button>
+                </div>
+
+                {draft.last_register_status && (
+                  <p className="text-[10.5px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                    Last C2B Registration: <strong>{draft.last_register_status}</strong>
+                  </p>
+                )}
+              </div>
+              <div className="absolute inset-x-0 bottom-0">
+                <ApkCardWave gradId="c2bCardWave" />
               </div>
             </div>
 
-            {/* Daraja App Keys (Consumer Key, Consumer Secret, Passkey) */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
-              <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700">
-                <KeyRound className="w-4 h-4 text-blue-600" />
-                Daraja API Keys (Saved per Station in Supabase)
-              </div>
+            {/* ================================================================= */}
+            {/* SECTION 2: M-PESA STK PUSH CREDENTIALS (Lipa Na M-Pesa Express)   */}
+            {/* ================================================================= */}
+            <div className="relative rounded-[22px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_12px_32px_rgba(10,61,145,0.09)] overflow-hidden">
+              <div className="p-4 sm:p-5 pb-7 space-y-3.5">
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-blue-100">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#0A224E] text-white flex items-center justify-center shadow-sm">
+                      <Zap className="w-4 h-4 text-sky-300" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-black uppercase tracking-wider text-[#1D4ED8]">
+                        Section 2 • STK Push Credentials
+                      </span>
+                      <h3 className="text-sm font-black text-[#0A224E]">
+                        M-Pesa STK Push (Lipa Na M-Pesa Express Prompt)
+                      </h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyC2BToStk}
+                    className="px-2.5 py-1 rounded-full bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#93C5FD] text-[10px] font-extrabold text-[#1D4ED8]"
+                    title="Copy C2B Key/Secret/ShortCode into STK fields"
+                  >
+                    Copy from C2B
+                  </button>
+                </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Consumer Key</label>
-                  <div className="relative">
-                    <input
-                      type={showKey ? "text" : "password"}
-                      value={draft.mpesa_consumer_key}
-                      onChange={(e) => updateDraft({ mpesa_consumer_key: e.target.value })}
-                      placeholder="Daraja App Consumer Key"
-                      className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowKey((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                {/* STK Environment & TransactionType */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      STK Environment
+                    </label>
+                    <select
+                      value={draft.stk_environment}
+                      onChange={(e) =>
+                        updateDraft({ stk_environment: e.target.value as DarajaEnvironment })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E]"
                     >
-                      {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                      <option value="production">Production (Live)</option>
+                      <option value="sandbox">Sandbox</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      STK TransactionType
+                    </label>
+                    <select
+                      value={draft.stk_transaction_type}
+                      onChange={(e) =>
+                        updateDraft({
+                          stk_transaction_type: e.target.value as
+                            | "CustomerBuyGoodsOnline"
+                            | "CustomerPayBillOnline",
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E]"
+                    >
+                      <option value="CustomerBuyGoodsOnline">CustomerBuyGoodsOnline (Till)</option>
+                      <option value="CustomerPayBillOnline">CustomerPayBillOnline (Paybill)</option>
+                    </select>
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Consumer Secret</label>
-                  <div className="relative">
+                {/* STK BusinessShortCode & PartyB */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      STK BusinessShortCode (HO / Store) *
+                    </label>
                     <input
-                      type={showSecret ? "text" : "password"}
-                      value={draft.mpesa_consumer_secret}
-                      onChange={(e) => updateDraft({ mpesa_consumer_secret: e.target.value })}
-                      placeholder="Daraja App Consumer Secret"
-                      className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-xs"
+                      type="text"
+                      value={draft.stk_shortcode}
+                      onChange={(e) => updateDraft({ stk_shortcode: e.target.value })}
+                      placeholder="e.g. HO ShortCode"
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E] focus:bg-white focus:outline-none focus:border-[#2563EB]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowSecret((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                    >
-                      {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      STK PartyB / Till Receiver *
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.stk_party_b}
+                      onChange={(e) => updateDraft({ stk_party_b: e.target.value })}
+                      placeholder="Till No. (or same as SC)"
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E] focus:bg-white focus:outline-none focus:border-[#2563EB]"
+                    />
                   </div>
                 </div>
 
+                {/* STK Consumer Key & Secret */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      STK Consumer Key *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showStkKey ? "text" : "password"}
+                        value={draft.stk_consumer_key}
+                        onChange={(e) => updateDraft({ stk_consumer_key: e.target.value })}
+                        placeholder="Daraja STK Consumer Key"
+                        className="w-full pl-3 pr-8 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono text-[#0A224E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowStkKey((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0A224E]"
+                      >
+                        {showStkKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1">
+                      STK Consumer Secret *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showStkSecret ? "text" : "password"}
+                        value={draft.stk_consumer_secret}
+                        onChange={(e) => updateDraft({ stk_consumer_secret: e.target.value })}
+                        placeholder="Daraja STK Consumer Secret"
+                        className="w-full pl-3 pr-8 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono text-[#0A224E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowStkSecret((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0A224E]"
+                      >
+                        {showStkSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* STK Online Passkey */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Lipa na M-Pesa Passkey (STK Push)
+                  <label className="block text-[10.5px] font-bold text-[#0A224E] mb-1 flex items-center gap-1">
+                    <KeyRound className="w-3 h-3 text-[#2563EB]" /> Lipa Na M-Pesa Online Passkey (STK Only) *
                   </label>
                   <div className="relative">
                     <input
-                      type={showPasskey ? "text" : "password"}
-                      value={draft.mpesa_passkey}
-                      onChange={(e) => updateDraft({ mpesa_passkey: e.target.value })}
-                      placeholder="Optional for pure C2B; required for STK"
-                      className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-xs"
+                      type={showStkPasskey ? "text" : "password"}
+                      value={draft.stk_passkey}
+                      onChange={(e) =>
+                        updateDraft({ stk_passkey: e.target.value, mpesa_passkey: e.target.value })
+                      }
+                      placeholder="Safaricom Daraja STK Passkey"
+                      className="w-full pl-3 pr-8 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono text-[#0A224E]"
                     />
                     <button
                       type="button"
-                      onClick={() => setShowPasskey((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      onClick={() => setShowStkPasskey((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0A224E]"
                     >
-                      {showPasskey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showStkPasskey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 </div>
-              </div>
-            </div>
 
-            {/* Station-Isolated Callback URLs */}
-            <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                    <Link2 className="w-4 h-4 text-blue-600" />
-                    Station-Isolated Callback URLs (Safaricom Safe Paths — Zero Reserved Words)
-                  </p>
-                  <p className="text-[11px] text-slate-600">
-                    Each station receives its own <code>?station_id={draft.station_id}</code> parameter so callbacks never clash across customers.
-                  </p>
+                {/* STK Callback URL */}
+                <div className="p-3 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-1.5">
+                  <div className="flex justify-between items-center">
+                    <span className="text-[10.5px] font-black text-[#0A224E]">
+                      STK Push Callback URL
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(draft.stk_callback_url, "STK Callback URL")}
+                      className="text-[10px] font-bold text-[#1D4ED8] hover:underline"
+                    >
+                      Copy URL
+                    </button>
+                  </div>
+                  <input
+                    type="url"
+                    value={draft.stk_callback_url}
+                    onChange={(e) => updateDraft({ stk_callback_url: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#BFDBFE] bg-white text-[11px] font-mono"
+                  />
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
+                {/* STK Action Buttons */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => applyWebhookPreset("vercel")}
-                    className="px-2.5 py-1 rounded-lg bg-blue-700 text-white text-[11px] font-bold hover:bg-blue-800"
+                    disabled={saving}
+                    onClick={handleSaveCredentials}
+                    className="flex-1 min-w-[165px] px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60"
                   >
-                    Use Web App Webhook (Recommended)
+                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Save STK &amp; C2B to DB
                   </button>
                   <button
                     type="button"
-                    onClick={() => applyWebhookPreset("supabase_edge")}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-blue-300 text-blue-800 text-[11px] font-bold hover:bg-blue-50"
+                    disabled={testingStkOauth}
+                    onClick={handleTestStkOAuth}
+                    className="px-3.5 py-2 rounded-full border border-[#93C5FD] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0A224E] text-xs font-bold inline-flex items-center gap-1.5"
                   >
-                    Use Supabase Edge Host
+                    {testingStkOauth ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A]" />}
+                    Verify STK OAuth
                   </button>
                 </div>
+
+                <p className="text-[10.5px] text-slate-500 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                  Keeping STK keys separate lets you run STK Express &amp; C2B Till on different Safaricom Daraja apps or ShortCodes cleanly.
+                </p>
               </div>
-
-              <div className="space-y-2.5">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">ConfirmationURL</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={draft.confirmation_url}
-                      onChange={(e) => updateDraft({ confirmation_url: e.target.value })}
-                      className="flex-1 px-3 py-2 rounded-xl border border-blue-200 bg-white font-mono text-xs text-slate-800"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => copyText(draft.confirmation_url, "Confirmation URL")}
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </Button>
-                  </div>
-                  {!urlValidationConf.valid && (
-                    <p className="text-[11px] text-rose-600 font-semibold mt-1">{urlValidationConf.reason}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">ValidationURL</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={draft.validation_url}
-                      onChange={(e) => updateDraft({ validation_url: e.target.value })}
-                      className="flex-1 px-3 py-2 rounded-xl border border-blue-200 bg-white font-mono text-xs text-slate-800"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => copyText(draft.validation_url, "Validation URL")}
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </Button>
-                  </div>
-                  {!urlValidationVal.valid && (
-                    <p className="text-[11px] text-rose-600 font-semibold mt-1">{urlValidationVal.reason}</p>
-                  )}
-                </div>
+              <div className="absolute inset-x-0 bottom-0">
+                <ApkCardWave gradId="stkCardWave" />
               </div>
             </div>
+          </div>
 
-            {/* Action Buttons */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <Button type="button" onClick={handleSaveCredentials} disabled={saving}>
-                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                {saving ? "Saving..." : "Save Credentials to DB (Web + APK)"}
-              </Button>
-
-              <Button
-                type="button"
-                variant="aurora"
-                onClick={handleRegisterDarajaUrls}
-                disabled={registering}
-              >
-                {registering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
-                {registering
-                  ? "Registering..."
-                  : `Register C2B URLs (Daraja ${draft.register_version})`}
-              </Button>
-
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleSimulateOrPing}
-                disabled={simulating}
-              >
-                {simulating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                {draft.daraja_environment === "sandbox" ? "Simulate Sandbox C2B" : "Ping Callback Endpoint"}
-              </Button>
-            </div>
-
-            {/* Live Daraja Response Output */}
-            {apiResult && (
-              <div className="p-3.5 rounded-xl bg-slate-950 text-slate-100 font-mono text-xs space-y-1.5 overflow-x-auto">
-                <div className="flex items-center gap-1.5 text-emerald-400 font-bold">
-                  <Terminal className="w-3.5 h-3.5" />
-                  Safaricom Daraja Gateway Output
-                </div>
-                <pre className="whitespace-pre-wrap break-all">{JSON.stringify(apiResult, null, 2)}</pre>
+          {/* Live Daraja Response Terminal */}
+          {apiResult && (
+            <div className="rounded-2xl bg-[#071836] text-slate-100 p-4 border border-[#1E3A8A] space-y-2 shadow-md">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold flex items-center gap-1.5 text-sky-300">
+                  <Terminal className="w-4 h-4" /> Safaricom Daraja Gateway Response
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setApiResult(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  Dismiss
+                </button>
               </div>
-            )}
-          </CardContent>
-        </Card>
+              <pre className="text-[11px] font-mono whitespace-pre-wrap text-emerald-200 max-h-56 overflow-auto">
+                {JSON.stringify(apiResult, null, 2)}
+              </pre>
+            </div>
+          )}
+        </>
       )}
-
-      {/* 3. Clear Safaricom New Daraja C2B v2 Method + Multi-Customer Non-Clashing Architecture */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card className="border-indigo-200/80 bg-gradient-to-br from-white to-indigo-50/40">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm font-black text-slate-900">
-              <ShieldCheck className="w-4 h-4 text-indigo-600" />
-              Safaricom New Daraja C2B Registration Method (v2 / Daraja 3.0)
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-slate-700 space-y-2.5 leading-relaxed">
-            <p>
-              <strong>1. C2B v2 Endpoint:</strong> Production now expects{" "}
-              <code>https://api.safaricom.co.ke/mpesa/c2b/v2/registerurl</code> instead of legacy <code>/v1/</code>. The form above uses <strong>v2</strong> by default.
-            </p>
-            <p>
-              <strong>2. BuyGoods Store / Head Office ShortCode:</strong> If registering a Buy Goods Till (e.g. <code>9969251</code>), enter the <strong>Store / Head Office ShortCode</strong> (e.g. <code>6048169</code>) in Daraja&apos;s <code>ShortCode</code> field, NOT just the display Till number.
-            </p>
-            <p>
-              <strong>3. Clean URLs Required:</strong> Safaricom drops callback URLs containing <code>mpesa</code>, <code>m-pesa</code>, or <code>safaricom</code>. Our endpoints use neutral <code>/api/pay/c2b-confirm</code> &amp; <code>/api/pay/c2b-validate</code>.
-            </p>
-            <p>
-              <strong>4. Daraja 3.0 Portal URL Management:</strong> On newer Daraja Go-Live portals, you can now manage/delete registered URLs directly under <em>URL Management</em> in the developer portal (after M-Pesa Org Admin approval) before re-registering with the button above.
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-emerald-200/80 bg-gradient-to-br from-white to-emerald-50/40">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm font-black text-slate-900">
-              <Smartphone className="w-4 h-4 text-emerald-600" />
-              Adding Another Customer / Station Without Clashing
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-slate-700 space-y-2.5 leading-relaxed">
-            <p>
-              <strong>1. Give the New Customer Their Own Station Record:</strong> Click{" "}
-              <em>&ldquo;New Customer / Station C2B&rdquo;</em> above. They get a distinct <code>station_id</code> (e.g. <code>#12</code>).
-            </p>
-            <p>
-              <strong>2. Separate Daraja App or ShortCode:</strong> Each customer&apos;s M-Pesa Till/Paybill has its own Daraja App (or distinct HO ShortCode) registered against <code>?station_id=12</code> — existing Station <code>#3 (BOMET WELL 1)</code> stays 100% untouched.
-            </p>
-            <p>
-              <strong>3. Strict Backend + APK Isolation:</strong> Both <code>/api/pay/c2b-confirm</code> and the Energy APK filter unlinked C2B queues and Android pop-up alerts strictly by <code>station_id</code> &amp; <code>BusinessShortCode</code>.
-            </p>
-            <p>
-              <strong>4. Assign Attendants Per Station:</strong> In <em>Users / Attendants</em>, bind the new customer&apos;s attendants to their <code>station_id</code>. Their Android APK automatically displays their Till number and blocks other stations&apos; payments.
-            </p>
-          </CardContent>
-        </Card>
-      </div>
     </div>
   )
 }

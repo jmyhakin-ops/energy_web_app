@@ -1,20 +1,27 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import { sanitizeDbSchema } from "@/lib/supabase"
 
-function getPrimaryDb() {
+function getPrimaryDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (!url || !key) return null
-  return createClient(url, key)
+  return createClient(url, key, { db: { schema } })
 }
 
 /**
- * POST /api/pay/stk-callback?station_id=...
+ * POST /api/pay/stk-callback?station_id=...&schema=...
  * Updates mpesa_transactions & sales in primary Supabase when station uses saved Settings credentials.
  */
 export async function POST(request: NextRequest) {
   try {
+    const { searchParams } = new URL(request.url)
+    const schema = sanitizeDbSchema(
+      searchParams.get("schema") ||
+        request.headers.get("x-db-schema") ||
+        process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
     const body = (await request.json()) as {
       Body?: {
         stkCallback?: {
@@ -52,7 +59,7 @@ export async function POST(request: NextRequest) {
     const saleStatus =
       resultCode === 0 ? "M-PESA" : resultCode === 1032 ? "CANCELLED" : "FAILED"
 
-    const db = getPrimaryDb()
+    const db = getPrimaryDb(schema)
     if (db) {
       await db
         .from("mpesa_transactions")

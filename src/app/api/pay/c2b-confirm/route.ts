@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import { sanitizeDbSchema } from "@/lib/supabase"
 
 const C2B_HOST_URL =
   process.env.NEXT_PUBLIC_C2B_SUPABASE_URL || "https://pxcdaivlvltmdifxietb.supabase.co"
@@ -8,12 +9,12 @@ const C2B_HOST_KEY =
   process.env.NEXT_PUBLIC_C2B_SUPABASE_ANON_KEY ||
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
 
-function getPrimaryDb() {
+function getPrimaryDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (!url || !key) return null
-  return createClient(url, key)
+  return createClient(url, key, { db: { schema } })
 }
 
 function getSecondaryC2BDb() {
@@ -44,6 +45,11 @@ export async function POST(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const queryStationRaw = searchParams.get("station_id")
     const queryStationId = queryStationRaw ? parseInt(queryStationRaw, 10) : null
+    const schema = sanitizeDbSchema(
+      searchParams.get("schema") ||
+        request.headers.get("x-db-schema") ||
+        process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
 
     const body = (await request.json()) as Record<string, unknown>
 
@@ -64,7 +70,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ResultCode: 0, ResultDesc: "Accepted" })
     }
 
-    const primaryDb = getPrimaryDb()
+    const primaryDb = getPrimaryDb(schema)
     const secondaryDb = getSecondaryC2BDb()
 
     // 1. Resolve target station_id cleanly (100% isolated across stations)
@@ -111,8 +117,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 3. Mirror to secondary live C2B DB (pxcda) unless skipped or identical project
-    if (!C2B_HOST_URL.includes(process.env.NEXT_PUBLIC_SUPABASE_URL || "__none__")) {
+    // 3. Mirror to secondary live C2B DB (pxcda) ONLY on default "public" schema
+    if (
+      schema === "public" &&
+      !C2B_HOST_URL.includes(process.env.NEXT_PUBLIC_SUPABASE_URL || "__none__")
+    ) {
       try {
         const { error: sErr } = await secondaryDb.from("c2b_transactions").insert(rowPayload)
         if (sErr && sErr.code !== "23505") {
@@ -127,6 +136,7 @@ export async function POST(request: NextRequest) {
       ResultCode: 0,
       ResultDesc: "Accepted",
       station_id: resolvedStationId,
+      schema,
       mpesa_receipt: transId,
     })
   } catch (err) {

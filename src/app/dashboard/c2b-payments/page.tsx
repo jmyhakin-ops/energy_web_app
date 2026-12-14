@@ -40,7 +40,7 @@ import {
   exportC2BPremiumPDF,
   type C2BExportFilterMeta,
 } from "@/lib/c2b-export"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import {
   DEFAULT_CREDITOR_C2B_SETTINGS,
   extractApkVisibilityFromStations,
@@ -233,6 +233,10 @@ export default function C2BPaymentsPage() {
           }
         }
 
+        const currentSchema = getActiveDbSchema()
+        const isIsolatedTenant = currentSchema !== "public"
+        const emptyPxRes = Promise.resolve({ data: [] as C2BTransactionRaw[], count: 0, error: null })
+
         const [
           pxUnlinkedRes,
           pxLinkedRes,
@@ -250,10 +254,14 @@ export default function C2BPaymentsPage() {
           credPayRes,
           shiftDefRes,
         ] = await Promise.all([
-          pxUnlinkedQ,
-          pxLinkedQ,
-          c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", false),
-          c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
+          isIsolatedTenant ? emptyPxRes : pxUnlinkedQ,
+          isIsolatedTenant ? emptyPxRes : pxLinkedQ,
+          isIsolatedTenant
+            ? emptyPxRes
+            : c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", false),
+          isIsolatedTenant
+            ? emptyPxRes
+            : c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
           supabase.from("c2b_transactions").select("*").order("created_at", { ascending: false }).limit(500),
           supabase
             .from("stations")
@@ -328,10 +336,17 @@ export default function C2BPaymentsPage() {
         )
 
         setRawTransactions(merged)
-        setDbTotals({
-          totalUnlinked: pxUnlinkedCountRes.count || 0,
-          totalLinked: pxLinkedCountRes.count || 0,
-        })
+        setDbTotals(
+          isIsolatedTenant
+            ? {
+                totalUnlinked: modpRows.filter((r) => !r.is_linked).length,
+                totalLinked: modpRows.filter((r) => Boolean(r.is_linked)).length,
+              }
+            : {
+                totalUnlinked: pxUnlinkedCountRes.count || 0,
+                totalLinked: pxLinkedCountRes.count || 0,
+              }
+        )
         const loadedStations = (stRes.data as Array<C2BStationMeta & { last_sync_at?: string | null }>) || []
         setStations(loadedStations)
         const remoteVisibilitySec = extractApkVisibilityFromStations(loadedStations)
@@ -593,16 +608,19 @@ export default function C2BPaymentsPage() {
   ) => {
     if (!supabase) throw new Error("Database not configured")
     const nowIso = new Date().toISOString()
+    const isIsolatedTenant = getActiveDbSchema() !== "public"
 
-    // 1. Mark linked on live Daraja host WITHOUT linked_sale_id (exact APK SupabaseApiService.kt line 2583 pattern)
-    const { error: pxErr } = await c2bHostClient
-      .from("c2b_transactions")
-      .update({ is_linked: true, linked_at: nowIso })
-      .eq("mpesa_receipt", txn.receipt)
-    if (pxErr) throw pxErr
+    // 1. Mark linked on live Daraja host ONLY when on default public schema & sourced from pxcda
+    if (!isIsolatedTenant && txn.raw.sourceHost !== "modp") {
+      const { error: pxErr } = await c2bHostClient
+        .from("c2b_transactions")
+        .update({ is_linked: true, linked_at: nowIso })
+        .eq("mpesa_receipt", txn.receipt)
+      if (pxErr) throw pxErr
+    }
 
-    // 2. Also update primary Supabase project c2b_transactions if row exists there
-    await supabase
+    // 2. Update primary Supabase schema c2b_transactions
+    const { error: modpErr } = await supabase
       .from("c2b_transactions")
       .update({
         is_linked: true,
@@ -611,6 +629,7 @@ export default function C2BPaymentsPage() {
         linked_by: opts.linkedBy,
       })
       .eq("mpesa_receipt", txn.receipt)
+    if (isIsolatedTenant && modpErr) throw modpErr
   }
 
   const createPosSaleAndMarkLinked = async (
@@ -880,7 +899,7 @@ export default function C2BPaymentsPage() {
     if (!supabase) throw new Error("Database not configured")
     const nowIso = new Date().toISOString()
 
-    if (txn.raw.sourceHost === "live_px") {
+    if (txn.raw.sourceHost === "live_px" && getActiveDbSchema() === "public") {
       const { error: pxErr } = await c2bHostClient
         .from("c2b_transactions")
         .update({ is_linked: true, linked_at: nowIso })
@@ -1010,11 +1029,13 @@ export default function C2BPaymentsPage() {
         if (delSaleErr) throw delSaleErr
       }
 
-      // 3. Reset C2B transaction flags on BOTH live Daraja host & primary DB
-      await c2bHostClient
-        .from("c2b_transactions")
-        .update({ is_linked: false, linked_at: null })
-        .eq("mpesa_receipt", txn.receipt)
+      // 3. Reset C2B transaction flags (skip legacy pxcda host on isolated customer schemas)
+      if (getActiveDbSchema() === "public") {
+        await c2bHostClient
+          .from("c2b_transactions")
+          .update({ is_linked: false, linked_at: null })
+          .eq("mpesa_receipt", txn.receipt)
+      }
 
       await supabase
         .from("c2b_transactions")

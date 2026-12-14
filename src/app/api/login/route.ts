@@ -15,9 +15,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Server configuration error' }, { status: 500 })
     }
 
-    const supabase = createClient(supabaseUrl, supabaseKey)
-
     const body = await req.json()
+    const rawSchema = String(
+      body.schema || req.headers.get('x-db-schema') || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA || 'public'
+    ).trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'public'
+
+    const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: rawSchema } })
+
     const username = body.username ? String(body.username).trim() : ''
     const password = body.password ? String(body.password) : ''
 

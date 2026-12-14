@@ -15,9 +15,9 @@ export interface StationC2BConfig {
   station_code: string
   station_name: string
   is_active: boolean
+  // Separated M-Pesa C2B Credentials (Till / Paybill auto-receive & Daraja URL registration)
   mpesa_till_number: string
   mpesa_shortcode: string
-  mpesa_passkey: string
   mpesa_consumer_key: string
   mpesa_consumer_secret: string
   daraja_environment: DarajaEnvironment
@@ -26,7 +26,17 @@ export interface StationC2BConfig {
   response_type: C2BResponseType
   confirmation_url: string
   validation_url: string
+  // Separated M-Pesa STK Push Credentials (Lipa Na M-Pesa Express Prompt)
+  stk_environment: DarajaEnvironment
+  stk_transaction_type: "CustomerBuyGoodsOnline" | "CustomerPayBillOnline"
+  stk_shortcode: string
+  stk_party_b: string
+  stk_consumer_key: string
+  stk_consumer_secret: string
+  stk_passkey: string
+  mpesa_passkey: string
   stk_callback_url: string
+  // APK & Policy
   hide_creditor_c2b: boolean
   auto_link_creditor_c2b: boolean
   auto_lock_on_shift_close: boolean
@@ -40,9 +50,21 @@ export interface ExtendedC2BMeta {
   daraja_environment: DarajaEnvironment
   register_version: DarajaRegisterVersion
   c2b_channel: C2BChannelType
+  c2b_environment?: DarajaEnvironment
+  c2b_shortcode?: string | null
+  c2b_till_number?: string | null
+  c2b_consumer_key?: string | null
+  c2b_consumer_secret?: string | null
   response_type: C2BResponseType
   confirmation_url: string
   validation_url: string
+  stk_environment: DarajaEnvironment
+  stk_transaction_type: "CustomerBuyGoodsOnline" | "CustomerPayBillOnline"
+  stk_shortcode: string
+  stk_party_b: string
+  stk_consumer_key: string
+  stk_consumer_secret: string
+  stk_passkey: string
   stk_callback_url: string
   hide_creditor_c2b: boolean
   auto_link_creditor_c2b: boolean
@@ -52,20 +74,48 @@ export interface ExtendedC2BMeta {
   last_register_status?: string | null
 }
 
+export interface SaveStationConfigResult {
+  stationsSaved: boolean
+  profileTableSaved: boolean
+  separatedColumnsSaved: boolean
+  syncedSecondary: boolean
+  extendedTableSaved: boolean
+  needsMigrationSql: boolean
+  warning?: string | null
+}
+
 const C2B_EXT_STORAGE_KEY = "alpha_energy_station_c2b_profiles_v1"
 
 export const DEFAULT_APP_ORIGIN = "https://energy-web-app-sage.vercel.app"
 
-export function buildDefaultConfirmationUrl(stationId: number, origin = DEFAULT_APP_ORIGIN): string {
-  return `${origin.replace(/\/$/, "")}/api/pay/c2b-confirm?station_id=${stationId}`
+export function buildDefaultConfirmationUrl(
+  stationId: number,
+  origin = DEFAULT_APP_ORIGIN,
+  schema = "public"
+): string {
+  const schemaSuffix =
+    schema && schema !== "public" ? `&schema=${encodeURIComponent(schema)}` : ""
+  return `${origin.replace(/\/$/, "")}/api/pay/c2b-confirm?station_id=${stationId}${schemaSuffix}`
 }
 
-export function buildDefaultValidationUrl(stationId: number, origin = DEFAULT_APP_ORIGIN): string {
-  return `${origin.replace(/\/$/, "")}/api/pay/c2b-validate?station_id=${stationId}`
+export function buildDefaultValidationUrl(
+  stationId: number,
+  origin = DEFAULT_APP_ORIGIN,
+  schema = "public"
+): string {
+  const schemaSuffix =
+    schema && schema !== "public" ? `&schema=${encodeURIComponent(schema)}` : ""
+  return `${origin.replace(/\/$/, "")}/api/pay/c2b-validate?station_id=${stationId}${schemaSuffix}`
 }
 
-export function buildDefaultStkCallbackUrl(stationId: number, origin = DEFAULT_APP_ORIGIN): string {
-  return `${origin.replace(/\/$/, "")}/api/pay/stk-callback?station_id=${stationId}`
+export function buildDefaultStkCallbackUrl(
+  stationId: number,
+  origin = DEFAULT_APP_ORIGIN,
+  schema = "public"
+): string {
+  const schemaSuffix =
+    schema && schema !== "public" ? `&schema=${encodeURIComponent(schema)}` : ""
+  return `${origin.replace(/\/$/, "")}/api/pay/stk-callback?station_id=${stationId}${schemaSuffix}`
 }
 
 /**
@@ -100,15 +150,26 @@ export function getSecondaryC2BClient(): SupabaseClient {
   return createClient(C2B_HOST_URL, C2B_HOST_KEY)
 }
 
-export function defaultExtendedMeta(stationId: number, origin = DEFAULT_APP_ORIGIN): ExtendedC2BMeta {
+export function defaultExtendedMeta(
+  stationId: number,
+  origin = DEFAULT_APP_ORIGIN,
+  schema = "public"
+): ExtendedC2BMeta {
   return {
     daraja_environment: "production",
     register_version: "v2",
     c2b_channel: "buy_goods",
     response_type: "Completed",
-    confirmation_url: buildDefaultConfirmationUrl(stationId, origin),
-    validation_url: buildDefaultValidationUrl(stationId, origin),
-    stk_callback_url: buildDefaultStkCallbackUrl(stationId, origin),
+    confirmation_url: buildDefaultConfirmationUrl(stationId, origin, schema),
+    validation_url: buildDefaultValidationUrl(stationId, origin, schema),
+    stk_environment: "production",
+    stk_transaction_type: "CustomerBuyGoodsOnline",
+    stk_shortcode: "",
+    stk_party_b: "",
+    stk_consumer_key: "",
+    stk_consumer_secret: "",
+    stk_passkey: "",
+    stk_callback_url: buildDefaultStkCallbackUrl(stationId, origin, schema),
     hide_creditor_c2b: true,
     auto_link_creditor_c2b: false,
     auto_lock_on_shift_close: true,
@@ -141,16 +202,31 @@ export function saveLocalExtendedMeta(stationId: number, meta: Partial<ExtendedC
 
 export async function fetchAllStationC2BConfigs(
   primaryClient: SupabaseClient,
-  origin = DEFAULT_APP_ORIGIN
+  origin = DEFAULT_APP_ORIGIN,
+  activeSchema = "public"
 ): Promise<StationC2BConfig[]> {
-  const { data: stationsData, error } = await primaryClient
+  let stationsData: Record<string, unknown>[] | null = null
+
+  // Try selecting separated stk_* columns if migration is present, fallback cleanly to core columns
+  const fullSelect = await primaryClient
     .from("stations")
     .select(
-      "station_id, station_code, station_name, is_active, mpesa_till_number, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret, last_sync_at"
+      "station_id, station_code, station_name, is_active, mpesa_till_number, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret, stk_environment, stk_transaction_type, stk_shortcode, stk_party_b, stk_consumer_key, stk_consumer_secret, stk_passkey, last_sync_at"
     )
     .order("station_id", { ascending: true })
 
-  if (error) throw error
+  if (fullSelect.error) {
+    const coreSelect = await primaryClient
+      .from("stations")
+      .select(
+        "station_id, station_code, station_name, is_active, mpesa_till_number, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret, last_sync_at"
+      )
+      .order("station_id", { ascending: true })
+    if (coreSelect.error) throw coreSelect.error
+    stationsData = (coreSelect.data as Record<string, unknown>[]) || []
+  } else {
+    stationsData = (fullSelect.data as Record<string, unknown>[]) || []
+  }
 
   let dbExtendedMap: Record<number, Partial<ExtendedC2BMeta>> = {}
   try {
@@ -170,30 +246,48 @@ export async function fetchAllStationC2BConfigs(
 
   return (stationsData || []).map((st: Record<string, unknown>) => {
     const sid = Number(st.station_id)
-    const defaults = defaultExtendedMeta(sid, origin)
+    const defaults = defaultExtendedMeta(sid, origin, activeSchema)
     const ext = {
       ...defaults,
       ...(localMap[String(sid)] || {}),
       ...(dbExtendedMap[sid] || {}),
     }
 
+    const c2bTill = String(ext.c2b_till_number || st.mpesa_till_number || "")
+    const c2bShortcode = String(ext.c2b_shortcode || st.mpesa_shortcode || "")
+    const c2bKey = String(ext.c2b_consumer_key || st.mpesa_consumer_key || "")
+    const c2bSecret = String(ext.c2b_consumer_secret || st.mpesa_consumer_secret || "")
+    const stkPasskey = String(ext.stk_passkey || st.stk_passkey || st.mpesa_passkey || "")
+
     return {
       station_id: sid,
       station_code: String(st.station_code || `STN${sid}`),
       station_name: String(st.station_name || `Station #${sid}`),
       is_active: Boolean(st.is_active ?? true),
-      mpesa_till_number: String(st.mpesa_till_number || ""),
-      mpesa_shortcode: String(st.mpesa_shortcode || ""),
-      mpesa_passkey: String(st.mpesa_passkey || ""),
-      mpesa_consumer_key: String(st.mpesa_consumer_key || ""),
-      mpesa_consumer_secret: String(st.mpesa_consumer_secret || ""),
-      daraja_environment: (ext.daraja_environment as DarajaEnvironment) || "production",
+      mpesa_till_number: c2bTill,
+      mpesa_shortcode: c2bShortcode,
+      mpesa_consumer_key: c2bKey,
+      mpesa_consumer_secret: c2bSecret,
+      daraja_environment: ((ext.c2b_environment || ext.daraja_environment) as DarajaEnvironment) || "production",
       register_version: (ext.register_version as DarajaRegisterVersion) || "v2",
       c2b_channel: (ext.c2b_channel as C2BChannelType) || "buy_goods",
       response_type: (ext.response_type as C2BResponseType) || "Completed",
-      confirmation_url: ext.confirmation_url || buildDefaultConfirmationUrl(sid, origin),
-      validation_url: ext.validation_url || buildDefaultValidationUrl(sid, origin),
-      stk_callback_url: ext.stk_callback_url || buildDefaultStkCallbackUrl(sid, origin),
+      confirmation_url: ext.confirmation_url || buildDefaultConfirmationUrl(sid, origin, activeSchema),
+      validation_url: ext.validation_url || buildDefaultValidationUrl(sid, origin, activeSchema),
+      stk_environment: (ext.stk_environment as DarajaEnvironment) || (st.stk_environment as DarajaEnvironment) || (ext.daraja_environment as DarajaEnvironment) || "production",
+      stk_transaction_type:
+        (ext.stk_transaction_type as "CustomerBuyGoodsOnline" | "CustomerPayBillOnline") ||
+        (st.stk_transaction_type as "CustomerBuyGoodsOnline" | "CustomerPayBillOnline") ||
+        ((ext.c2b_channel || "buy_goods") === "paybill"
+          ? "CustomerPayBillOnline"
+          : "CustomerBuyGoodsOnline"),
+      stk_shortcode: String(ext.stk_shortcode || st.stk_shortcode || c2bShortcode),
+      stk_party_b: String(ext.stk_party_b || st.stk_party_b || c2bTill),
+      stk_consumer_key: String(ext.stk_consumer_key || st.stk_consumer_key || ""),
+      stk_consumer_secret: String(ext.stk_consumer_secret || st.stk_consumer_secret || ""),
+      stk_passkey: stkPasskey,
+      mpesa_passkey: stkPasskey,
+      stk_callback_url: ext.stk_callback_url || buildDefaultStkCallbackUrl(sid, origin, activeSchema),
       hide_creditor_c2b: ext.hide_creditor_c2b ?? true,
       auto_link_creditor_c2b: ext.auto_link_creditor_c2b ?? false,
       auto_lock_on_shift_close: ext.auto_lock_on_shift_close ?? true,
@@ -209,69 +303,29 @@ export async function fetchAllStationC2BConfigs(
 
 export async function saveStationC2BConfig(
   primaryClient: SupabaseClient,
-  config: StationC2BConfig
-): Promise<{ syncedSecondary: boolean; extendedTableSaved: boolean }> {
+  config: StationC2BConfig,
+  activeSchema = "public"
+): Promise<SaveStationConfigResult> {
   const clampedSeconds = clampApkVisibilitySeconds(config.apk_visibility_seconds)
-  const syncMarker = encodeApkVisibilitySyncTimestamp(clampedSeconds)
-
-  const stationPatch = {
-    mpesa_till_number: config.mpesa_till_number.trim() || null,
-    mpesa_shortcode: config.mpesa_shortcode.trim() || null,
-    mpesa_passkey: config.mpesa_passkey.trim() || null,
-    mpesa_consumer_key: config.mpesa_consumer_key.trim() || null,
-    mpesa_consumer_secret: config.mpesa_consumer_secret.trim() || null,
-    last_sync_at: syncMarker,
-  }
-
-  // 1. Save directly to primary Supabase stations table (read by Web App & Android APK)
-  const { error: primaryErr } = await primaryClient
-    .from("stations")
-    .update(stationPatch)
-    .eq("station_id", config.station_id)
-
-  if (primaryErr) throw primaryErr
-
-  // 2. Mirror station Till/ShortCode & APK timer to secondary live C2B Supabase host (pxcda)
-  let syncedSecondary = false
-  try {
-    const secondary = getSecondaryC2BClient()
-    const { data: existingSec } = await secondary
-      .from("stations")
-      .select("station_id")
-      .eq("station_id", config.station_id)
-      .maybeSingle()
-
-    if (existingSec) {
-      const { error: secErr } = await secondary
-        .from("stations")
-        .update(stationPatch)
-        .eq("station_id", config.station_id)
-      if (!secErr) syncedSecondary = true
-    } else {
-      const { error: secInsertErr } = await secondary.from("stations").insert({
-        station_id: config.station_id,
-        station_code: config.station_code,
-        station_name: config.station_name,
-        is_active: config.is_active,
-        ...stationPatch,
-      })
-      if (!secInsertErr) syncedSecondary = true
-    }
-  } catch {
-    syncedSecondary = false
-  }
-
-  // 3. Persist extended metadata locally + in c2b_station_settings (if migration was applied)
-  const extPayload = {
-    station_id: config.station_id,
+  const localMeta: Partial<ExtendedC2BMeta> = {
     daraja_environment: config.daraja_environment,
     register_version: config.register_version,
     c2b_channel: config.c2b_channel,
-    transaction_type:
-      config.c2b_channel === "paybill" ? "CustomerPayBillOnline" : "CustomerBuyGoodsOnline",
+    c2b_environment: config.daraja_environment,
+    c2b_shortcode: config.mpesa_shortcode.trim() || null,
+    c2b_till_number: config.mpesa_till_number.trim() || null,
+    c2b_consumer_key: config.mpesa_consumer_key.trim() || null,
+    c2b_consumer_secret: config.mpesa_consumer_secret.trim() || null,
     response_type: config.response_type,
     confirmation_url: config.confirmation_url.trim(),
     validation_url: config.validation_url.trim(),
+    stk_environment: config.stk_environment,
+    stk_transaction_type: config.stk_transaction_type,
+    stk_shortcode: config.stk_shortcode.trim(),
+    stk_party_b: config.stk_party_b.trim(),
+    stk_consumer_key: config.stk_consumer_key.trim(),
+    stk_consumer_secret: config.stk_consumer_secret.trim(),
+    stk_passkey: (config.stk_passkey || config.mpesa_passkey).trim(),
     stk_callback_url: config.stk_callback_url.trim(),
     hide_creditor_c2b: config.hide_creditor_c2b,
     auto_link_creditor_c2b: config.auto_link_creditor_c2b,
@@ -279,22 +333,84 @@ export async function saveStationC2BConfig(
     apk_visibility_seconds: clampedSeconds,
     last_registered_at: config.last_registered_at || null,
     last_register_status: config.last_register_status || null,
-    updated_at: new Date().toISOString(),
+  }
+  saveLocalExtendedMeta(config.station_id, localMeta)
+
+  // Save via server API route (uses service role if available & handles progressive DB column fallback cleanly)
+  if (typeof window !== "undefined") {
+    try {
+      const resp = await fetch("/api/pay/station-config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({ config, schema: activeSchema }),
+      })
+      const json = (await resp.json()) as Record<string, unknown>
+      if (resp.ok && json.success) {
+        return {
+          stationsSaved: Boolean(json.stationsSaved ?? true),
+          profileTableSaved: Boolean(json.profileTableSaved),
+          separatedColumnsSaved: Boolean(json.separatedColumnsSaved),
+          syncedSecondary: Boolean(json.syncedSecondary),
+          extendedTableSaved: Boolean(json.profileTableSaved),
+          needsMigrationSql: Boolean(json.needsMigrationSql),
+          warning: (json.warning as string | null) || null,
+        }
+      }
+      if (!resp.ok && json.message) {
+        throw new Error(String(json.message))
+      }
+    } catch (apiErr) {
+      // If offline or API unreachable, fall through to direct client update below
+      console.warn("[saveStationC2BConfig] server route fallback:", apiErr)
+    }
   }
 
-  saveLocalExtendedMeta(config.station_id, extPayload)
+  // Direct Supabase fallback
+  const syncMarker = encodeApkVisibilitySyncTimestamp(clampedSeconds)
+  const stkPasskey = (config.stk_passkey || config.mpesa_passkey).trim() || null
+  const stationPatch = {
+    mpesa_till_number: config.mpesa_till_number.trim() || null,
+    mpesa_shortcode: config.mpesa_shortcode.trim() || null,
+    mpesa_passkey: stkPasskey,
+    mpesa_consumer_key: config.mpesa_consumer_key.trim() || null,
+    mpesa_consumer_secret: config.mpesa_consumer_secret.trim() || null,
+    last_sync_at: syncMarker,
+  }
 
-  let extendedTableSaved = false
+  const { error: primaryErr } = await primaryClient
+    .from("stations")
+    .update(stationPatch)
+    .eq("station_id", config.station_id)
+
+  if (primaryErr) throw primaryErr
+
+  let profileTableSaved = false
   try {
-    const { error: extErr } = await primaryClient
-      .from("c2b_station_settings")
-      .upsert(extPayload, { onConflict: "station_id" })
-    if (!extErr) extendedTableSaved = true
+    const { error: extErr } = await primaryClient.from("c2b_station_settings").upsert(
+      {
+        station_id: config.station_id,
+        ...localMeta,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "station_id" }
+    )
+    if (!extErr) profileTableSaved = true
   } catch {
-    extendedTableSaved = false
+    profileTableSaved = false
   }
 
-  return { syncedSecondary, extendedTableSaved }
+  return {
+    stationsSaved: true,
+    profileTableSaved,
+    separatedColumnsSaved: profileTableSaved,
+    syncedSecondary: false,
+    extendedTableSaved: profileTableSaved,
+    needsMigrationSql: !profileTableSaved,
+    warning: profileTableSaved ? null : "Extended c2b_station_settings table SQL not applied yet.",
+  }
 }
 
 /**
