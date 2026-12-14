@@ -112,6 +112,146 @@ export async function POST(request: NextRequest) {
     const formattedPhone = formatPhoneNumber(String(phone))
     const accountRef = String(account || `WEB-${Date.now()}`).slice(0, 24)
     const txDesc = String(description || "AlphaEnergy Fuel Payment").slice(0, 40)
+    const numericStationId = station_id ? Number(station_id) : 1
+
+    // 1. Check if the selected station has saved Daraja credentials in primary Supabase `stations`
+    const primaryDb = getPrimaryDbClient()
+    if (primaryDb) {
+      try {
+        const { data: stationCfg } = await primaryDb
+          .from("stations")
+          .select(
+            "station_id, station_name, mpesa_till_number, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret"
+          )
+          .eq("station_id", numericStationId)
+          .maybeSingle()
+
+        const cKey = String(stationCfg?.mpesa_consumer_key || "").trim()
+        const cSec = String(stationCfg?.mpesa_consumer_secret || "").trim()
+        const shortCode = String(stationCfg?.mpesa_shortcode || stationCfg?.mpesa_till_number || "").trim()
+        const passkey = String(stationCfg?.mpesa_passkey || "").trim()
+        const tillNumber = String(stationCfg?.mpesa_till_number || shortCode).trim()
+
+        if (cKey && cSec && shortCode && passkey) {
+          let environment = "production"
+          let txType = "CustomerBuyGoodsOnline"
+          let callbackUrl = `https://energy-web-app-sage.vercel.app/api/pay/stk-callback?station_id=${numericStationId}`
+
+          try {
+            const { data: extCfg } = await primaryDb
+              .from("c2b_station_settings")
+              .select("daraja_environment, c2b_channel, transaction_type, stk_callback_url")
+              .eq("station_id", numericStationId)
+              .maybeSingle()
+            if (extCfg) {
+              if (extCfg.daraja_environment === "sandbox") environment = "sandbox"
+              if (extCfg.transaction_type) txType = String(extCfg.transaction_type)
+              else if (extCfg.c2b_channel === "paybill") txType = "CustomerPayBillOnline"
+              if (extCfg.stk_callback_url) callbackUrl = String(extCfg.stk_callback_url)
+            }
+          } catch {
+            // Optional extended settings table not created yet
+          }
+
+          const baseUrl =
+            environment === "production"
+              ? "https://api.safaricom.co.ke"
+              : "https://sandbox.safaricom.co.ke"
+
+          const basic = Buffer.from(`${cKey}:${cSec}`).toString("base64")
+          const tokenResp = await fetch(
+            `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
+            { headers: { Authorization: `Basic ${basic}` }, cache: "no-store" }
+          )
+          const tokenJson = await safeParseJson(tokenResp)
+          const accessToken = tokenJson.access_token as string | undefined
+
+          if (!accessToken) {
+            return NextResponse.json(
+              {
+                success: false,
+                message:
+                  (tokenJson.errorMessage as string) ||
+                  `Daraja OAuth failed for ${stationCfg?.station_name || "station"}`,
+              },
+              { status: 401 }
+            )
+          }
+
+          const now = new Date()
+          const nairobi = new Date(now.getTime() + 3 * 3600 * 1000)
+          const timestamp = nairobi.toISOString().replace(/\D/g, "").slice(0, 14)
+          const password = Buffer.from(`${shortCode}${passkey}${timestamp}`).toString("base64")
+
+          const stkResp = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              BusinessShortCode: shortCode,
+              Password: password,
+              Timestamp: timestamp,
+              TransactionType: txType,
+              Amount: numericAmount,
+              PartyA: formattedPhone,
+              PartyB: txType === "CustomerPayBillOnline" ? shortCode : tillNumber,
+              PhoneNumber: formattedPhone,
+              CallBackURL: callbackUrl,
+              AccountReference: accountRef.slice(0, 12),
+              TransactionDesc: txDesc.slice(0, 13),
+            }),
+          })
+          const stkJson = await safeParseJson(stkResp)
+          const checkoutId = stkJson.CheckoutRequestID as string | undefined
+          const merchantId = stkJson.MerchantRequestID as string | undefined
+
+          if (stkJson.ResponseCode === "0" && checkoutId) {
+            try {
+              await primaryDb.from("mpesa_transactions").upsert(
+                {
+                  checkout_request_id: checkoutId,
+                  merchant_request_id: merchantId || checkoutId,
+                  phone: formattedPhone,
+                  amount: numericAmount,
+                  account_ref: accountRef,
+                  station_id: numericStationId,
+                  status: "pending",
+                },
+                { onConflict: "checkout_request_id" }
+              )
+            } catch {
+              // ignore mirror errors
+            }
+
+            return NextResponse.json({
+              success: true,
+              message: (stkJson.CustomerMessage as string) || "STK Push sent via station Daraja credentials!",
+              checkoutRequestId: checkoutId,
+              merchantRequestId: merchantId,
+              phone: formattedPhone,
+              amount: numericAmount,
+              stationId: numericStationId,
+              source: "station_db_credentials",
+            })
+          }
+
+          return NextResponse.json(
+            {
+              success: false,
+              message:
+                (stkJson.errorMessage as string) ||
+                (stkJson.ResponseDescription as string) ||
+                "Station Daraja STK Push rejected",
+            },
+            { status: 400 }
+          )
+        }
+      } catch {
+        // Fallback to edge host if direct lookup fails
+      }
+    }
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 25000)
@@ -205,6 +345,33 @@ export async function GET(request: NextRequest) {
         { success: false, message: "checkoutRequestId is required" },
         { status: 400 }
       )
+    }
+
+    // Check primary DB first (fast path for station-saved Daraja STK transactions)
+    const primaryFastDb = getPrimaryDbClient()
+    if (primaryFastDb) {
+      try {
+        const { data: localTx } = await primaryFastDb
+          .from("mpesa_transactions")
+          .select("status, mpesa_receipt, mpesa_receipt_number, result_desc, amount, completed_at")
+          .eq("checkout_request_id", checkoutRequestId)
+          .maybeSingle()
+        if (localTx && localTx.status && localTx.status !== "pending") {
+          const code = localTx.status === "completed" || localTx.status === "success" ? 0 : localTx.status === "cancelled" ? 1032 : 1
+          return NextResponse.json({
+            success: code === 0,
+            resultCode: code,
+            resultDesc: localTx.result_desc || (code === 0 ? "Payment confirmed" : "Transaction ended"),
+            checkoutRequestId,
+            amount: localTx.amount ?? null,
+            mpesaReceiptNumber: localTx.mpesa_receipt_number || localTx.mpesa_receipt || null,
+            transactionDate: localTx.completed_at ?? null,
+            status: code === 0 ? "completed" : "failed",
+          })
+        }
+      } catch {
+        // Fall through to edge status check
+      }
     }
 
     const response = await fetch(

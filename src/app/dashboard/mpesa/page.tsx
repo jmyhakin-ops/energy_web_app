@@ -772,6 +772,12 @@ export default function MpesaPage() {
                 Live C2B Feed <ArrowUpRight className="w-3.5 h-3.5" />
               </Link>
               <Link
+                href="/dashboard/settings?tab=c2b"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition"
+              >
+                <Radio className="w-3.5 h-3.5" /> Daraja &amp; C2B Setup
+              </Link>
+              <Link
                 href="/dashboard/mpesa-report"
                 className="px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
               >
