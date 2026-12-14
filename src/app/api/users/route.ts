@@ -3,7 +3,6 @@ import { createClient } from "@supabase/supabase-js"
 import bcrypt from "bcryptjs"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import {
-  escapeLikeWildcards,
   requireAuthenticatedApi,
 } from "@/lib/server-auth"
 
@@ -64,9 +63,9 @@ export async function POST(request: NextRequest) {
     const roleId = Number(body.role_id || 2)
     const isEditing = Boolean(body.user_id && body.user_id > 0)
 
-    if (!fullName || cleanUsername.length < 2) {
+    if (!fullName || cleanUsername.length < 2 || cleanUsername.includes("%") || cleanUsername.includes("*")) {
       return NextResponse.json(
-        { success: false, error: "Full name and valid username (min 2 chars) are required" },
+        { success: false, error: "Full name and valid username (min 2 chars, no % or *) are required" },
         { status: 400 }
       )
     }
@@ -87,15 +86,15 @@ export async function POST(request: NextRequest) {
     let dupQ = db
       .from("users_new")
       .select("user_id, username")
-      .ilike("username", escapeLikeWildcards(cleanUsername))
+      .ilike("username", cleanUsername)
     if (isEditing && body.user_id) {
       dupQ = dupQ.neq("user_id", body.user_id)
     }
-    const { data: dupRows, error: dupErr } = await dupQ.limit(1)
+    const { data: dupRows, error: dupErr } = await dupQ.limit(10)
     if (dupErr) {
       return NextResponse.json({ success: false, error: dupErr.message }, { status: 500 })
     }
-    if (dupRows && dupRows.length > 0) {
+    if ((dupRows || []).some((r) => String(r.username || "").trim().toLowerCase() === cleanUsername)) {
       return NextResponse.json(
         { success: false, error: `Username "@${cleanUsername}" already exists in schema "${targetSchema}"` },
         { status: 409 }

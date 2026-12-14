@@ -98,6 +98,22 @@ export default function LoginPage() {
   const [schemaDraft, setSchemaDraft] = useState("public")
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const urlSchema = params.get("db") || params.get("schema")
+    if (urlSchema && urlSchema.trim()) {
+      const cleanUrlSchema = sanitizeDbSchema(urlSchema)
+      const current = getActiveDbSchema()
+      setActiveDbSchema(cleanUrlSchema)
+      setDbSchema(cleanUrlSchema)
+      setSchemaDraft(cleanUrlSchema)
+      if (cleanUrlSchema !== current) {
+        params.delete("db")
+        params.delete("schema")
+        const qs = params.toString()
+        window.location.replace(`/login${qs ? `?${qs}` : ""}`)
+      }
+      return
+    }
     const active = getActiveDbSchema()
     setDbSchema(active)
     setSchemaDraft(active)
@@ -555,6 +571,30 @@ export default function LoginPage() {
                     <p className="text-xs text-[#475569] font-medium -mt-1">
                       Sign in to continue to <strong className="text-[#0A224E]">AlphaPlus Fuel Station POS</strong>
                     </p>
+
+                    {/* Prominent Active Customer / Station Database Switcher */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSchemaDraft(dbSchema)
+                        setShowSchemaModal(true)
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                        dbSchema !== "public"
+                          ? "bg-[#EFF6FF] border-[#2563EB] text-[#0A224E]"
+                          : "bg-[#F8FBFF] border-[#BFDBFE] text-slate-700 hover:border-[#2563EB]"
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 text-xs font-bold truncate">
+                        <Database className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                        <span>
+                          Customer DB: <strong className="font-mono text-[#0A224E]">{dbSchema}</strong>
+                        </span>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-white border border-[#93C5FD] text-[10px] font-extrabold text-[#1D4ED8] shrink-0">
+                        Switch
+                      </span>
+                    </button>
 
                     {/* Error Banner */}
                     {formError && (

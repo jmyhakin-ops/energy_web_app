@@ -382,19 +382,38 @@ export function TenantDatabaseTab() {
             </div>
           </div>
 
-          {/* Isolated Webhook & Callback Preview for This Tenant */}
-          <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#86EFAC] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-            <div className="text-[#14532D] font-semibold">
-              Isolated C2B Webhook URL: <code className="font-mono font-bold">https://energy-web-app-sage.vercel.app/api/pay/c2b-confirm?station_id=1&amp;schema={cleanSlug}</code>
+          {/* Isolated Webhook & Direct Customer Login URL Preview for This Tenant */}
+          <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-[#86EFAC] space-y-2 text-[11px]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-[#14532D] font-semibold">
+                Direct Customer Login Link: <code className="font-mono font-bold">https://energy-web-app-sage.vercel.app/login?db={cleanSlug}</code>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `https://energy-web-app-sage.vercel.app/login?db=${cleanSlug}`
+                  )
+                  toast.success("Login Link Copied", `Opens Login straight on schema "${cleanSlug}"`)
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-[#86EFAC] font-extrabold text-[#15803D] hover:bg-emerald-50 shrink-0"
+              >
+                <Copy className="w-3 h-3" /> Copy Login Link
+              </button>
             </div>
-            <a
-              href="https://supabase.com/dashboard"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-extrabold text-[#15803D] hover:underline shrink-0"
-            >
-              Open Supabase <ExternalLink className="w-3 h-3" />
-            </a>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-[#BBF7D0]">
+              <div className="text-[#14532D] font-semibold">
+                Isolated C2B Webhook URL: <code className="font-mono font-bold">https://energy-web-app-sage.vercel.app/api/pay/c2b-confirm?station_id=1&amp;schema={cleanSlug}</code>
+              </div>
+              <a
+                href="https://supabase.com/dashboard"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-extrabold text-[#15803D] hover:underline shrink-0"
+              >
+                Open Supabase <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
           </div>
 
           {/* Compact Scrollable SQL Output */}

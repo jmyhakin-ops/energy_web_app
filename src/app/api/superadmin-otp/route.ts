@@ -5,7 +5,6 @@ import crypto from "crypto"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import {
   checkSlidingRateLimit,
-  escapeLikeWildcards,
   getClientIp,
 } from "@/lib/server-auth"
 
@@ -65,10 +64,12 @@ export async function POST(request: NextRequest) {
     const { data: users } = await db
       .from("users_new")
       .select("user_id, username, password_hash, role_id, is_active")
-      .ilike("username", escapeLikeWildcards(username))
-      .limit(1)
+      .ilike("username", username)
+      .limit(10)
 
-    const user = users?.[0]
+    const user = (users || []).find(
+      (u) => String(u.username || "").trim().toLowerCase() === username.toLowerCase()
+    )
     if (!user || user.is_active === false || (user.role_id !== 1 && user.role_id !== 5)) {
       return NextResponse.json(
         { success: false, error: "Invalid Super Admin credentials" },

@@ -6,7 +6,6 @@ import { sanitizeDbSchema } from '@/lib/supabase'
 import {
   attachSessionCookie,
   checkSlidingRateLimit,
-  escapeLikeWildcards,
   getClientIp,
   signSessionToken,
 } from '@/lib/server-auth'
@@ -34,13 +33,13 @@ export async function POST(req: NextRequest) {
     if (!username || !password) {
       return NextResponse.json({ success: false, error: 'Username and password are required' }, { status: 400 })
     }
-    if (username.length > 80 || password.length > 128) {
+    if (username.length > 80 || password.length > 128 || username.includes('%') || username.includes('*')) {
       return NextResponse.json({ success: false, error: 'Invalid credentials format' }, { status: 400 })
     }
 
     // Brute-force login rate limiter (max 10 attempts per 5 mins per IP + username)
     const clientIp = getClientIp(req)
-    const rate = checkSlidingRateLimit(`login:${clientIp}:${username.toLowerCase()}`, 10, 5 * 60 * 1000)
+    const rate = checkSlidingRateLimit(`login:${clientIp}:${rawSchema}:${username.toLowerCase()}`, 10, 5 * 60 * 1000)
     if (!rate.allowed) {
       return NextResponse.json(
         { success: false, error: `Too many failed login attempts. Try again in ${rate.retryAfterSec}s.` },
@@ -50,15 +49,33 @@ export async function POST(req: NextRequest) {
 
     const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: rawSchema } })
 
-    // Query users_new table escaping SQL LIKE wildcards (`%`, `_`, `\`)
+    // Query users_new table cleanly (supports underscores like admin_rivah + exact case-insensitive verification)
     const { data: users, error } = await supabase
       .from('users_new')
       .select('user_id, full_name, username, password_hash, role_id, is_active, mobile_no, role:user_roles(role_name)')
-      .ilike('username', escapeLikeWildcards(username))
-      .limit(5)
+      .ilike('username', username)
+      .limit(10)
 
     if (error) {
-      console.error('Supabase query error:', error.code || 'DB_ERR')
+      console.error('Supabase query error:', error.code || error.message || 'DB_ERR')
+      if (error.code === 'PGRST106' || (error.message || '').toLowerCase().includes('schema must be one of the following')) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Schema "${rawSchema}" is not exposed in Supabase yet. Go to Supabase -> Project Settings -> Data API -> Exposed schemas, add "${rawSchema}", and Save.`,
+          },
+          { status: 400 }
+        )
+      }
+      if (error.code === '3F000' || error.code === '42P01') {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Tables for schema "${rawSchema}" were not found. Run the SQL script from Settings -> New Customer DB in Supabase SQL Editor first.`,
+          },
+          { status: 400 }
+        )
+      }
       return NextResponse.json({ success: false, error: 'Database error occurred' }, { status: 500 })
     }
 
@@ -67,7 +84,16 @@ export async function POST(req: NextRequest) {
     )
 
     if (!user) {
-      return NextResponse.json({ success: false, error: 'Invalid username or password' }, { status: 401 })
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            rawSchema === 'public'
+              ? 'Invalid username or password (currently on DB: "public" — click DB Switcher if this account belongs to a new customer schema)'
+              : `Invalid username or password in schema "${rawSchema}"`,
+        },
+        { status: 401 }
+      )
     }
 
     if (user.is_active === false) {

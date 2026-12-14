@@ -502,8 +502,9 @@ CREATE TABLE IF NOT EXISTS "${s}".app_licenses (
 );
 
 -- 8. Default Admin Account for New Customer (change password after first sign-in!)
--- Default PIN/Password uses standard pgcrypto bcrypt hash of: ${sqlEscape(input.adminPassword || "123456")}
+-- Uses pgcrypto from either public or Supabase extensions schema
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+SET search_path TO "${s}", public, extensions;
 INSERT INTO "${s}".users_new (full_name, username, password_hash, role_id, is_active)
 VALUES (
   '${adminName}',
@@ -513,6 +514,7 @@ VALUES (
   true
 )
 ON CONFLICT (username) DO NOTHING;
+RESET search_path;
 
 -- Bind initial admin cleanly to Station #1 inside "${s}".attendant_stations
 INSERT INTO "${s}".attendant_stations (
