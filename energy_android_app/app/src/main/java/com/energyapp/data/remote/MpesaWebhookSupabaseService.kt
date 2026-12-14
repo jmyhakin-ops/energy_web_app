@@ -1,6 +1,7 @@
 package com.energyapp.data.remote
 
 import android.util.Log
+import com.energyapp.BuildConfig
 import com.google.gson.GsonBuilder
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +91,9 @@ class MpesaWebhookSupabaseService @Inject constructor() {
         val loggingInterceptor = HttpLoggingInterceptor { message ->
             Log.d(TAG, "HTTP: $message")
         }.apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            redactHeader("apikey")
+            redactHeader("Authorization")
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
 
         val authInterceptor = Interceptor { chain ->

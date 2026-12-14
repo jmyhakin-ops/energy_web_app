@@ -1,6 +1,7 @@
 package com.energyapp.data.remote
 
 import android.util.Log
+import com.energyapp.BuildConfig
 import com.google.gson.GsonBuilder
 import com.google.gson.annotations.SerializedName
 import com.energyapp.util.MpesaConfig
@@ -164,7 +165,9 @@ class MpesaBackendService @Inject constructor() {
         val loggingInterceptor = HttpLoggingInterceptor { message ->
             Log.d(TAG, "HTTP: $message")
         }.apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            redactHeader("apikey")
+            redactHeader("Authorization")
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
 
         // ⚡ ULTRA FAST HTTP CLIENT - Optimized timeouts for speed
@@ -212,7 +215,7 @@ class MpesaBackendService @Inject constructor() {
     suspend fun initiateStkPush(request: MpesaStkRequest): MpesaStkResponse {
         return try {
             Log.d(TAG, "🚀 Initiating STK Push via Supabase Edge Functions...")
-            Log.d(TAG, "📱 Phone: ${request.phone}, Amount: ${request.amount}")
+            Log.d(TAG, "📱 Target: ***${request.phone.takeLast(4)}, Amount: ${request.amount}")
 
             // Removed Supabase Headers
             val response = api.initiateStkPush(request)

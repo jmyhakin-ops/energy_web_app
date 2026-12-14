@@ -1,6 +1,7 @@
 package com.energyapp.data.remote
 
 import android.util.Log
+import com.energyapp.BuildConfig
 import com.energyapp.data.remote.models.*
 import com.energyapp.util.PreferencesManager
 import com.google.gson.GsonBuilder
@@ -683,7 +684,9 @@ class SupabaseApiService @Inject constructor(
         val loggingInterceptor = HttpLoggingInterceptor { message ->
             Log.d(TAG, "HTTP: $message")
         }.apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            redactHeader("apikey")
+            redactHeader("Authorization")
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
 
         val authInterceptor = Interceptor { chain ->
@@ -780,8 +783,7 @@ class SupabaseApiService @Inject constructor(
             )
             Result.success(userResponse)
         } catch (e: Exception) {
-            Log.e(TAG, "❌ Login failed - ${e.message}")
-            e.printStackTrace()
+            Log.e(TAG, "❌ Login failed")
             Result.failure(Exception("Login failed: ${e.message}"))
         }
     }
@@ -796,13 +798,17 @@ class SupabaseApiService @Inject constructor(
                 hashedPassword.startsWith("$2") -> BCrypt.checkpw(plainPassword, hashedPassword)
                 hashedPassword.length == 64 -> {
                     val digest = MessageDigest.getInstance("SHA-256").digest(plainPassword.toByteArray(Charsets.UTF_8))
-                    val hex = digest.joinToString("") { "%02x".format(it) }
-                    hex.equals(hashedPassword, ignoreCase = true)
+                    val hexBytes = digest.joinToString("") { "%02x".format(it) }.lowercase().toByteArray(Charsets.UTF_8)
+                    val targetBytes = hashedPassword.lowercase().toByteArray(Charsets.UTF_8)
+                    MessageDigest.isEqual(hexBytes, targetBytes)
                 }
-                else -> plainPassword == hashedPassword
+                else -> {
+                    Log.w(TAG, "⚠️ Rejected unhashed password format")
+                    false
+                }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "❌ Password validation error: ${e.message}")
+            Log.e(TAG, "❌ Password validation error")
             false
         }
     }
@@ -828,7 +834,7 @@ class SupabaseApiService @Inject constructor(
             }
 
             if (matchedUser == null) {
-                Log.e(TAG, "❌ No attendant found with PIN: $pin")
+                Log.w(TAG, "❌ Attendant PIN verification failed")
                 return@withContext Result.failure(Exception("Invalid PIN. Please try again."))
             }
 

@@ -134,6 +134,29 @@ class LoginViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
+    private var failedAttempts = 0
+    private var lockoutUntilMs = 0L
+
+    private fun checkBruteForceLock(): Boolean {
+        val now = System.currentTimeMillis()
+        if (lockoutUntilMs > now) {
+            val sec = ((lockoutUntilMs - now) / 1000L).coerceAtLeast(1L)
+            _uiState.value = _uiState.value.copy(
+                error = "Too many failed attempts. Wait ${sec}s before retrying."
+            )
+            return true
+        }
+        return false
+    }
+
+    private fun recordFailedAttempt() {
+        failedAttempts += 1
+        if (failedAttempts >= 5) {
+            lockoutUntilMs = System.currentTimeMillis() + 30_000L
+            failedAttempts = 0
+        }
+    }
+
     init {
         viewModelScope.launch {
             preferencesManager.lockoutReason.collect { reason ->
@@ -202,6 +225,7 @@ class LoginViewModel @Inject constructor(
     }
 
     fun loginWithPin() {
+        if (checkBruteForceLock()) return
         val pin = _uiState.value.pin
 
         if (pin.length != 4) {
@@ -223,6 +247,8 @@ class LoginViewModel @Inject constructor(
                 val result = apiService.loginWithPin(pin)
                 
                 if (result.isSuccess) {
+                    failedAttempts = 0
+                    lockoutUntilMs = 0L
                     val user = result.getOrThrow()
                     
                     val permissions = RolePermissions.getPermissionsForRole(
@@ -250,6 +276,7 @@ class LoginViewModel @Inject constructor(
                         pin = ""
                     )
                 } else {
+                    recordFailedAttempt()
                     val errorMsg = result.exceptionOrNull()?.message 
                         ?: "Invalid PIN. Please try again."
                     
@@ -274,6 +301,7 @@ class LoginViewModel @Inject constructor(
     }
 
     fun login() {
+        if (checkBruteForceLock()) return
         val username = _uiState.value.username.trim()
         val password = _uiState.value.password
 
@@ -305,17 +333,11 @@ class LoginViewModel @Inject constructor(
             )
 
             try {
-                println("🔐 DEBUG: Starting login for username: $username")
-                
                 val result = apiService.login(username, password)
-                
-                println("🔐 DEBUG: Login result - isSuccess: ${result.isSuccess}")
-                if (result.exceptionOrNull() != null) {
-                    println("🔐 DEBUG: Exception: ${result.exceptionOrNull()?.message}")
-                    result.exceptionOrNull()?.printStackTrace()
-                }
 
                 if (result.isSuccess) {
+                    failedAttempts = 0
+                    lockoutUntilMs = 0L
                     val user = result.getOrThrow()
                     
                     // Get permissions based on role
@@ -347,6 +369,7 @@ class LoginViewModel @Inject constructor(
                         password = ""
                     )
                 } else {
+                    recordFailedAttempt()
                     val errorMsg = result.exceptionOrNull()?.message 
                         ?: "Invalid username or password. Please try again."
                     

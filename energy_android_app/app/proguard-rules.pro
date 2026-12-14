@@ -38,3 +38,16 @@
 -keepclassmembernames class kotlinx.** {
     volatile <fields>;
 }
+
+# Security Hardening: Strip debug/verbose Logcat calls and obfuscate release package hierarchy
+-repackageclasses 'o'
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
+# BCrypt & Hilt serialization safety
+-keep class org.mindrot.jbcrypt.** { *; }
+-keep class com.energyapp.data.remote.models.** { *; }
