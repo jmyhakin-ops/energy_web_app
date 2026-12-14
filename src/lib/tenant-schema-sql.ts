@@ -514,6 +514,16 @@ VALUES (
 )
 ON CONFLICT (username) DO NOTHING;
 
+-- Bind initial admin cleanly to Station #1 inside "${s}".attendant_stations
+INSERT INTO "${s}".attendant_stations (
+  attendant_id, station_id, station_role, can_view_own_sales, can_process_sales, can_manage_shift, is_primary_station, is_active
+)
+SELECT u.user_id, st.station_id, 'station_admin', true, true, true, true, true
+FROM "${s}".users_new u
+CROSS JOIN "${s}".stations st
+WHERE u.username = '${adminUser}'
+ON CONFLICT (attendant_id, station_id) DO NOTHING;
+
 -- 9. Permissions & Row-Level Policies for Supabase API (anon + authenticated + service_role)
 GRANT USAGE ON SCHEMA "${s}" TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA "${s}" TO anon, authenticated, service_role;

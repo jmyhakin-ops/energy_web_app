@@ -2,6 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
+import { sanitizeDbSchema } from '@/lib/supabase'
+import {
+  attachSessionCookie,
+  checkSlidingRateLimit,
+  escapeLikeWildcards,
+  getClientIp,
+  signSessionToken,
+} from '@/lib/server-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,11 +24,9 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
-    const rawSchema = String(
-      body.schema || req.headers.get('x-db-schema') || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA || 'public'
-    ).trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'public'
-
-    const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: rawSchema } })
+    const rawSchema = sanitizeDbSchema(
+      String(body.schema || req.headers.get('x-db-schema') || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA || 'public')
+    )
 
     const username = body.username ? String(body.username).trim() : ''
     const password = body.password ? String(body.password) : ''
@@ -28,37 +34,58 @@ export async function POST(req: NextRequest) {
     if (!username || !password) {
       return NextResponse.json({ success: false, error: 'Username and password are required' }, { status: 400 })
     }
+    if (username.length > 80 || password.length > 128) {
+      return NextResponse.json({ success: false, error: 'Invalid credentials format' }, { status: 400 })
+    }
 
-    // Query users_new table for the user
+    // Brute-force login rate limiter (max 10 attempts per 5 mins per IP + username)
+    const clientIp = getClientIp(req)
+    const rate = checkSlidingRateLimit(`login:${clientIp}:${username.toLowerCase()}`, 10, 5 * 60 * 1000)
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Too many failed login attempts. Try again in ${rate.retryAfterSec}s.` },
+        { status: 429 }
+      )
+    }
+
+    const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema: rawSchema } })
+
+    // Query users_new table escaping SQL LIKE wildcards (`%`, `_`, `\`)
     const { data: users, error } = await supabase
       .from('users_new')
       .select('user_id, full_name, username, password_hash, role_id, is_active, mobile_no, role:user_roles(role_name)')
-      .ilike('username', username)
-      .limit(1)
+      .ilike('username', escapeLikeWildcards(username))
+      .limit(5)
 
     if (error) {
-      console.error('Supabase query error:', error)
+      console.error('Supabase query error:', error.code || 'DB_ERR')
       return NextResponse.json({ success: false, error: 'Database error occurred' }, { status: 500 })
     }
 
-    if (!users || users.length === 0) {
+    const user = (users || []).find(
+      (u) => String(u.username || '').trim().toLowerCase() === username.toLowerCase()
+    )
+
+    if (!user) {
       return NextResponse.json({ success: false, error: 'Invalid username or password' }, { status: 401 })
     }
-
-    const user = users[0]
 
     if (user.is_active === false) {
       return NextResponse.json({ success: false, error: 'This account has been disabled. Please contact your administrator.' }, { status: 403 })
     }
 
-    // Verify hashed password (supports BCrypt primary and legacy 64-hex SHA-256)
+    // Verify hashed password (supports BCrypt primary and constant-time 64-hex SHA-256 fallback)
     const storedHash = String(user.password_hash || '')
     let isPasswordValid = false
     if (storedHash.startsWith('$2')) {
       isPasswordValid = await bcrypt.compare(password, storedHash)
     } else if (/^[0-9a-f]{64}$/i.test(storedHash)) {
-      const sha256 = crypto.createHash('sha256').update(password).digest('hex')
-      isPasswordValid = sha256.toLowerCase() === storedHash.toLowerCase()
+      const sha256Hex = crypto.createHash('sha256').update(password).digest('hex').toLowerCase()
+      const storedBuf = Buffer.from(storedHash.toLowerCase(), 'utf8')
+      const computedBuf = Buffer.from(sha256Hex, 'utf8')
+      if (storedBuf.length === computedBuf.length) {
+        isPasswordValid = crypto.timingSafeEqual(storedBuf, computedBuf)
+      }
     }
     if (!isPasswordValid) {
       return NextResponse.json({ success: false, error: 'Invalid username or password' }, { status: 401 })
@@ -73,9 +100,19 @@ export async function POST(req: NextRequest) {
       6: 'Director'
     }
 
-    const roleName = (user as any).role?.role_name || roleMap[user.role_id] || 'User'
+    const roleRel = (user as { role?: { role_name?: string } | Array<{ role_name?: string }> }).role
+    const resolvedRole = Array.isArray(roleRel) ? roleRel[0]?.role_name : roleRel?.role_name
+    const roleName = resolvedRole || roleMap[user.role_id] || 'User'
 
-    return NextResponse.json({
+    const sessionToken = await signSessionToken({
+      uid: user.user_id,
+      usr: user.username,
+      rid: user.role_id,
+      rname: roleName,
+      schema: rawSchema,
+    })
+
+    const response = NextResponse.json({
       success: true,
       user: {
         id: user.user_id,
@@ -84,10 +121,12 @@ export async function POST(req: NextRequest) {
         roleId: user.role_id,
         roleName: roleName,
         mobile: user.mobile_no,
+        schema: rawSchema,
       }
     })
-  } catch (err: any) {
-    console.error('Unhandled login error:', err)
+    attachSessionCookie(response, sessionToken)
+    return response
+  } catch {
     return NextResponse.json({ success: false, error: 'An unexpected server error occurred' }, { status: 500 })
   }
 }

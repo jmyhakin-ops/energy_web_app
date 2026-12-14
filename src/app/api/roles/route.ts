@@ -1,28 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { sanitizeDbSchema } from '@/lib/supabase'
+import { requireAuthenticatedApi } from '@/lib/server-auth'
 
-// Initialize Supabase client
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+function getRolesDb(schema = 'public') {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    if (!supabaseUrl || !supabaseServiceKey) return null
+    return createClient(supabaseUrl, supabaseServiceKey, { db: { schema: sanitizeDbSchema(schema) } })
+}
 
-// Create client with generic types disabled for flexibility
-const supabase = supabaseUrl && supabaseServiceKey
-    ? createClient(supabaseUrl, supabaseServiceKey)
-    : null
-
-// GET - Fetch all roles from database
-export async function GET() {
+// GET - Fetch all roles from database (authenticated)
+export async function GET(request: NextRequest) {
     try {
+        const auth = await requireAuthenticatedApi(request)
+        if (!auth.ok) {
+            return NextResponse.json({ success: false, error: auth.message }, { status: auth.status })
+        }
+
+        const schema = sanitizeDbSchema(request.headers.get('x-db-schema') || auth.session.schema)
+        const supabase = getRolesDb(schema)
         if (!supabase) {
-            // Return default roles if database not configured
             return NextResponse.json({
                 success: true,
                 data: [
-                    { role_id: 1, role_name: 'Super Admin' },
-                    { role_id: 2, role_name: 'Admin' },
+                    { role_id: 1, role_name: 'Admin' },
+                    { role_id: 2, role_name: 'Pump Attendant' },
                     { role_id: 3, role_name: 'Manager' },
                     { role_id: 4, role_name: 'Supervisor' },
-                    { role_id: 5, role_name: 'Pump Attendant' },
+                    { role_id: 5, role_name: 'Super Admin' },
                 ],
                 message: 'Using default roles (database not configured)'
             })
@@ -35,28 +41,34 @@ export async function GET() {
 
         if (error) {
             console.error('Error fetching roles:', error)
-            return NextResponse.json({ success: false, error: error.message }, { status: 500 })
+            return NextResponse.json({ success: false, error: 'Failed to load roles' }, { status: 500 })
         }
 
         return NextResponse.json({ success: true, data })
 
-    } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-        console.error('API Error:', error)
-        return NextResponse.json({ success: false, error: errorMessage }, { status: 500 })
+    } catch {
+        return NextResponse.json({ success: false, error: 'Failed to fetch roles' }, { status: 500 })
     }
 }
 
-// POST - Create a new role
+// POST - Create a new role (Admin required)
 export async function POST(request: NextRequest) {
     try {
+        const auth = await requireAuthenticatedApi(request, { requireAdmin: true })
+        if (!auth.ok) {
+            return NextResponse.json({ success: false, error: auth.message }, { status: auth.status })
+        }
+
         const body = await request.json()
         const { role_name } = body
+        const cleanRoleName = String(role_name || '').trim()
 
-        if (!role_name) {
+        if (!cleanRoleName) {
             return NextResponse.json({ success: false, error: 'Role name is required' }, { status: 400 })
         }
 
+        const schema = sanitizeDbSchema(request.headers.get('x-db-schema') || auth.session.schema)
+        const supabase = getRolesDb(schema)
         if (!supabase) {
             return NextResponse.json({ success: false, error: 'Database not configured' }, { status: 500 })
         }
@@ -65,8 +77,8 @@ export async function POST(request: NextRequest) {
         const { data: existing } = await supabase
             .from('user_roles')
             .select('role_id')
-            .eq('role_name', role_name as string)
-            .single()
+            .eq('role_name', cleanRoleName)
+            .maybeSingle()
 
         if (existing) {
             return NextResponse.json({ success: false, error: 'Role already exists' }, { status: 400 })
@@ -74,7 +86,7 @@ export async function POST(request: NextRequest) {
 
         const { data, error } = await supabase
             .from('user_roles')
-            .insert([{ role_name: role_name as string }])
+            .insert([{ role_name: cleanRoleName }])
             .select()
             .single()
 
@@ -92,9 +104,14 @@ export async function POST(request: NextRequest) {
     }
 }
 
-// PUT - Update a role
+// PUT - Update a role (Admin required)
 export async function PUT(request: NextRequest) {
     try {
+        const auth = await requireAuthenticatedApi(request, { requireAdmin: true })
+        if (!auth.ok) {
+            return NextResponse.json({ success: false, error: auth.message }, { status: auth.status })
+        }
+
         const body = await request.json()
         const { role_id, role_name } = body
 
@@ -103,10 +120,12 @@ export async function PUT(request: NextRequest) {
         }
 
         // Prevent editing Super Admin role
-        if (role_id === 1) {
-            return NextResponse.json({ success: false, error: 'Cannot modify Super Admin role' }, { status: 403 })
+        if (role_id === 1 || role_id === 5) {
+            return NextResponse.json({ success: false, error: 'Cannot modify core system Admin role' }, { status: 403 })
         }
 
+        const schema = sanitizeDbSchema(request.headers.get('x-db-schema') || auth.session.schema)
+        const supabase = getRolesDb(schema)
         if (!supabase) {
             return NextResponse.json({ success: false, error: 'Database not configured' }, { status: 500 })
         }
@@ -132,9 +151,14 @@ export async function PUT(request: NextRequest) {
     }
 }
 
-// DELETE - Delete a role (only non-system roles)
+// DELETE - Delete a role (only non-system roles, Admin required)
 export async function DELETE(request: NextRequest) {
     try {
+        const auth = await requireAuthenticatedApi(request, { requireAdmin: true })
+        if (!auth.ok) {
+            return NextResponse.json({ success: false, error: auth.message }, { status: auth.status })
+        }
+
         const { searchParams } = new URL(request.url)
         const roleId = searchParams.get('role_id')
 
@@ -152,6 +176,8 @@ export async function DELETE(request: NextRequest) {
             }, { status: 403 })
         }
 
+        const schema = sanitizeDbSchema(request.headers.get('x-db-schema') || auth.session.schema)
+        const supabase = getRolesDb(schema)
         if (!supabase) {
             return NextResponse.json({ success: false, error: 'Database not configured' }, { status: 500 })
         }

@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react"
 import Link from "next/link"
-import bcrypt from "bcryptjs"
 import {
   Users,
   UserPlus,
@@ -51,7 +50,7 @@ import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDate, getErrorMessage } from "@/lib/utils"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema, sanitizeDbSchema } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
 
@@ -138,6 +137,7 @@ interface UserFormPayload {
   nssf_number: string
   employment_date: string
   primary_station_id: number | null
+  targetSchema: string
 }
 
 type StatusFilter = "all" | "active" | "inactive" | "on_shift" | "admins" | "attendants"
@@ -145,11 +145,6 @@ type ViewMode = "both" | "cards" | "grid"
 type SortKey = "full_name" | "role" | "station" | "salary" | "sales" | "status"
 
 // ==================== CRYPTO & HELPERS ====================
-
-// BCrypt Hash function matching Web Login (/api/login) and Android POS app (BCrypt cost 12)
-async function hashPasswordBCrypt(password: string): Promise<string> {
-  return bcrypt.hash(password, 12)
-}
 
 function getQuickPinFromPhone(phone?: string | null): string | null {
   if (!phone) return null
@@ -241,11 +236,18 @@ function UserFormModal({
     nssf_number: user?.nssf_number || "",
     employment_date: user?.employment_date ? String(user.employment_date).slice(0, 10) : "",
     primary_station_id: currentPrimaryStationId ?? null,
+    targetSchema: getActiveDbSchema(),
   })
 
   const generateStrongPass = () => {
-    const num = Math.floor(1000 + Math.random() * 9000)
-    setFormData((prev) => ({ ...prev, password: `AE@${num}` }))
+    const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789@#!"
+    const arr = new Uint32Array(10)
+    window.crypto.getRandomValues(arr)
+    let pass = "AE#"
+    for (let i = 0; i < 8; i++) {
+      pass += charset[arr[i] % charset.length]
+    }
+    setFormData((prev) => ({ ...prev, password: pass }))
     setShowPassword(true)
   }
 
@@ -489,6 +491,26 @@ function UserFormModal({
                 </select>
               </div>
             </div>
+
+            {!isEditing && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  Target Customer Database Schema (Same Supabase • Isolated Tables)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={formData.targetSchema}
+                    onChange={(e) => setFormData({ ...formData, targetSchema: e.target.value })}
+                    placeholder="public or stn_eldoret"
+                    className={`${plainInputCls} font-mono text-xs sm:w-56`}
+                  />
+                  <span className="text-[11px] text-slate-500 self-center">
+                    Leave as <strong>{getActiveDbSchema()}</strong> for this workspace, or enter an isolated customer schema slug (e.g. <code>stn_eldoret</code>) to provision straight into that customer&apos;s tables.
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1033,7 +1055,12 @@ export default function UsersPage() {
 
       const [rolesRes, usersRes, stationsRes, assignRes, shiftsRes, salesRes] = await Promise.all([
         supabase.from("user_roles").select("role_id, role_name").order("role_id"),
-        supabase.from("users_new").select("*, role:user_roles(role_id, role_name)").order("full_name"),
+        supabase
+          .from("users_new")
+          .select(
+            "user_id, full_name, username, mobile_no, role_id, is_active, national_id, monthly_salary, bank_name, bank_account, kra_pin, nhif_number, nssf_number, employment_date, created_at, role:user_roles(role_id, role_name)"
+          )
+          .order("full_name"),
         supabase.from("stations").select("station_id, station_name, station_code").eq("is_active", true).order("station_name"),
         supabase
           .from("attendant_stations")
@@ -1086,28 +1113,20 @@ export default function UsersPage() {
   }, [fetchData])
 
   const handleSaveUser = async (payload: UserFormPayload) => {
-    if (!supabase) throw new Error("Database not configured")
+    const targetSchema = sanitizeDbSchema(payload.targetSchema || getActiveDbSchema())
 
-    // Check username uniqueness before mutating
-    let dupQuery = supabase
-      .from("users_new")
-      .select("user_id, username")
-      .ilike("username", payload.username)
-    if (selectedUser) {
-      dupQuery = dupQuery.neq("user_id", selectedUser.user_id)
-    }
-    const { data: dupRows, error: dupErr } = await dupQuery.limit(1)
-    if (dupErr) throw dupErr
-    if (dupRows && dupRows.length > 0) {
-      throw new Error(`Username "@${payload.username}" is already in use`)
-    }
-
-    let savedUserId = selectedUser?.user_id || null
-
-    if (selectedUser) {
-      const updateData: Record<string, unknown> = {
+    const res = await fetch("/api/users", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-db-schema": targetSchema,
+      },
+      body: JSON.stringify({
+        targetSchema,
+        user_id: selectedUser?.user_id || undefined,
         full_name: payload.full_name,
         username: payload.username,
+        password: payload.password || undefined,
         mobile_no: payload.mobile_no,
         role_id: payload.role_id,
         is_active: payload.is_active,
@@ -1119,84 +1138,21 @@ export default function UsersPage() {
         nhif_number: payload.nhif_number || null,
         nssf_number: payload.nssf_number || null,
         employment_date: payload.employment_date || null,
-      }
+        primary_station_id: payload.primary_station_id,
+      }),
+    })
 
-      if (payload.password && payload.password.trim() !== "") {
-        updateData.password_hash = await hashPasswordBCrypt(payload.password.trim())
-      }
-
-      const { error } = await supabase
-        .from("users_new")
-        .update(updateData)
-        .eq("user_id", selectedUser.user_id)
-      if (error) throw error
-
-      toast.success("Profile Updated", `${payload.full_name} has been updated`)
-    } else {
-      const hashedPassword = await hashPasswordBCrypt(payload.password.trim())
-      const { data: inserted, error } = await supabase
-        .from("users_new")
-        .insert({
-          full_name: payload.full_name,
-          username: payload.username,
-          password_hash: hashedPassword,
-          mobile_no: payload.mobile_no,
-          role_id: payload.role_id,
-          is_active: payload.is_active,
-          national_id: payload.national_id || null,
-          monthly_salary: payload.monthly_salary || 0,
-          bank_name: payload.bank_name || null,
-          bank_account: payload.bank_account || null,
-          kra_pin: payload.kra_pin || null,
-          nhif_number: payload.nhif_number || null,
-          nssf_number: payload.nssf_number || null,
-          employment_date: payload.employment_date || null,
-        })
-        .select("user_id")
-        .single()
-
-      if (error) throw error
-      savedUserId = inserted?.user_id || null
-      toast.success("Account Created", `${payload.full_name} added successfully`)
+    const json = (await res.json()) as { success?: boolean; error?: string; schema?: string }
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || "Failed to save user account")
     }
 
-    // Best-effort primary station sync without rolling back user profile
-    if (savedUserId && payload.primary_station_id) {
-      try {
-        const existingAssign = assignments.find(
-          (a) => a.attendant_id === savedUserId && a.station_id === payload.primary_station_id
-        )
-        if (!existingAssign) {
-          const roleLabel =
-            roles.find((r) => r.role_id === payload.role_id)?.role_name?.toLowerCase().includes("admin")
-              ? "station_admin"
-              : "attendant"
-          const { error: assignErr } = await supabase.from("attendant_stations").insert([
-            {
-              attendant_id: savedUserId,
-              station_id: payload.primary_station_id,
-              station_role: roleLabel,
-              is_primary_station: true,
-              is_active: true,
-              can_view_own_sales: true,
-              can_process_sales: true,
-              can_manage_shift: roleLabel !== "attendant",
-            },
-          ])
-          if (assignErr) {
-            toast.warning("User Saved, Station Link Skipped", getErrorMessage(assignErr, "Could not link station"))
-          }
-        } else if (!existingAssign.is_primary_station) {
-          await supabase
-            .from("attendant_stations")
-            .update({ is_primary_station: true })
-            .eq("id", existingAssign.id)
-        }
-      } catch (e) {
-        console.warn("Station sync warning:", e)
-      }
-    }
-
+    toast.success(
+      selectedUser ? "Profile Updated" : "Account Created Securely",
+      `${payload.full_name} saved in schema "${targetSchema}"${
+        payload.primary_station_id ? " & linked to station branch" : ""
+      }.`
+    )
     fetchData(true)
   }
 
@@ -1524,6 +1480,9 @@ export default function UsersPage() {
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                     {metrics.active} Active Staff
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-bold">
+                    Schema: {getActiveDbSchema()}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">

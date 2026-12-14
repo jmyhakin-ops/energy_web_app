@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
+import crypto from 'crypto'
+import { checkSlidingRateLimit, getClientIp } from '@/lib/server-auth'
 
 // ============================================================
 // SMS PROVIDER CONFIGURATION
@@ -51,8 +53,17 @@ export async function POST(request: NextRequest) {
         const normalizedPhone = normalizeKenyanPhone(phone)
 
         if (action === 'send') {
-            // Generate 6-digit OTP
-            const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString()
+            const clientIp = getClientIp(request)
+            const sendRate = checkSlidingRateLimit(`otp-send:${clientIp}:${normalizedPhone}`, 3, 5 * 60 * 1000)
+            if (!sendRate.allowed) {
+                return NextResponse.json(
+                    { success: false, error: `OTP rate limit reached. Retry in ${sendRate.retryAfterSec}s.` },
+                    { status: 429 }
+                )
+            }
+
+            // Generate cryptographically random 6-digit OTP
+            const generatedOtp = crypto.randomInt(100000, 1000000).toString()
 
             // Store OTP with expiry
             otpStore.set(normalizedPhone, {
@@ -70,11 +81,9 @@ export async function POST(request: NextRequest) {
             } else if (provider === 'africastalking') {
                 smsResult = await sendAfricasTalkingSms(normalizedPhone, generatedOtp)
             } else {
-                // Development mode - just log the OTP
-                console.log(`📱 [DEV MODE] OTP ${generatedOtp} would be sent to ${normalizedPhone}`)
-                console.log(`⚠️ Configure SMS provider in Vercel Environment Variables:`)
-                console.log(`   - TWILIO: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER`)
-                console.log(`   - Africa's Talking: AFRICASTALKING_API_KEY, AFRICASTALKING_USERNAME`)
+                if (process.env.NODE_ENV !== 'production') {
+                    console.log('📱 [DEV MODE] OTP generated in development environment')
+                }
                 smsResult = { success: true }
             }
 
@@ -82,7 +91,6 @@ export async function POST(request: NextRequest) {
                 return NextResponse.json({
                     success: true,
                     message: `OTP sent to ${normalizedPhone.slice(0, 7)}****${normalizedPhone.slice(-2)}`,
-                    provider: provider !== 'none' ? provider : 'dev-mode',
                 })
             } else {
                 return NextResponse.json({
@@ -113,7 +121,14 @@ export async function POST(request: NextRequest) {
                 return NextResponse.json({ success: false, error: 'Too many failed attempts. Please request a new OTP.' }, { status: 400 })
             }
 
-            if (stored.otp !== otp) {
+            const otpStr = String(otp).trim()
+            const expectedBuf = Buffer.from(stored.otp, 'utf8')
+            const inputBuf = Buffer.from(otpStr, 'utf8')
+            const isMatch =
+                expectedBuf.length === inputBuf.length &&
+                crypto.timingSafeEqual(expectedBuf, inputBuf)
+
+            if (!isMatch) {
                 stored.attempts++
                 return NextResponse.json({
                     success: false,

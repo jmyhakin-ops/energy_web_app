@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import crypto from "crypto"
 import { sanitizeDbSchema } from "@/lib/supabase"
 
 const C2B_HOST_URL =
@@ -43,6 +44,21 @@ function parseDarajaTime(transTime?: string): string {
 export async function POST(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
+    const webhookSecret = process.env.DARAJA_WEBHOOK_SECRET
+    if (webhookSecret) {
+      const provided = (
+        searchParams.get("token") ||
+        request.headers.get("x-webhook-secret") ||
+        ""
+      ).trim()
+      if (
+        provided.length !== webhookSecret.length ||
+        !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(webhookSecret))
+      ) {
+        return NextResponse.json({ ResultCode: 1, ResultDesc: "Unauthorized" }, { status: 401 })
+      }
+    }
+
     const queryStationRaw = searchParams.get("station_id")
     const queryStationId = queryStationRaw ? parseInt(queryStationRaw, 10) : null
     const schema = sanitizeDbSchema(
@@ -53,20 +69,21 @@ export async function POST(request: NextRequest) {
 
     const body = (await request.json()) as Record<string, unknown>
 
-    const transId = String(body.TransID || body.transId || "").trim()
+    const transId = String(body.TransID || body.transId || "").trim().slice(0, 48)
     const amount = parseFloat(String(body.TransAmount || body.amount || "0"))
-    const phone = String(body.MSISDN || body.phone || "").trim()
-    const accountRef = String(body.BillRefNumber || body.account_reference || "").trim()
+    const phone = String(body.MSISDN || body.phone || "").trim().slice(0, 40)
+    const accountRef = String(body.BillRefNumber || body.account_reference || "").trim().slice(0, 80)
     const firstName = String(body.FirstName || "").trim()
     const middleName = String(body.MiddleName || "").trim()
     const lastName = String(body.LastName || "").trim()
-    const customerName =
+    const customerName = (
       [firstName, middleName, lastName].filter(Boolean).join(" ").trim() ||
       String(body.customer_name || "").trim()
+    ).slice(0, 120)
     const transTimeIso = parseDarajaTime(String(body.TransTime || ""))
-    const businessShortCode = String(body.BusinessShortCode || "").trim()
+    const businessShortCode = String(body.BusinessShortCode || "").trim().slice(0, 24)
 
-    if (!transId || !Number.isFinite(amount) || amount <= 0) {
+    if (!transId || !Number.isFinite(amount) || amount <= 0 || amount > 5_000_000) {
       return NextResponse.json({ ResultCode: 0, ResultDesc: "Accepted" })
     }
 

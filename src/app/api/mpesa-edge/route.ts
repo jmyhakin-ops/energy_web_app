@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { getSessionFromRequest } from "@/lib/server-auth"
 
 // Enable Edge Runtime for ultra-fast cold starts
 export const runtime = "edge"
@@ -48,6 +49,10 @@ async function safeParseJson(response: Response): Promise<Record<string, unknown
 export async function POST(request: NextRequest) {
   const startTime = Date.now()
   try {
+    const session = await getSessionFromRequest(request)
+    if (!session) {
+      return NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 })
+    }
     const body = await request.json()
     const { phone, amount, account, description, station_id, user_id, pump_id, shift_id, fcm_token } = body
 
@@ -128,6 +133,10 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   const startTime = Date.now()
   try {
+    const session = await getSessionFromRequest(request)
+    if (!session) {
+      return NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 })
+    }
     const { searchParams } = new URL(request.url)
     const checkoutRequestId = searchParams.get("checkoutRequestId")?.trim()
 

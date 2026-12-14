@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import crypto from "crypto"
 import { sanitizeDbSchema } from "@/lib/supabase"
 
 function getPrimaryDb(schema = "public") {
@@ -17,6 +18,20 @@ function getPrimaryDb(schema = "public") {
 export async function POST(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
+    const webhookSecret = process.env.DARAJA_WEBHOOK_SECRET
+    if (webhookSecret) {
+      const provided = (
+        searchParams.get("token") ||
+        request.headers.get("x-webhook-secret") ||
+        ""
+      ).trim()
+      if (
+        provided.length !== webhookSecret.length ||
+        !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(webhookSecret))
+      ) {
+        return NextResponse.json({ ResultCode: 1, ResultDesc: "Unauthorized" }, { status: 401 })
+      }
+    }
     const schema = sanitizeDbSchema(
       searchParams.get("schema") ||
         request.headers.get("x-db-schema") ||

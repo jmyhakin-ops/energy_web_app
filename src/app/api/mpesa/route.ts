@@ -12,6 +12,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { sanitizeDbSchema } from "@/lib/supabase"
+import { requireAuthenticatedApi } from "@/lib/server-auth"
 
 // Live Daraja Edge Function host (pxcdaivlvltmdifxietb hosts running stkpush & check-status)
 const MPESA_BASE_URL =
@@ -82,10 +83,15 @@ async function safeParseJson(response: Response): Promise<Record<string, unknown
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireAuthenticatedApi(request)
+    if (!auth.ok) {
+      return NextResponse.json({ success: false, message: auth.message }, { status: auth.status })
+    }
+
     const body = await request.json()
     const { phone, amount, account, description, station_id, schema: bodySchema } = body
     const activeSchema = sanitizeDbSchema(
-      bodySchema || request.headers.get("x-db-schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+      bodySchema || request.headers.get("x-db-schema") || auth.session.schema
     )
 
     if (!phone || !amount) {
@@ -376,12 +382,17 @@ export async function POST(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuthenticatedApi(request)
+    if (!auth.ok) {
+      return NextResponse.json({ success: false, message: auth.message }, { status: auth.status })
+    }
+
     const { searchParams } = new URL(request.url)
     const checkoutRequestId = searchParams.get("checkoutRequestId")?.trim()
     const activeSchema = sanitizeDbSchema(
       searchParams.get("schema") ||
         request.headers.get("x-db-schema") ||
-        process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+        auth.session.schema
     )
 
     if (!checkoutRequestId) {

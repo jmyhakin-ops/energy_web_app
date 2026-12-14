@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { sanitizeDbSchema } from "@/lib/supabase"
+import { requireAuthenticatedApi } from "@/lib/server-auth"
 import {
   clampApkVisibilitySeconds,
   encodeApkVisibilitySyncTimestamp,
@@ -48,6 +49,18 @@ export async function POST(request: NextRequest) {
       schema?: string
     }
 
+    const activeSchema = sanitizeDbSchema(
+      body.schema || request.headers.get("x-db-schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
+
+    const auth = await requireAuthenticatedApi(request, {
+      requireAdmin: true,
+      schemaOverride: activeSchema,
+    })
+    if (!auth.ok) {
+      return NextResponse.json({ success: false, message: auth.message }, { status: auth.status })
+    }
+
     const config = body.config
     if (!config || !config.station_id) {
       return NextResponse.json(
@@ -55,10 +68,6 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       )
     }
-
-    const activeSchema = sanitizeDbSchema(
-      body.schema || request.headers.get("x-db-schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
-    )
 
     const db = getServerDb(activeSchema)
     if (!db) {

@@ -1,14 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { sanitizeDbSchema } from '@/lib/supabase'
+import { requireAuthenticatedApi } from '@/lib/server-auth'
 
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuthenticatedApi(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.message }, { status: auth.status })
+    }
+
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
     const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
     if (!supabaseUrl || !supabaseKey) {
       return NextResponse.json({ error: 'Database not configured' }, { status: 500 })
     }
-    const supabase = createClient(supabaseUrl, supabaseKey)
+    const schema = sanitizeDbSchema(request.headers.get('x-db-schema') || auth.session.schema)
+    const supabase = createClient(supabaseUrl, supabaseKey, { db: { schema } })
 
     const { searchParams } = new URL(request.url)
     const startDate = searchParams.get('start_date') || new Date().toISOString().split('T')[0]

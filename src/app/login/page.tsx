@@ -172,16 +172,33 @@ export default function LoginPage() {
     })
   }
 
-  const handleSuperAdminSubmit = (e: React.FormEvent) => {
+  const handleSuperAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (superAdminCreds.username === "superadmin" && superAdminCreds.password === "admin123") {
-      const currentStatus = localStorage.getItem("otp_enabled") === "true"
-      localStorage.setItem("otp_enabled", (!currentStatus).toString())
-      toast.success(`OTP Requirement is now ${!currentStatus ? "ON" : "OFF"}`)
-      setShowSuperAdminModal(false)
-      setSuperAdminCreds({ username: "", password: "" })
-    } else {
-      toast.error("Invalid superadmin credentials")
+    try {
+      const resp = await fetch("/api/superadmin-otp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": dbSchema,
+        },
+        body: JSON.stringify({
+          username: superAdminCreds.username.trim(),
+          password: superAdminCreds.password,
+          schema: dbSchema,
+        }),
+      })
+      const json = (await resp.json()) as { success?: boolean; error?: string }
+      if (resp.ok && json.success) {
+        const currentStatus = localStorage.getItem("otp_enabled") === "true"
+        localStorage.setItem("otp_enabled", (!currentStatus).toString())
+        toast.success(`OTP Requirement is now ${!currentStatus ? "ON" : "OFF"}`)
+        setShowSuperAdminModal(false)
+        setSuperAdminCreds({ username: "", password: "" })
+      } else {
+        toast.error(json.error || "Invalid Super Admin credentials")
+      }
+    } catch {
+      toast.error("Unable to verify Super Admin override")
     }
   }
 

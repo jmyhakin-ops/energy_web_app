@@ -204,10 +204,26 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           parsed.roleName = ROLE_MAP[parsed.roleId] || "User"
         }
         setUser(parsed)
+      } else {
+        router.replace("/login")
       }
     } catch (e) {
       console.error("Failed to load user/sidebar state:", e)
+      router.replace("/login")
     }
+
+    // Verify HttpOnly server session cookie on mount (prevents localStorage-only session spoofing)
+    fetch("/api/session", { cache: "no-store" })
+      .then((res) => {
+        if (res.status === 401) {
+          try {
+            localStorage.removeItem("currentUser")
+            localStorage.removeItem("user_session")
+          } catch {}
+          router.replace("/login")
+        }
+      })
+      .catch(() => {})
 
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
     const onDocClick = (e: MouseEvent) => {
@@ -329,7 +345,10 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     } catch {}
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/logout", { method: "POST" })
+    } catch {}
     try {
       localStorage.removeItem("currentUser")
       localStorage.removeItem("user_session")
