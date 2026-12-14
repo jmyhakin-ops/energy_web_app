@@ -22,7 +22,8 @@ data class LoginUiState(
     val isSuccess: Boolean = false,
     val user: UserResponse? = null,
     val isPasswordVisible: Boolean = false,
-    val userPermissions: Set<String> = emptySet()
+    val userPermissions: Set<String> = emptySet(),
+    val dbSchema: String = "public"
 )
 
 /**
@@ -140,6 +141,21 @@ class LoginViewModel @Inject constructor(
                     _uiState.value = _uiState.value.copy(error = reason)
                 }
             }
+        }
+        viewModelScope.launch {
+            preferencesManager.dbSchema.collect { schema ->
+                _uiState.value = _uiState.value.copy(dbSchema = schema)
+            }
+        }
+    }
+
+    fun setDbSchema(schema: String) {
+        viewModelScope.launch {
+            preferencesManager.setDbSchema(schema)
+            _uiState.value = _uiState.value.copy(
+                dbSchema = PreferencesManager.sanitizeSchema(schema),
+                error = null
+            )
         }
     }
 

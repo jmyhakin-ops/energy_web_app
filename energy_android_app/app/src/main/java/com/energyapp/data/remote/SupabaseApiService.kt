@@ -2,6 +2,7 @@ package com.energyapp.data.remote
 
 import android.util.Log
 import com.energyapp.data.remote.models.*
+import com.energyapp.util.PreferencesManager
 import com.google.gson.GsonBuilder
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
@@ -662,7 +663,8 @@ data class LubricantBatchSaleOutcome(
 
 @Singleton
 class SupabaseApiService @Inject constructor(
-    private val mpesaBackendService: MpesaBackendService
+    private val mpesaBackendService: MpesaBackendService,
+    private val preferencesManager: PreferencesManager
 ) {
     private val TAG = "SupabaseApiService"
     private val api: SupabaseApi
@@ -686,13 +688,17 @@ class SupabaseApiService @Inject constructor(
 
         val authInterceptor = Interceptor { chain ->
             val originalRequest = chain.request()
-            val newRequest = originalRequest.newBuilder()
+            val activeSchema = preferencesManager.getDbSchemaSync()
+            val builder = originalRequest.newBuilder()
                 .header("apikey", SUPABASE_ANON_KEY)
                 .header("Authorization", "Bearer $SUPABASE_ANON_KEY")
                 .header("Content-Type", "application/json")
                 .header("Prefer", "return=representation")
-                .build()
-            chain.proceed(newRequest)
+            if (activeSchema != "public") {
+                builder.header("Accept-Profile", activeSchema)
+                builder.header("Content-Profile", activeSchema)
+            }
+            chain.proceed(builder.build())
         }
 
         val httpClient = OkHttpClient.Builder()
@@ -2590,35 +2596,40 @@ class SupabaseApiService @Inject constructor(
      */
     suspend fun getUnlinkedC2BTransactions(stationId: Int? = null, shiftStartTime: String? = null, fromTodayOnly: Boolean = false): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "Fetching latest unlinked C2B transactions (latest first)...")
+            val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
+            Log.d(TAG, "Fetching latest unlinked C2B transactions (schema=${preferencesManager.getDbSchemaSync()})...")
 
-            // 1. First fetch live C2B transactions from Safaricom callback host (pxcdaivlvltmdifxietb)
-            val liveTx = try {
-                if (stationId != null && stationId > 0) {
-                    val stationOnly = try {
-                        c2bApi.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    val globalFallback = if (stationId == 3 || stationOnly.isEmpty()) {
-                        try {
-                            c2bApi.getUnlinkedC2BTransactions()
+            // 1. Fetch live C2B transactions from legacy pxcda host ONLY when on default public schema
+            val liveTx = if (isIsolatedTenant) {
+                emptyList()
+            } else {
+                try {
+                    if (stationId != null && stationId > 0) {
+                        val stationOnly = try {
+                            c2bApi.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
                         } catch (_: Exception) {
                             emptyList()
                         }
+                        val globalFallback = if (stationId == 3 || stationOnly.isEmpty()) {
+                            try {
+                                c2bApi.getUnlinkedC2BTransactions()
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        stationOnly + globalFallback
                     } else {
-                        emptyList()
+                        c2bApi.getUnlinkedC2BTransactions()
                     }
-                    stationOnly + globalFallback
-                } else {
-                    c2bApi.getUnlinkedC2BTransactions()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to query c2bApi: ${e.message}")
+                    emptyList()
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to query c2bApi: ${e.message}")
-                emptyList()
             }
 
-            // 2. Also check modp project
+            // 2. Fetch from active schema on main Supabase project (Accept-Profile routed)
             val modpTx = try {
                 if (stationId != null && stationId > 0) {
                     val stationTx = try {
@@ -2626,7 +2637,13 @@ class SupabaseApiService @Inject constructor(
                     } catch (_: Exception) {
                         emptyList()
                     }
-                    val globalModp = if (stationId == 3 || stationTx.isEmpty()) {
+                    val globalModp = if (!isIsolatedTenant && (stationId == 3 || stationTx.isEmpty())) {
+                        try {
+                            api.getUnlinkedC2BTransactions()
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    } else if (isIsolatedTenant && stationTx.isEmpty()) {
                         try {
                             api.getUnlinkedC2BTransactions()
                         } catch (_: Exception) {
@@ -2676,10 +2693,15 @@ class SupabaseApiService @Inject constructor(
      */
     suspend fun getAllC2BTransactions(): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
         try {
-            val transactions = try {
-                c2bApi.getAllC2BTransactions()
-            } catch (e: Exception) {
+            val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
+            val transactions = if (isIsolatedTenant) {
                 api.getAllC2BTransactions()
+            } else {
+                try {
+                    c2bApi.getAllC2BTransactions()
+                } catch (e: Exception) {
+                    api.getAllC2BTransactions()
+                }
             }
             Result.success(transactions)
         } catch (e: Exception) {
@@ -2698,17 +2720,22 @@ class SupabaseApiService @Inject constructor(
     ): Result<C2BTransactionResponse> = withContext(Dispatchers.IO) {
         try {
             val nowIso = java.time.Instant.now().toString()
-            Log.d(TAG, "Linking C2B transaction $transactionId (fuelSaleId=$saleId)...")
-            // 1. Mark linked on live Daraja host (c2bApi) WITHOUT linked_sale_id
+            val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
+            Log.d(TAG, "Linking C2B transaction $transactionId (fuelSaleId=$saleId, schema=${preferencesManager.getDbSchemaSync()})...")
+            // 1. Mark linked on live Daraja host (c2bApi) ONLY on default public schema
             val c2bUpdate = mapOf<String, Any?>(
                 "is_linked" to true,
                 "linked_at" to nowIso
             )
-            val c2bResult = try {
-                c2bApi.linkC2BTransaction("eq.$transactionId", c2bUpdate)
-            } catch (e: Exception) {
-                Log.w(TAG, "Error linking on c2bApi: ${e.message}")
+            val c2bResult = if (isIsolatedTenant) {
                 emptyList()
+            } else {
+                try {
+                    c2bApi.linkC2BTransaction("eq.$transactionId", c2bUpdate)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error linking on c2bApi: ${e.message}")
+                    emptyList()
+                }
             }
             // 2. Also mark linked on main project (modp)
             val modpUpdate = buildMap<String, Any?> {

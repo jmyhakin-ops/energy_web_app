@@ -18,6 +18,12 @@ class PreferencesManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val dataStore = context.dataStore
+    private val syncPrefs = context.getSharedPreferences("alpha_schema_sync", Context.MODE_PRIVATE)
+
+    @Volatile
+    private var cachedDbSchema: String = sanitizeSchema(
+        syncPrefs.getString("db_schema", "public") ?: "public"
+    )
 
     companion object {
         private val USER_ID_KEY = intPreferencesKey("user_id")
@@ -29,6 +35,15 @@ class PreferencesManager @Inject constructor(
         private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         private val USER_PERMISSIONS_KEY = stringPreferencesKey("user_permissions")
         private val LOCKOUT_REASON_KEY = stringPreferencesKey("lockout_reason")
+        private val DB_SCHEMA_KEY = stringPreferencesKey("db_schema")
+
+        fun sanitizeSchema(raw: String?): String {
+            val cleaned = (raw ?: "")
+                .trim()
+                .lowercase()
+                .filter { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '_' }
+            return cleaned.ifBlank { "public" }
+        }
         
         // License keys
         private val LICENSE_KEY = stringPreferencesKey("license_key")
@@ -67,11 +82,12 @@ class PreferencesManager @Inject constructor(
         }
     }
 
-    // Clear user session — PRESERVES license and theme data!
+    // Clear user session — PRESERVES license, theme and tenant schema!
     suspend fun clearUserSession() {
         dataStore.edit { preferences ->
-            // Preserve license + theme when logging out
+            // Preserve license + theme + active DB schema when logging out
             val themeMode = preferences[THEME_MODE_KEY]
+            val dbSchemaVal = preferences[DB_SCHEMA_KEY]
             val licKey = preferences[LICENSE_KEY]
             val licTypeCode = preferences[LICENSE_TYPE_CODE_KEY]
             val licDeviceId = preferences[LICENSE_DEVICE_ID_KEY]
@@ -81,8 +97,9 @@ class PreferencesManager @Inject constructor(
 
             preferences.clear()
 
-            // Restore theme
+            // Restore theme & tenant DB schema
             themeMode?.let { preferences[THEME_MODE_KEY] = it }
+            dbSchemaVal?.let { preferences[DB_SCHEMA_KEY] = it }
             // Restore license data
             licKey?.let { preferences[LICENSE_KEY] = it }
             licTypeCode?.let { preferences[LICENSE_TYPE_CODE_KEY] = it }
@@ -90,6 +107,26 @@ class PreferencesManager @Inject constructor(
             licActivation?.let { preferences[LICENSE_ACTIVATION_DATE_KEY] = it }
             licExpiration?.let { preferences[LICENSE_EXPIRATION_DATE_KEY] = it }
             licMaxDevices?.let { preferences[LICENSE_MAX_DEVICES_KEY] = it }
+        }
+    }
+
+    // Multi-Tenant Schema Support (Isolated PostgreSQL Schemas inside same Supabase)
+    fun getDbSchemaSync(): String = cachedDbSchema
+
+    val dbSchema: Flow<String> = dataStore.data.map { preferences ->
+        sanitizeSchema(preferences[DB_SCHEMA_KEY] ?: cachedDbSchema)
+    }
+
+    suspend fun setDbSchema(schema: String) {
+        val clean = sanitizeSchema(schema)
+        cachedDbSchema = clean
+        syncPrefs.edit().putString("db_schema", clean).apply()
+        dataStore.edit { preferences ->
+            if (clean == "public") {
+                preferences.remove(DB_SCHEMA_KEY)
+            } else {
+                preferences[DB_SCHEMA_KEY] = clean
+            }
         }
     }
 

@@ -605,6 +605,112 @@ fun LoginScreen(
                         },
                         fontSize = 10.5.sp
                     )
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    var showSchemaDialog by remember { mutableStateOf(false) }
+                    Surface(
+                        onClick = { showSchemaDialog = true },
+                        shape = RoundedCornerShape(50),
+                        color = if (uiState.dbSchema != "public") Color(0xFFEFF6FF) else Color(0xFFF8FAFC),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.dbSchema != "public") Color(0xFF2563EB) else Color(0xFFCBD5E1)
+                        )
+                    ) {
+                        Text(
+                            text = "DB: ${uiState.dbSchema}",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (uiState.dbSchema != "public") Color(0xFF1D4ED8) else Color(0xFF475569),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (showSchemaDialog) {
+                        var schemaInput by remember(uiState.dbSchema) { mutableStateOf(uiState.dbSchema) }
+                        androidx.compose.ui.window.Dialog(onDismissRequest = { showSchemaDialog = false }) {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color.White,
+                                border = BorderStroke(1.5.dp, Color(0xFF93C5FD)),
+                                shadowElevation = 10.dp
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Customer DB Schema",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color(0xFF0A224E)
+                                    )
+                                    Text(
+                                        text = "Use 'public' for default stations, or enter an isolated customer schema slug (e.g. stn_eldoret) inside the same Supabase project.",
+                                        fontSize = 11.5.sp,
+                                        color = Color(0xFF475569)
+                                    )
+                                    OutlinedTextField(
+                                        value = schemaInput,
+                                        onValueChange = { schemaInput = it },
+                                        singleLine = true,
+                                        label = { Text("Schema Slug", fontSize = 12.sp) },
+                                        placeholder = { Text("public or stn_eldoret", fontSize = 12.sp) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = Color(0xFF2563EB),
+                                            unfocusedBorderColor = Color(0xFFBFDBFE)
+                                        )
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            onClick = {
+                                                viewModel.setDbSchema("public")
+                                                showSchemaDialog = false
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            color = Color(0xFFF1F5F9),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = "Reset Public",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF334155),
+                                                modifier = Modifier.padding(vertical = 10.dp),
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                viewModel.setDbSchema(schemaInput)
+                                                showSchemaDialog = false
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            color = Color(0xFF0A224E),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = "Apply Schema",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(vertical = 10.dp),
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

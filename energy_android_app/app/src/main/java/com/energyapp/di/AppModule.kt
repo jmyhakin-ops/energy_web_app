@@ -4,6 +4,7 @@ import android.content.Context
 import com.energyapp.data.remote.MpesaBackendService
 import com.energyapp.data.remote.SupabaseApiService
 import com.energyapp.data.remote.SupabaseRealtimeService
+import com.energyapp.util.PreferencesManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -38,9 +39,10 @@ object AppModule {
     @Singleton
     @Provides
     fun provideSupabaseApiService(
-        mpesaBackendService: MpesaBackendService
+        mpesaBackendService: MpesaBackendService,
+        preferencesManager: PreferencesManager
     ): SupabaseApiService {
-        return SupabaseApiService(mpesaBackendService)
+        return SupabaseApiService(mpesaBackendService, preferencesManager)
     }
 
     /**
