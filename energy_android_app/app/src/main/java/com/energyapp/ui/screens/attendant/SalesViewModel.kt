@@ -83,6 +83,7 @@ enum class PendingStatus {
 data class SalesUiState(
     val pumps: List<Pump> = emptyList(),
     val selectedPump: Pump? = null,
+    val isLoadingPumps: Boolean = true,
     val fuelTypes: List<FuelTypeResponse> = emptyList(),
     val receiptNumber: String = "",
     val amount: String = "",
@@ -104,10 +105,12 @@ data class SalesUiState(
     val loggedInUserName: String = "",   // Logged-in user's full name
     val loggedInUserId: Int = 0,         // Logged-in user's ID
     val currentShiftName: String = "",   // Current shift name (from selected pump)
-    // Station Assignment info (from attendant_stations table)
+    // Station Assignment info (from attendant_stations + stations saved M-Pesa config)
     val assignedStationId: Int = 1,      // User's assigned station ID (default to 1)
     val assignedStationName: String = "", // Station name for display
     val assignedStationCode: String = "", // Station code (e.g., STN-001)
+    val assignedMpesaTill: String = "",   // Saved DB stations.mpesa_till_number
+    val assignedMpesaShortcode: String = "", // Saved DB stations.mpesa_shortcode
     val hasStationAssignment: Boolean = false, // Whether user has a valid assignment
     // Background/Pending Transactions Queue
     val pendingTransactions: List<PendingTransaction> = emptyList(),
@@ -187,7 +190,6 @@ class SalesViewModel @Inject constructor(
     }
 
     init {
-        loadData()
         startBackgroundPolling()
         loadC2BTransactions() // Load unlinked M-Pesa payments
         loadCreditCustomers() // Load credit customers for dropdown
@@ -213,15 +215,17 @@ class SalesViewModel @Inject constructor(
      * Set user info directly (from login)
      */
     fun setUserInfo(id: Int, name: String) {
+        val userChanged = userId != id
         userId = id
         _uiState.value = _uiState.value.copy(
             loggedInUserId = id,
             loggedInUserName = name
         )
         Log.d(TAG, "User info set: $name (ID: $id)")
-        loadData()
-        // Also refresh receipt number from DB to get the latest
-        refreshReceiptNumber()
+        if (userChanged || _uiState.value.pumps.isEmpty()) {
+            loadData()
+            refreshReceiptNumber()
+        }
     }
 
     /**
@@ -229,19 +233,22 @@ class SalesViewModel @Inject constructor(
      */
     private fun loadData() {
         viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoadingPumps = true)
             try {
-                // Load all base data in parallel
+                // Load all base data
                 val fuelTypesResult = supabaseApiService.getFuelTypes()
-                val fuelTypes = fuelTypesResult.getOrNull() ?: emptyList()
+                val fuelTypes = fuelTypesResult.getOrNull() ?: _uiState.value.fuelTypes
                 
                 val shiftsResult = supabaseApiService.getShifts()
                 val shifts = shiftsResult.getOrNull() ?: emptyList()
                 
                 // Load user's station assignment (from attendant_stations table)
-                var assignedStationId = 1 // Default fallback
-                var assignedStationName = ""
-                var assignedStationCode = ""
-                var hasAssignment = false
+                var assignedStationId = _uiState.value.assignedStationId
+                var assignedStationName = _uiState.value.assignedStationName
+                var assignedStationCode = _uiState.value.assignedStationCode
+                var assignedMpesaTill = _uiState.value.assignedMpesaTill
+                var assignedMpesaShortcode = _uiState.value.assignedMpesaShortcode
+                var hasAssignment = _uiState.value.hasStationAssignment
                 
                 if (userId > 0) {
                     Log.d(TAG, "🔗 Loading station assignment for user: $userId")
@@ -251,85 +258,110 @@ class SalesViewModel @Inject constructor(
                         assignedStationId = assignment.stationId
                         assignedStationName = assignment.stationName
                         assignedStationCode = assignment.stationCode
+                        assignedMpesaTill = assignment.mpesaTillNumber?.trim().orEmpty()
+                        assignedMpesaShortcode = assignment.mpesaShortcode?.trim().orEmpty()
                         hasAssignment = true
-                        Log.d(TAG, "✅ User assigned to station: ${assignment.stationName} (ID: ${assignment.stationId})")
-                    } else {
-                        Log.w(TAG, "⚠️ No station assignment found for user $userId, using default station 1")
+                        Log.d(TAG, "✅ User assigned to station: ${assignment.stationName} (ID: ${assignment.stationId}, Till: $assignedMpesaTill)")
+                    }
+                }
+                if (assignedMpesaTill.isBlank() && assignedStationId > 0) {
+                    supabaseApiService.getStationById(assignedStationId).getOrNull()?.let { st ->
+                        assignedMpesaTill = st.mpesaTillNumber?.trim().orEmpty()
+                        assignedMpesaShortcode = st.mpesaShortcode?.trim().orEmpty()
+                        if (assignedStationName.isBlank()) assignedStationName = st.stationName
+                        if (assignedStationCode.isBlank()) assignedStationCode = st.stationCode
                     }
                 }
                 
-                // Load pumps — SERVER-SIDE filtered by station
-                val pumpsResult = if (hasAssignment) {
+                // Load pumps — SERVER-SIDE filtered by station, with clean retry/fallback if needed
+                var pumpsResult = if (hasAssignment) {
                     Log.d(TAG, "🔍 Loading pumps for station $assignedStationId ($assignedStationName) only")
                     supabaseApiService.getPumpsByStation(assignedStationId)
                 } else {
                     Log.w(TAG, "⚠️ No station assignment — loading all pumps")
                     supabaseApiService.getPumps()
                 }
+                if (pumpsResult.isFailure || pumpsResult.getOrNull().isNullOrEmpty()) {
+                    val allResult = supabaseApiService.getPumps()
+                    if (allResult.isSuccess) {
+                        val allList = allResult.getOrThrow()
+                        val stationFiltered = if (hasAssignment) {
+                            allList.filter { it.stationId == assignedStationId }.ifEmpty { allList }
+                        } else allList
+                        if (stationFiltered.isNotEmpty()) {
+                            pumpsResult = Result.success(stationFiltered)
+                        }
+                    }
+                }
+
                 if (pumpsResult.isSuccess) {
                     val pumpResponses = pumpsResult.getOrThrow()
                     val openShiftsResult = supabaseApiService.getOpenShifts()
                     val openShifts = openShiftsResult.getOrNull() ?: emptyList()
 
-                // Build pump list — already filtered by station from the server
-                    val allPumps = pumpResponses
-                        .also { pumps ->
-                            Log.d(TAG, "🔍 Server returned ${pumps.size} pumps for station $assignedStationId ($assignedStationName)")
-                            pumps.forEach { p -> Log.d(TAG, "  📌 ${p.pumpName} (stationId=${p.stationId}, fuelTypeId=${p.fuelTypeId})") }
-                        }
+                    // Build pump list, sorting pumps with active shifts first so ready nozzle is default
+                    val pumps = pumpResponses
                         .map { pumpResponse ->
-                        // Find open shift for this pump (if any)
-                        val openShift = openShifts.find { it.pumpId == pumpResponse.pumpId && !it.isClosed }
-                        // Get fuel type info
-                        val fuelType = fuelTypes.find { it.fuelTypeId == pumpResponse.fuelTypeId }
-                        // Get shift definition name
-                        val shiftDef = if (openShift != null) shifts.find { it.shiftId == openShift.shiftId } else null
-                        
-                        Pump(
-                            pumpId = pumpResponse.pumpId,
-                            pumpName = pumpResponse.pumpName,
-                            currentShiftId = openShift?.pumpShiftId,
-                            fuelTypeId = pumpResponse.fuelTypeId,
-                            pricePerLiter = fuelType?.pricePerLiter ?: 0.0,
-                            fuelTypeName = fuelType?.fuelName ?: "",
-                            shiftName = shiftDef?.shiftName ?: "",
-                            attendantId = openShift?.attendantId,
-                            attendantName = ""
-                        )
-                    }
-                    
-                    val pumps = allPumps
+                            val openShift = openShifts.find { it.pumpId == pumpResponse.pumpId && !it.isClosed }
+                            val fuelType = fuelTypes.find { it.fuelTypeId == pumpResponse.fuelTypeId }
+                            val shiftDef = if (openShift != null) shifts.find { it.shiftId == openShift.shiftId } else null
 
-                    // Get current sales count for receipt number (FAST — only 1 DB query)
+                            Pump(
+                                pumpId = pumpResponse.pumpId,
+                                pumpName = pumpResponse.pumpName,
+                                currentShiftId = openShift?.pumpShiftId,
+                                fuelTypeId = pumpResponse.fuelTypeId,
+                                pricePerLiter = fuelType?.pricePerLiter ?: 0.0,
+                                fuelTypeName = fuelType?.fuelName ?: "",
+                                shiftName = shiftDef?.shiftName ?: "",
+                                attendantId = openShift?.attendantId,
+                                attendantName = ""
+                            )
+                        }
+                        .sortedByDescending { it.currentShiftId != null }
+
                     val salesCountResult = supabaseApiService.getLatestSalesCount()
-                    val salesCount = salesCountResult.getOrNull() ?: 0
-
-                    // Get current shift name from first pump (or selected)
-                    val currentShift = pumps.firstOrNull()?.shiftName ?: ""
+                    val salesCount = salesCountResult.getOrNull() ?: _uiState.value.salesCount
+                    val selected = pumps.find { it.pumpId == _uiState.value.selectedPump?.pumpId } ?: pumps.firstOrNull()
+                    val currentShift = selected?.shiftName ?: ""
 
                     _uiState.value = _uiState.value.copy(
                         pumps = pumps,
-                        selectedPump = pumps.firstOrNull(),
+                        selectedPump = selected,
+                        isLoadingPumps = false,
                         fuelTypes = fuelTypes,
-                        pricePerLiter = pumps.firstOrNull()?.pricePerLiter ?: fuelTypes.firstOrNull()?.pricePerLiter ?: 0.0,
+                        pricePerLiter = selected?.pricePerLiter ?: fuelTypes.firstOrNull()?.pricePerLiter ?: 0.0,
                         salesCount = salesCount,
                         currentShiftName = currentShift,
-                        // Station assignment
                         assignedStationId = assignedStationId,
                         assignedStationName = assignedStationName,
                         assignedStationCode = assignedStationCode,
+                        assignedMpesaTill = assignedMpesaTill,
+                        assignedMpesaShortcode = assignedMpesaShortcode,
                         hasStationAssignment = hasAssignment
                     )
                     
                     generateReceiptNumber(salesCount)
-                    pumps.firstOrNull()?.let { refreshTankStockForPump(it, assignedStationId) }
+                    selected?.let { refreshTankStockForPump(it, assignedStationId) }
+                    loadC2BTransactions(silent = true)
 
                     Log.d(TAG, "✅ Loaded ${pumps.size} pumps, ${fuelTypes.size} fuel types, ${shifts.size} shifts")
-                    Log.d(TAG, "✅ Station: $assignedStationName, Shift: $currentShift, User: ${_uiState.value.loggedInUserName}")
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isLoadingPumps = false,
+                        fuelTypes = fuelTypes,
+                        assignedStationId = assignedStationId,
+                        assignedStationName = assignedStationName,
+                        assignedStationCode = assignedStationCode,
+                        assignedMpesaTill = assignedMpesaTill,
+                        assignedMpesaShortcode = assignedMpesaShortcode,
+                        hasStationAssignment = hasAssignment
+                    )
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Failed to load data: ${e.message}")
                 _uiState.value = _uiState.value.copy(
+                    isLoadingPumps = false,
                     error = "Failed to load data: ${e.message}"
                 )
             }
@@ -479,8 +511,8 @@ fun switchToFuelType(fuelTypeId: Int) {
         val selectedCustomerId = currentState.selectedCreditCustomerId
 
         val validationError = when {
-            pump == null -> "No pump with open shift available"
-            pump.currentShiftId == null -> "No active shift for selected pump"
+            pump == null -> "Please select a dispenser pump above"
+            pump.currentShiftId == null -> "Please select a pump with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
             amountStr.toDoubleOrNull() == null -> "Please enter a valid amount"
             amountStr.toDouble() <= 0 -> "Amount must be greater than 0"
@@ -642,8 +674,8 @@ fun switchToFuelType(fuelTypeId: Int) {
         val paymentMethod = _uiState.value.paymentMethod
 
         return when {
-            pump == null -> "No pump with open shift available"
-            pump.currentShiftId == null -> "No active shift for selected pump"
+            pump == null -> "Please select a dispenser pump above"
+            pump.currentShiftId == null -> "Please select a pump with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
             amountStr.toDoubleOrNull() == null -> "Please enter a valid amount"
             amountStr.toDouble() <= 0 -> "Amount must be greater than 0"
@@ -1417,7 +1449,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                 // 2. Super Auto-Refresh unlinked C2B transactions in background
                 if (!_uiState.value.isProcessing) {
                     try {
-                        val result = supabaseApiService.getUnlinkedC2BTransactions()
+                        val stIdFilter = _uiState.value.assignedStationId.takeIf { it > 0 }
+                        val result = supabaseApiService.getUnlinkedC2BTransactions(stationId = stIdFilter)
                         if (result.isSuccess) {
                             val rawTx = result.getOrThrow()
                             val creditors = _uiState.value.creditCustomers.ifEmpty {
@@ -1582,7 +1615,8 @@ fun switchToFuelType(fuelTypeId: Int) {
         viewModelScope.launch {
             if (!silent) _uiState.value = _uiState.value.copy(isLoadingC2B = true, c2bError = null)
             try {
-                val result = supabaseApiService.getUnlinkedC2BTransactions()
+                val stIdFilter = _uiState.value.assignedStationId.takeIf { it > 0 }
+                val result = supabaseApiService.getUnlinkedC2BTransactions(stationId = stIdFilter)
                 if (result.isSuccess) {
                     val rawTxs = result.getOrThrow()
                     val creditors = _uiState.value.creditCustomers.ifEmpty {

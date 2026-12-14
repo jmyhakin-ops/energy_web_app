@@ -15,23 +15,10 @@ serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  const startTime = Date.now();
+    const startTime = Date.now();
 
   try {
-    // Get M-Pesa credentials from environment
-    const consumerKey = Deno.env.get("MPESA_CONSUMER_KEY")!;
-    const consumerSecret = Deno.env.get("MPESA_CONSUMER_SECRET")!;
-    const shortcode = Deno.env.get("MPESA_SHORTCODE")!;
-    const passkey = Deno.env.get("MPESA_PASSKEY")!;
-    const callbackUrl = Deno.env.get("MPESA_CALLBACK_URL")!;
-    const environment = Deno.env.get("MPESA_ENVIRONMENT") || "production";
-
-    // M-Pesa API URLs
-    const baseUrl = environment === "production"
-      ? "https://api.safaricom.co.ke"
-      : "https://sandbox.safaricom.co.ke";
-
-    // Get request body
+    // Get request body first so we can load station-saved Daraja credentials from DB
     const {
       amount,
       phone,
@@ -48,6 +35,35 @@ serve(async (req) => {
       price_per_liter,
       fcm_token
     } = await req.json();
+
+    const targetStationId = Number(station_id || 1);
+
+    // Initialize Supabase client early so per-station saved M-Pesa settings take priority
+    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+    let dbStation: Record<string, unknown> | null = null;
+    try {
+      const { data } = await supabase
+        .from("stations")
+        .select("mpesa_consumer_key, mpesa_consumer_secret, mpesa_shortcode, mpesa_till_number, mpesa_passkey")
+        .eq("station_id", targetStationId)
+        .maybeSingle();
+      dbStation = data as Record<string, unknown> | null;
+    } catch (_) {}
+
+    const consumerKey = String(dbStation?.mpesa_consumer_key || Deno.env.get("MPESA_CONSUMER_KEY") || "").trim();
+    const consumerSecret = String(dbStation?.mpesa_consumer_secret || Deno.env.get("MPESA_CONSUMER_SECRET") || "").trim();
+    const shortcode = String(dbStation?.mpesa_shortcode || Deno.env.get("MPESA_SHORTCODE") || "").trim();
+    const passkey = String(dbStation?.mpesa_passkey || Deno.env.get("MPESA_PASSKEY") || "").trim();
+    const tillNumber = String(dbStation?.mpesa_till_number || Deno.env.get("MPESA_TILL_NUMBER") || shortcode).trim();
+    const callbackUrl = Deno.env.get("MPESA_CALLBACK_URL")!;
+    const environment = Deno.env.get("MPESA_ENVIRONMENT") || "production";
+
+    const baseUrl = environment === "production"
+      ? "https://api.safaricom.co.ke"
+      : "https://sandbox.safaricom.co.ke";
 
     // Validate inputs
     if (!amount || !phone) {

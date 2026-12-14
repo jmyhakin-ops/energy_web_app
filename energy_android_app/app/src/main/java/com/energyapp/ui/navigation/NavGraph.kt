@@ -162,9 +162,11 @@ fun NavGraph(
             
             val viewModel: com.energyapp.ui.screens.attendant.AttendantDashboardViewModel = hiltViewModel()
             
-            // Set user ID to fetch the specific attendant's sales
-            if (userId != null) {
-                viewModel.setUserId(userId!!)
+            // Set user ID once when session userId changes to fetch attendant's sales
+            androidx.compose.runtime.LaunchedEffect(userId) {
+                if (userId != null) {
+                    viewModel.setUserId(userId!!)
+                }
             }
 
             AttendantDashboardScreen(
@@ -172,6 +174,9 @@ fun NavGraph(
                 viewModel = viewModel,
                 onNavigateToSales = {
                     navController.navigate(Screen.Sales.route)
+                },
+                onNavigateToLubes = {
+                    navController.navigate(Screen.LubricantSales.route)
                 },
                 onNavigateToShiftDetails = {
                     navController.navigate(Screen.AttendantShiftDetails.route)
@@ -229,8 +234,9 @@ fun NavGraph(
             }
             if (userId != null) {
                 val viewModel: SalesViewModel = hiltViewModel()
-                // Pass both userId and fullName to the ViewModel
-                viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
+                androidx.compose.runtime.LaunchedEffect(userId, fullName) {
+                    viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
+                }
                 SalesScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() },
@@ -244,7 +250,9 @@ fun NavGraph(
             val fullName by preferencesManager.fullName.collectAsState(initial = "")
             if (userId != null) {
                 val viewModel: LubricantSalesViewModel = hiltViewModel()
-                viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
+                androidx.compose.runtime.LaunchedEffect(userId, fullName) {
+                    viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
+                }
                 LubricantSalesScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() }

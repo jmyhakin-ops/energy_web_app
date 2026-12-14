@@ -130,80 +130,73 @@ fun SalesScreen(
                         )
                     }
 
-                    if (uiState.pumps.isEmpty()) {
-                        NoPumpsWarning()
-                        DualFuelLubesCardsRow(
-                            onSelectFuel = { pumpExpandTrigger++ },
-                            onNavigateToLubes = onNavigateToLubes
-                        )
-                    } else {
-                        // 1. Compact Pump / Rate Strip
-                        val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
-                        FuelTypePumpSwitcher(
-                            pumps = uiState.pumps,
-                            selectedPump = uiState.selectedPump,
-                            tankStock = activeTank,
-                            expandSignal = pumpExpandTrigger,
-                            onPumpSelect = { viewModel.selectPump(it) }
-                        )
+                    // 1. Compact Pump / Rate Strip (Always shows POS workspace, zero shift-blocker warnings)
+                    val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
+                    FuelTypePumpSwitcher(
+                        pumps = uiState.pumps,
+                        selectedPump = uiState.selectedPump,
+                        tankStock = activeTank,
+                        isLoading = uiState.isLoadingPumps,
+                        expandSignal = pumpExpandTrigger,
+                        onRefreshPumps = { viewModel.loadPumps() },
+                        onPumpSelect = { viewModel.selectPump(it) }
+                    )
 
-                        // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
-                        C2BTransactionGrid(
-                            transactions = uiState.c2bTransactions,
-                            selectedTransaction = uiState.selectedC2BTransaction,
-                            isLoading = uiState.isLoadingC2B,
-                            error = uiState.c2bError,
-                            onTransactionSelect = viewModel::selectC2BTransaction,
-                            onRefresh = viewModel::refreshC2BTransactions,
-                            onLinkPayment = viewModel::linkC2BPayment,
-                            isProcessing = uiState.isProcessing
-                        )
+                    // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
+                    C2BTransactionGrid(
+                        transactions = uiState.c2bTransactions,
+                        selectedTransaction = uiState.selectedC2BTransaction,
+                        isLoading = uiState.isLoadingC2B,
+                        error = uiState.c2bError,
+                        onTransactionSelect = viewModel::selectC2BTransaction,
+                        onRefresh = viewModel::refreshC2BTransactions,
+                        onLinkPayment = viewModel::linkC2BPayment,
+                        isProcessing = uiState.isProcessing,
+                        tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode }
+                    )
 
-                        // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets
-                        AmountLitersSection(
-                            amount = uiState.amount,
-                            onAmountChange = viewModel::onAmountChange,
-                            litersSold = uiState.litersSold,
-                            enabled = !uiState.isProcessing
-                        )
+                    // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets
+                    AmountLitersSection(
+                        amount = uiState.amount,
+                        onAmountChange = viewModel::onAmountChange,
+                        litersSold = uiState.litersSold,
+                        enabled = !uiState.isProcessing
+                    )
 
-                        // Validation Error Banner
-                        uiState.validationError?.let { error ->
-                            ErrorBanner(error)
-                        }
-
-                        // 4. Dual Fuel > & Lubricants > Action Cards
-                        DualFuelLubesCardsRow(
-                            onSelectFuel = {
-                                pumpExpandTrigger++
-                                coroutineScope.launch { scrollState.animateScrollTo(0) }
-                            },
-                            onNavigateToLubes = onNavigateToLubes
-                        )
+                    // Validation Error Banner
+                    uiState.validationError?.let { error ->
+                        ErrorBanner(error)
                     }
+
+                    // 4. Dual Fuel > & Lubricants > Action Cards
+                    DualFuelLubesCardsRow(
+                        onSelectFuel = {
+                            pumpExpandTrigger++
+                            coroutineScope.launch { scrollState.animateScrollTo(0) }
+                        },
+                        onNavigateToLubes = onNavigateToLubes
+                    )
                 }
 
                 // 5. Pinned Glossy Navy Capsule CTA: Record Sale
-                if (uiState.pumps.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RecordSaleCapsuleButton(
-                        text = when {
-                            uiState.isProcessing -> "Processing Sale..."
-                            uiState.selectedC2BTransaction != null -> "Link M-Pesa (${uiState.selectedC2BTransaction?.displayAmount})"
-                            else -> "Record Sale"
-                        },
-                        isLoading = uiState.isProcessing,
-                        enabled = !uiState.isProcessing,
-                        onClick = {
-                            if (uiState.selectedC2BTransaction != null) {
-                                viewModel.linkC2BPayment()
-                            } else {
-                                viewModel.setPaymentMethod(PaymentMethod.CASH)
-                                viewModel.processPayment()
-                            }
+                Spacer(modifier = Modifier.height(8.dp))
+                RecordSaleCapsuleButton(
+                    text = when {
+                        uiState.isProcessing -> "Processing Sale..."
+                        uiState.selectedC2BTransaction != null -> "Link M-Pesa (${uiState.selectedC2BTransaction?.displayAmount})"
+                        else -> "Record Sale"
+                    },
+                    isLoading = uiState.isProcessing,
+                    enabled = !uiState.isProcessing,
+                    onClick = {
+                        if (uiState.selectedC2BTransaction != null) {
+                            viewModel.linkC2BPayment()
+                        } else {
+                            viewModel.setPaymentMethod(PaymentMethod.CASH)
+                            viewModel.processPayment()
                         }
-                    )
-                }
+                    }
+                )
             }
         }
     }
@@ -522,13 +515,13 @@ private fun ModeVisualCard(
 ) {
     Surface(
         modifier = modifier
-            .height(74.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .height(54.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = Color.White,
         border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
-        shadowElevation = 3.dp
+        shadowElevation = 2.dp
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // Subtle curved blue accent wave along the card bottom matching mockup
@@ -536,7 +529,7 @@ private fun ModeVisualCard(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(22.dp)
+                    .height(13.dp)
             ) {
                 val w = size.width
                 val h = size.height
@@ -563,37 +556,37 @@ private fun ModeVisualCard(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Image(
                     painter = painterResource(id = drawableRes),
                     contentDescription = title,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(54.dp)
+                    modifier = Modifier.size(if (title.length > 6) 36.dp else 38.dp)
                 )
                 Text(
                     text = title,
-                    fontSize = if (title.length > 6) 14.5.sp else 17.sp,
+                    fontSize = if (title.length > 6) 13.sp else 15.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFF0A224E),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 2.dp)
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFF0A367E),
-                    modifier = Modifier.size(23.dp)
+                    modifier = Modifier.requiredSize(21.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
@@ -607,6 +600,7 @@ fun RecordSaleCapsuleButton(
     text: String,
     isLoading: Boolean,
     enabled: Boolean,
+    icon: ImageVector = Icons.Rounded.Print,
     onClick: () -> Unit
 ) {
     Surface(
@@ -673,29 +667,33 @@ fun RecordSaleCapsuleButton(
             }
 
             Row(
+                modifier = Modifier.padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
                         color = Color.White,
                         strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Rounded.Print,
+                        imageVector = icon,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Text(
                     text = text,
-                    fontSize = 18.sp,
+                    fontSize = if (text.length > 22) 14.5.sp else 17.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
-                    letterSpacing = 0.3.sp
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -900,28 +898,7 @@ fun PumpChipModern(
     }
 }
 
-@Composable
-fun NoPumpsWarning() {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2))
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("⚠️", fontSize = 22.sp)
-            Text(
-                text = "No pumps available. Ask admin to open a shift.",
-                color = Color(0xFFDC2626),
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp
-            )
-        }
-    }
-}
+// Removed NoPumpsWarning: Record Sale POS workspace now always stays visible without blocking banners.
 
 // ==================== FUEL INFO ====================
 
@@ -1648,13 +1625,15 @@ fun FuelTypePumpSwitcher(
     pumps: List<Pump>,
     selectedPump: Pump?,
     tankStock: StartShiftBaseline? = null,
+    isLoading: Boolean = false,
     expandSignal: Int = 0,
+    onRefreshPumps: () -> Unit = {},
     onPumpSelect: (Pump) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(expandSignal) {
-        if (expandSignal > 0) {
+        if (expandSignal > 0 && pumps.isNotEmpty()) {
             expanded = true
         }
     }
@@ -1670,7 +1649,9 @@ fun FuelTypePumpSwitcher(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        if (pumps.isNotEmpty()) expanded = !expanded else onRefreshPumps()
+                    }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1686,10 +1667,15 @@ fun FuelTypePumpSwitcher(
                         tint = Color(0xFFDC2626),
                         modifier = Modifier.size(19.dp)
                     )
-                    val tankLabel = tankStock?.let { "  •  Tank ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
+                    val tankLabel = tankStock?.let { " • Tank ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
+                    val headerText = when {
+                        pumps.isNotEmpty() -> "${selectedPump?.pumpName ?: "Pump"} • ${selectedPump?.fuelTypeName ?: "Fuel"}$tankLabel"
+                        isLoading -> "Loading forecourt pumps..."
+                        else -> "Station Dispensers • Ready"
+                    }
                     Text(
-                        text = "${selectedPump?.pumpName ?: "Pump"}  •  ${selectedPump?.fuelTypeName ?: "Fuel"}$tankLabel",
-                        fontSize = 13.sp,
+                        text = headerText,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF0A224E),
                         maxLines = 1,
@@ -1702,11 +1688,15 @@ fun FuelTypePumpSwitcher(
                     border = BorderStroke(1.dp, Color(0xFF93C5FD))
                 ) {
                     Text(
-                        text = if (expanded) "Hide ▲" else "Pump / Rate ▾",
-                        fontSize = 11.5.sp,
+                        text = when {
+                            pumps.isEmpty() -> if (isLoading) "Syncing..." else "Refresh ↻"
+                            expanded -> "Hide ▲"
+                            else -> "Pump / Rate ▾"
+                        },
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF1D4ED8),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
                     )
                 }
             }
@@ -2063,7 +2053,8 @@ fun C2BTransactionGrid(
     onTransactionSelect: (com.energyapp.data.remote.C2BTransactionResponse?) -> Unit,
     onRefresh: () -> Unit,
     onLinkPayment: () -> Unit,
-    isProcessing: Boolean
+    isProcessing: Boolean,
+    tillNumber: String = ""
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
@@ -2142,7 +2133,7 @@ fun C2BTransactionGrid(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "M-Pesa Till",
+                                    text = if (tillNumber.isNotBlank()) "M-Pesa Till · $tillNumber" else "M-Pesa Till",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color(0xFF0F172A),

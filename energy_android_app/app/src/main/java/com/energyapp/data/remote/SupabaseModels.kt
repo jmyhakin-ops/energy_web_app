@@ -375,6 +375,16 @@ data class StationResponse(
     val is24Hours: Boolean = false,
     @SerializedName("last_sync_at")
     val lastSyncAt: String? = null,
+    @SerializedName("mpesa_till_number")
+    val mpesaTillNumber: String? = null,
+    @SerializedName("mpesa_shortcode")
+    val mpesaShortcode: String? = null,
+    @SerializedName("mpesa_passkey")
+    val mpesaPasskey: String? = null,
+    @SerializedName("mpesa_consumer_key")
+    val mpesaConsumerKey: String? = null,
+    @SerializedName("mpesa_consumer_secret")
+    val mpesaConsumerSecret: String? = null,
     @SerializedName("created_at")
     val createdAt: String? = null
 )
@@ -493,7 +503,9 @@ data class UserStationAssignment(
     val stationRole: String,
     val canProcessSales: Boolean,
     val canManageShift: Boolean,
-    val isPrimaryStation: Boolean
+    val isPrimaryStation: Boolean,
+    val mpesaTillNumber: String? = null,
+    val mpesaShortcode: String? = null
 )
 
 // ==================== Dip Readings & Refill Tank Stock ====================

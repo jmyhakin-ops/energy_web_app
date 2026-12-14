@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,14 +28,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.energyapp.R
 import com.energyapp.data.remote.models.*
 import com.energyapp.ui.components.*
 import com.energyapp.ui.theme.*
@@ -49,6 +60,7 @@ fun AttendantDashboardScreen(
     fullName: String,
     viewModel: AttendantDashboardViewModel,
     onNavigateToSales: () -> Unit,
+    onNavigateToLubes: () -> Unit = {},
     onNavigateToShiftDetails: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -61,10 +73,6 @@ fun AttendantDashboardScreen(
     val currentTime = remember {
         SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
     }
-    val currentDate = remember {
-        SimpleDateFormat("EEEE, dd MMM yyyy", Locale.getDefault()).format(Date())
-    }
-
     val calendar = remember { Calendar.getInstance() }
     val currentHour = remember { calendar.get(Calendar.HOUR_OF_DAY) }
     val isDayShift = currentHour in 6..17
@@ -83,175 +91,390 @@ fun AttendantDashboardScreen(
         }
     }
 
-    // Aurora Ultra Petroleum Palette (Deep Royal Navy Canopy + Pearl-Blue Canvas + Emerald/Blue Accents)
-    val canopyDark = AuroraNavyDark
-    val canopyGreen = AuroraNavy
-    val forecourtEmerald = AuroraBlue
-    val vibrantGreen = AuroraMint
-    val epraGold = AuroraAmberBright
-    val slateNavy = OnSurface
-    val screenBg = AuroraBgMid
-    val cardBg = AuroraCardWhite
-    val borderLight = AuroraBorder
-    val textMuted = TextSecondary
-
-    AuroraScreenCanvas {
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                AuroraTopBanner(
-                    title = fullName.ifEmpty { "Attendant User" },
-                    subtitle = "${if (isDayShift) "☀️ Day Shift" else "🌙 Night Shift"} • eTIMS & EPRA • $currentTime",
-                    badgeText = "ON DUTY",
-                    badgeColor = AuroraEmerald,
-                    actions = {
-                        AuroraHeaderIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ExitToApp,
-                            contentDescription = "Sign Out",
-                            onClick = onLogout,
-                            tint = AuroraRose,
-                            containerColor = AuroraSoftRose,
-                            borderColor = Color(0xFFFECDD3)
-                        )
-                    }
+    // Exact same White → Soft Sky-Blue Pearl Canvas as Record Sale (SalesScreen)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White,
+                        Color(0xFFF3F8FF),
+                        Color(0xFFEAF3FE)
+                    )
                 )
-            },
-            containerColor = Color.Transparent
+            )
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            containerColor = Color.Transparent,
+            topBar = {
+                AlphaPlusAttendantHeader(
+                    attendantName = fullName.ifBlank { "ATTENDANT" },
+                    onLogout = onLogout
+                )
+            }
         ) { paddingValues ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
             ) {
-                // ══════════════════════════════════════════════════════════════════
-                // 2. DISPENSER SHIFT STATUS HERO CARD (Read-Only · Office Web App Managed)
-                // ══════════════════════════════════════════════════════════════════
-                ExecutiveShiftStatusCard(
-                    activeShifts = uiState.activeShifts,
-                    pumps = uiState.pumps,
-                    stationName = uiState.assignedStationName
-                )
-
-                // ══════════════════════════════════════════════════════════════════
-                // 3. MAIN HERO ACTION: RECORD SALE
-                // ══════════════════════════════════════════════════════════════════
-                ExecutiveRecordSaleCard(onClick = onNavigateToSales)
-
-                // ══════════════════════════════════════════════════════════════════
-                // 4. CHURCH 3D ORB + SPARKLINE SALES HERO CARDS
-                // ══════════════════════════════════════════════════════════════════
-                AuroraSectionTitle(
-                    title = "Forecourt Sales Summary",
-                    subtitle = "Live tender breakdown for your shift"
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ChurchOrbHeroCard(
-                        label = "M-Pesa STK & Till Collections",
-                        value = "KES ${String.format("%,.0f", uiState.totalMpesaSales)}",
-                        icon = Icons.Rounded.PhoneAndroid,
-                        variant = ChurchOrbVariant.EMERALD,
-                        badgeText = "INSTANT SYNC",
-                        subtitle = "Session mobile money"
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    // 1. Compact Station & Dispenser Telemetry Pill Strip (matches Pump/Rate pill in Record Sale)
+                    AlphaPlusStationTelemetryStrip(
+                        stationName = uiState.assignedStationName,
+                        pumps = uiState.pumps,
+                        activeShifts = uiState.activeShifts,
+                        shiftLabel = if (isDayShift) "Day Shift" else "Night Shift",
+                        currentTime = currentTime
                     )
+
+                    // 2. Dual Quick POS Launcher Cards (Fuel > & Lubricants > with Curved Wave & 3D Artwork)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        ChurchOrbHeroCard(
-                            label = "Cash Tender",
-                            value = "KES ${String.format("%,.0f", uiState.totalCashSales)}",
-                            icon = Icons.Rounded.Payments,
-                            variant = ChurchOrbVariant.AMBER,
-                            badgeText = "CASH",
+                        AlphaPlusQuickLaunchCard(
+                            title = "Fuel POS",
+                            subtitle = "M-Pesa C2B & Cash",
+                            drawableRes = R.drawable.ic_nozzle_gold,
+                            onClick = onNavigateToSales,
                             modifier = Modifier.weight(1f)
                         )
-                        ChurchOrbHeroCard(
-                            label = "Fleet / Credit",
-                            value = "KES ${String.format("%,.0f", uiState.totalCreditSales)}",
-                            icon = Icons.Rounded.CreditCard,
-                            variant = ChurchOrbVariant.BLUE,
-                            badgeText = "FLEET",
+                        AlphaPlusQuickLaunchCard(
+                            title = "Lubricants",
+                            subtitle = "Multi-SKU Cart",
+                            drawableRes = R.drawable.ic_lubes_bottles,
+                            onClick = onNavigateToLubes,
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    // 3. Forecourt Collections Section Header
+                    AlphaPlusSectionHeader(
+                        title = "Forecourt Collections",
+                        subtitle = "Live M-Pesa Till & Cash summary"
+                    )
+
+                    // Featured Full-Width M-Pesa Collections Card (White + Sky Border + Signature Curve Wave)
+                    AlphaPlusMpesaCollectionsCard(
+                        amount = uiState.totalMpesaSales
+                    )
+
+                    // Side-by-Side Cash Tender + Total Shift Collections (Replaces Fleet/Credit)
+                    val grandTotal = uiState.totalMpesaSales + uiState.totalCashSales
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AlphaPlusSummaryMiniCard(
+                            title = "Cash Tender",
+                            badge = "CASH",
+                            amount = uiState.totalCashSales,
+                            icon = Icons.Rounded.AccountBalanceWallet,
+                            iconBg = Color(0xFFFFFBEB),
+                            iconTint = Color(0xFFD97706),
+                            badgeBg = Color(0xFFFEF3C7),
+                            badgeText = Color(0xFFB45309),
+                            borderColor = Color(0xFFFDE68A),
+                            waveColors = listOf(Color(0xFFFEF3C7), Color(0xFFFCD34D), Color(0xFFD97706)),
+                            modifier = Modifier.weight(1f)
+                        )
+                        AlphaPlusSummaryMiniCard(
+                            title = "Total Sales",
+                            badge = "LIVE",
+                            amount = grandTotal,
+                            icon = Icons.Rounded.PointOfSale,
+                            iconBg = Color(0xFFEFF6FF),
+                            iconTint = Color(0xFF1D4ED8),
+                            badgeBg = Color(0xFFDCEBFF),
+                            badgeText = Color(0xFF1D4ED8),
+                            borderColor = Color(0xFF93C5FD),
+                            waveColors = listOf(Color(0xFFE0F2FE), Color(0xFF93C5FD), Color(0xFF1D4ED8)),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // 4. Station & Audit Controls
+                    AlphaPlusSectionHeader(
+                        title = "Dispenser & Audit Tools",
+                        subtitle = "Shift meters, logs & live refresh"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AlphaPlusToolCard(
+                            title = "Shift Logs",
+                            subtitle = "View meters & history",
+                            badge = "AUDIT",
+                            icon = Icons.Rounded.Schedule,
+                            accentColor = Color(0xFF1D4ED8),
+                            iconBg = Color(0xFFEFF6FF),
+                            onClick = onNavigateToShiftDetails,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AlphaPlusToolCard(
+                            title = "Sync Forecourt",
+                            subtitle = "Reload pumps & sales",
+                            badge = "ONLINE",
+                            icon = Icons.Rounded.Sync,
+                            accentColor = Color(0xFF16A34A),
+                            iconBg = Color(0xFFECFDF5),
+                            onClick = { viewModel.refresh() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // 5. Sleek Compact EPRA Status Strip
+                    AlphaPlusComplianceStrip(
+                        pumpsCount = uiState.pumps.size,
+                        stationName = uiState.assignedStationName
+                    )
                 }
 
-                // ══════════════════════════════════════════════════════════════════
-                // 5. CHURCH PASTEL QUICK TERMINAL ACTIONS
-                // ══════════════════════════════════════════════════════════════════
-                AuroraSectionTitle(
-                    title = "Dispenser & Shift Controls",
-                    subtitle = "Meters, telemetry & audit logs"
+                // 6. Signature Glossy Navy Capsule CTA (exact match to Record Sale Screen)
+                Spacer(modifier = Modifier.height(8.dp))
+                RecordSaleCapsuleButton(
+                    text = "Record Sale",
+                    isLoading = uiState.isLoading,
+                    enabled = true,
+                    onClick = onNavigateToSales
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    ChurchPastelActionTile(
-                        label = "Shift Audit Logs",
-                        icon = Icons.Rounded.Schedule,
-                        tintColor = AuroraNavy,
-                        bgTop = Color(0xFFF0F7FF),
-                        bgBottom = Color(0xFFDBEAFE),
-                        borderColor = Color(0xFFBFDBFE),
-                        badge = "LOGS",
-                        modifier = Modifier.weight(1f),
-                        onClick = onNavigateToShiftDetails
-                    )
-                    ChurchPastelActionTile(
-                        label = "Hardware Sync",
-                        icon = Icons.Rounded.Speed,
-                        tintColor = AuroraEmerald,
-                        bgTop = Color(0xFFF0FDF4),
-                        bgBottom = Color(0xFFDCFCE7),
-                        borderColor = Color(0xFF86EFAC),
-                        badge = "ONLINE",
-                        modifier = Modifier.weight(1f),
-                        onClick = { }
-                    )
-                }
-
-                // ══════════════════════════════════════════════════════════════════
-                // 6. FORECOURT COMPLIANCE & HARDWARE HEALTH
-                // ══════════════════════════════════════════════════════════════════
-                ExecutiveForecourtHealthCard(pumpsCount = uiState.pumps.size)
-
-                Spacer(modifier = Modifier.height(14.dp))
             }
         }
     }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// EXECUTIVE SHIFT STATUS HERO COMPONENT (Read-Only · Office Web App Managed)
+// ALPHAPULS FORECOURT CANOPY HEADER (Exact match to Record Sale Screen)
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
-fun ExecutiveShiftStatusCard(
-    activeShifts: List<PumpShiftResponse>,
-    pumps: List<PumpResponse>,
-    stationName: String
+private fun AlphaPlusAttendantHeader(
+    attendantName: String,
+    onLogout: () -> Unit
 ) {
-    val hasActiveShifts = activeShifts.isNotEmpty()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+            .statusBarsPadding()
+    ) {
+        // Right-aligned daytime AlphaPlus Petrol Station Canopy Illustration
+        Image(
+            painter = painterResource(id = R.drawable.alphaplus_station_canopy),
+            contentDescription = "AlphaPlus Fuel Station Canopy",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .fillMaxWidth(0.50f)
+                .height(86.dp)
+                .padding(bottom = 2.dp)
+        )
 
+        // Signature smooth blue bottom curve wave sweeping across the header base
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(22.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val wavePath = Path().apply {
+                moveTo(0f, h * 0.72f)
+                cubicTo(w * 0.28f, h * 0.10f, w * 0.62f, h * 0.56f, w, h * 0.25f)
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(
+                path = wavePath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFF0A4FD3),
+                        Color(0xFF2563EB),
+                        Color(0xFF38BDF8),
+                        Color(0xFF1D4ED8)
+                    )
+                )
+            )
+            val glossLine = Path().apply {
+                moveTo(0f, h * 0.80f)
+                cubicTo(w * 0.30f, h * 0.28f, w * 0.65f, h * 0.68f, w, h * 0.42f)
+            }
+            drawPath(
+                path = glossLine,
+                color = Color(0xFF93C5FD).copy(alpha = 0.55f),
+                style = Stroke(width = 2.5f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
+        ) {
+            // Top bar: Compact Sign Out left (keeps Canopy crisp on right) + Centered Green Attendant Pill
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, Color(0xFFFECDD3)),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { onLogout() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = "Sign Out",
+                            tint = Color(0xFFDC2626),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White,
+                    border = BorderStroke(1.2.dp, Color(0xFF4ADE80)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = Color(0xFF15803D),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = attendantName.uppercase(Locale.US),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF15803D),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            letterSpacing = 0.4.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Brand Lockup Row on left (3D Fuel Nozzle emblem in blue arc ring + AlphaPlus Fuel Station)
+            Row(
+                modifier = Modifier.fillMaxWidth(0.58f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(56.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color(0xFF0A3D91),
+                                    Color(0xFF1D4ED8),
+                                    Color(0xFF38BDF8),
+                                    Color(0xFF0A3D91)
+                                )
+                            ),
+                            startAngle = 115f,
+                            sweepAngle = 215f,
+                            useCenter = false,
+                            style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_nozzle_gold),
+                        contentDescription = "Fuel Nozzle",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .padding(start = 2.dp)
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Alpha",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            color = Color(0xFF0A224E)
+                        )
+                        Text(
+                            text = "Plus",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            color = Color(0xFF2563EB)
+                        )
+                    }
+                    Text(
+                        text = "Fuel Station",
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0F2B5B),
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        text = "Fueling a Better Tomorrow",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontStyle = FontStyle.Italic,
+                        color = Color(0xFF1D4ED8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphaPlusStationTelemetryStrip(
+    stationName: String,
+    pumps: List<PumpResponse>,
+    activeShifts: List<PumpShiftResponse>,
+    shiftLabel: String,
+    currentTime: String
+) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
         color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-        shadowElevation = 3.dp,
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(1.dp, Color(0xFFD0E2FA)),
+        shadowElevation = 2.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(if (activeShifts.isNotEmpty()) 7.dp else 0.dp)
         ) {
-            // Header Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -259,376 +482,213 @@ fun ExecutiveShiftStatusCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .background(
-                                color = if (hasActiveShifts) Color(0xFF10B981) else Color(0xFFF59E0B),
-                                shape = CircleShape
-                            )
+                    Icon(
+                        imageVector = Icons.Rounded.LocalGasStation,
+                        contentDescription = null,
+                        tint = Color(0xFFDC2626),
+                        modifier = Modifier.size(18.dp)
                     )
+                    val title = listOfNotNull(
+                        stationName.takeIf { it.isNotBlank() } ?: "Station Forecourt",
+                        shiftLabel,
+                        currentTime
+                    ).joinToString(" • ")
                     Text(
-                        text = if (hasActiveShifts) "${activeShifts.size} ACTIVE DISPENSER SHIFT(S)" else "NO ACTIVE SHIFT SESSION",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (hasActiveShifts) Color(0xFF065F46) else Color(0xFF92400E),
-                        letterSpacing = 0.5.sp
+                        text = title,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0A224E),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (stationName.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFFECFDF5),
+                    border = BorderStroke(1.dp, Color(0xFF86EFAC))
+                ) {
                     Text(
-                        text = "📍 $stationName",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF64748B)
+                        text = if (activeShifts.isNotEmpty()) "${activeShifts.size} Active" else "${pumps.size} Ready",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF15803D),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                     )
                 }
             }
 
-            // Active Pump Chips List
-            if (hasActiveShifts) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    activeShifts.forEach { shift ->
+            if (activeShifts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    activeShifts.take(3).forEach { shift ->
                         val pumpName = pumps.find { it.pumpId == shift.pumpId }?.pumpName ?: "Pump ${shift.pumpId}"
-                        val durationMs = System.currentTimeMillis() - try {
-                            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
-                                timeZone = TimeZone.getTimeZone("UTC")
-                            }.parse(shift.openingTime.take(19))?.time ?: 0L
-                        } catch (e: Exception) { 0L }
-                        val hours = (durationMs / (1000 * 60 * 60)).toInt()
-                        val minutes = ((durationMs % (1000 * 60 * 60)) / (1000 * 60)).toInt()
-
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFF8FAFC),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFF3F8FF),
+                            border = BorderStroke(0.9.dp, Color(0xFFBFDBFE)),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = Color(0xFFECFDF5),
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Rounded.LocalGasStation,
-                                                null,
-                                                tint = Color(0xFF059669),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Column {
-                                        Text(
-                                            text = pumpName,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            color = Color(0xFF0F172A)
-                                        )
-                                        Text(
-                                            text = "Meter: ${String.format("%,.2f", shift.openingReading)} L • ${hours}h ${minutes}m elapsed",
-                                            fontSize = 10.sp,
-                                            color = Color(0xFF64748B)
-                                        )
-                                    }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFFECFDF5),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.CheckCircle,
-                                            null,
-                                            tint = Color(0xFF059669),
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            "ACTIVE",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color(0xFF065F46)
-                                        )
-                                    }
-                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(Color(0xFF16A34A), CircleShape)
+                                )
+                                Text(
+                                    text = "$pumpName • ${String.format("%,.0f", shift.openingReading)} L",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0A224E),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
             }
-
-            // Office-Controlled Shift Policy Banner (Start & Close managed from Web Portal)
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (hasActiveShifts) Color(0xFFF0F9FF) else Color(0xFFFFFBEB),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (hasActiveShifts) Color(0xFFBAE6FD) else Color(0xFFFDE68A)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = if (hasActiveShifts) Icons.Rounded.AdminPanelSettings else Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = if (hasActiveShifts) Color(0xFF0369A1) else Color(0xFFB45309),
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (hasActiveShifts) {
-                            "Shifts are opened & closed exclusively by Office Web Portal"
-                        } else {
-                            "No open shift — contact Office Manager to start your shift via Web Portal"
-                        },
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (hasActiveShifts) Color(0xFF0C4A6E) else Color(0xFF92400E)
-                    )
-                }
-            }
         }
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// RECORD SALE HERO COMPONENT
-// ══════════════════════════════════════════════════════════════════════════════
 @Composable
-fun ExecutiveRecordSaleCard(onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(130.dp)
-            .clickable { onClick() },
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = 6.dp,
-        color = Color.Transparent
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            AuroraNavyDark,
-                            AuroraNavy,
-                            AuroraBlue
-                        )
-                    )
-                )
-                .padding(horizontal = 18.dp, vertical = 14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "RECORD SALE",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        letterSpacing = 1.sp
-                    )
-                    Text(
-                        text = "M-Pesa STK Push, Cash & Credit Dispenser Checkout",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFA7F3D0),
-                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.White.copy(alpha = 0.2f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.PointOfSale, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "TAP TO DISPENSE →",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                letterSpacing = 0.8.sp
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.15f),
-                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Color.White.copy(alpha = 0.3f)),
-                    modifier = Modifier.size(62.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.LocalGasStation,
-                            contentDescription = "Dispenser",
-                            tint = Color.White,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// EXECUTIVE SALES SUMMARY TILE
-// ══════════════════════════════════════════════════════════════════════════════
-@Composable
-fun ExecutiveSalesTile(
+private fun AlphaPlusQuickLaunchCard(
     title: String,
-    amount: Double,
-    icon: ImageVector,
-    accentColor: Color,
-    bgColor: Color,
-    borderColor: Color,
+    subtitle: String,
+    drawableRes: Int,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.height(95.dp),
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
         shape = RoundedCornerShape(14.dp),
         color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        border = BorderStroke(1.dp, Color(0xFF93C5FD)),
         shadowElevation = 2.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Box(modifier = Modifier.fillMaxSize()) {
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(14.dp)
             ) {
-                Text(
-                    text = title,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF475569)
+                val w = size.width
+                val h = size.height
+                val path = Path().apply {
+                    moveTo(0f, h * 0.78f)
+                    cubicTo(w * 0.35f, h * 0.45f, w * 0.65f, h * 0.15f, w, h * 0.55f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        listOf(Color(0xFFE0F2FE), Color(0xFF93C5FD), Color(0xFF3B82F6), Color(0xFF1D4ED8))
+                    )
                 )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = drawableRes),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(38.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0A224E),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1D4ED8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = bgColor,
-                    border = androidx.compose.foundation.BorderStroke(0.8.dp, borderColor),
-                    modifier = Modifier.size(24.dp)
+                    shape = CircleShape,
+                    color = Color(0xFF0A367E),
+                    modifier = Modifier.requiredSize(22.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = icon,
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(14.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
-            }
-
-            Column {
-                Text(
-                    text = "KES ${String.format("%,.0f", amount)}",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color(0xFF0F172A)
-                )
-                Text(
-                    text = "Session total",
-                    fontSize = 9.sp,
-                    color = Color(0xFF94A3B8)
-                )
             }
         }
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// EXECUTIVE ACTION TILE
-// ══════════════════════════════════════════════════════════════════════════════
 @Composable
-fun ExecutiveActionTile(
+private fun AlphaPlusSectionHeader(
     title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    subtitle: String
 ) {
-    Surface(
-        modifier = modifier
-            .height(72.dp)
-            .clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
-        color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-        shadowElevation = 2.dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accentColor.copy(alpha = 0.12f),
-                modifier = Modifier.size(38.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = accentColor, modifier = Modifier.size(20.dp))
-                }
-            }
-
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(18.dp)
+                    .background(
+                        Brush.verticalGradient(listOf(Color(0xFF1D4ED8), Color(0xFF38BDF8))),
+                        RoundedCornerShape(2.dp)
+                    )
+            )
             Column {
                 Text(
                     text = title,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF0A224E)
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 9.5.sp,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                     color = Color(0xFF64748B)
                 )
             }
@@ -636,16 +696,264 @@ fun ExecutiveActionTile(
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// FORECOURT HEALTH CARD
-// ══════════════════════════════════════════════════════════════════════════════
 @Composable
-fun ExecutiveForecourtHealthCard(pumpsCount: Int) {
+private fun AlphaPlusMpesaCollectionsCard(amount: Double) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFF86EFAC)),
+        shadowElevation = 2.dp
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(14.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val path = Path().apply {
+                    moveTo(0f, h * 0.78f)
+                    cubicTo(w * 0.34f, h * 0.40f, w * 0.68f, h * 0.14f, w, h * 0.56f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        listOf(Color(0xFFDCFCE7), Color(0xFF86EFAC), Color(0xFF22C55E), Color(0xFF15803D))
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF16A34A),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+
+                    Column {
+                        Text(
+                            text = "KES ${String.format(Locale.US, "%,.0f", amount)}",
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color(0xFF0A224E)
+                        )
+                        Text(
+                            text = "M-Pesa C2B & STK Collections",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF475569)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFFECFDF5),
+                    border = BorderStroke(1.dp, Color(0xFF4ADE80))
+                ) {
+                    Text(
+                        text = "INSTANT SYNC",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF15803D),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphaPlusSummaryMiniCard(
+    title: String,
+    badge: String,
+    amount: Double,
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    badgeBg: Color,
+    badgeText: Color,
+    borderColor: Color,
+    waveColors: List<Color>,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.height(86.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 2.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(11.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val path = Path().apply {
+                    moveTo(0f, h * 0.78f)
+                    cubicTo(w * 0.35f, h * 0.45f, w * 0.65f, h * 0.15f, w, h * 0.55f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(path = path, brush = Brush.horizontalGradient(waveColors))
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = iconBg,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            text = badge,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = badgeText,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = "KES ${String.format(Locale.US, "%,.0f", amount)}",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color(0xFF0A224E),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = title,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF64748B)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphaPlusToolCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    icon: ImageVector,
+    accentColor: Color,
+    iconBg: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+        shadowElevation = 1.5.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = iconBg,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(19.dp))
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF0A224E),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 9.5.sp,
+                    color = Color(0xFF64748B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphaPlusComplianceStrip(
+    pumpsCount: Int,
+    stationName: String
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        border = BorderStroke(1.dp, Color(0xFFD0E2FA)),
         shadowElevation = 1.dp
     ) {
         Row(
@@ -662,26 +970,26 @@ fun ExecutiveForecourtHealthCard(pumpsCount: Int) {
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFFECFDF5),
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(26.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Verified,
                             contentDescription = null,
-                            tint = Color(0xFF059669),
-                            modifier = Modifier.size(16.dp)
+                            tint = Color(0xFF16A34A),
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
                 Column {
                     Text(
-                        text = "Forecourt Dispeners ($pumpsCount Calibrated)",
-                        fontSize = 11.5.sp,
+                        text = "${stationName.ifBlank { "Forecourt" }} Dispensers ($pumpsCount Ready)",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = Color(0xFF0A224E)
                     )
                     Text(
-                        text = "EPRA Kenya weights & measures certified",
+                        text = "eTIMS & EPRA Kenya weights & measures",
                         fontSize = 9.5.sp,
                         color = Color(0xFF64748B)
                     )
@@ -690,15 +998,15 @@ fun ExecutiveForecourtHealthCard(pumpsCount: Int) {
 
             Surface(
                 color = Color(0xFFECFDF5),
-                shape = RoundedCornerShape(6.dp),
-                border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(0xFFA7F3D0))
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(0.8.dp, Color(0xFF86EFAC))
             ) {
                 Text(
                     text = "ONLINE",
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFF059669)
+                    color = Color(0xFF15803D)
                 )
             }
         }

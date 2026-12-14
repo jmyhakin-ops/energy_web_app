@@ -52,6 +52,15 @@ class EnergyFcmService : FirebaseMessagingService() {
                 val uid = preferencesManager.userId.first()
                 val roleName = preferencesManager.roleName.first()
                 val permissions = preferencesManager.userPermissions.first()
+                val assignedStationId = if (uid != null && uid > 0) {
+                    supabaseApiService.getUserStationAssignment(uid).getOrNull()?.stationId ?: 0
+                } else 0
+
+                val payloadStationId = data["station_id"]?.toIntOrNull()
+                if (assignedStationId > 0 && payloadStationId != null && payloadStationId != assignedStationId) {
+                    return@withTimeoutOrNull false
+                }
+
                 if (CreditorC2BFilter.isAttendantRole(roleName, permissions) && uid != null && uid > 0) {
                     val allowed = supabaseApiService.isUserLoginAllowed(uid)
                     if (allowed == false) return@withTimeoutOrNull false
@@ -74,7 +83,7 @@ class EnergyFcmService : FirebaseMessagingService() {
                 }
 
                 val stations = supabaseApiService.getStations().getOrNull() ?: emptyList()
-                val maxAgeMs = CreditorC2BFilter.resolveVisibilityWindowMillis(stations)
+                val maxAgeMs = CreditorC2BFilter.resolveVisibilityWindowMillis(stations, assignedStationId)
                 if (CreditorC2BFilter.isTimestampExpired(payloadTimestamp, maxAgeMs)) {
                     return@withTimeoutOrNull false
                 }

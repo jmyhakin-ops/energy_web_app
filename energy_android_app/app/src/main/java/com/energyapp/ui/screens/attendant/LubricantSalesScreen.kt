@@ -1,6 +1,8 @@
 package com.energyapp.ui.screens.attendant
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -8,26 +10,36 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.energyapp.R
 import com.energyapp.data.remote.LubricantResponse
+import com.energyapp.data.remote.LubricantSaleResponse
+import com.energyapp.ui.components.AuroraModalShell
 import com.energyapp.ui.components.AuroraPillButton
-import com.energyapp.ui.components.AuroraScreenCanvas
-import com.energyapp.ui.components.AuroraTopBanner
 import com.energyapp.ui.components.ErrorDialog
 import com.energyapp.ui.theme.*
+import java.util.Locale
 
 @Composable
 fun LubricantSalesScreen(
@@ -36,6 +48,7 @@ fun LubricantSalesScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val scrollState = rememberScrollState()
+    var showSkuSearch by remember { mutableStateOf(false) }
 
     val filteredLubricants = remember(uiState.lubricants, uiState.searchQuery) {
         val q = uiState.searchQuery.trim().lowercase()
@@ -48,44 +61,40 @@ fun LubricantSalesScreen(
         }
     }
 
-    val selectedLub = uiState.selectedLubricant
-    val orderTotal = (selectedLub?.sellingPrice ?: 0.0) * uiState.quantity
+    val cartQtyById = remember(uiState.cartItems) {
+        uiState.cartItems.associate { it.lubricant.lubricantId to it.quantity }
+    }
     val c2bSelected = uiState.selectedC2BTransaction
 
-    AuroraScreenCanvas {
+    LaunchedEffect(Unit) {
+        viewModel.loadInitialData()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White,
+                        Color(0xFFF3F8FF),
+                        Color(0xFFEAF3FE)
+                    )
+                )
+            )
+    ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             topBar = {
-                AuroraTopBanner(
-                    title = "Dispense Lubricants",
-                    subtitle = buildList {
-                        add("Lubes POS & M-Pesa C2B")
-                        if (uiState.assignedStationName.isNotBlank()) add(uiState.assignedStationName)
-                    }.joinToString(" • "),
-                    onNavigateBack = onNavigateBack,
-                    badgeText = uiState.loggedInUserName.ifEmpty { "LUBES" },
-                    badgeColor = AuroraAmberBright,
-                    actions = {
-                        Surface(
-                            shape = CircleShape,
-                            color = AuroraSoftBlue,
-                            border = BorderStroke(1.dp, AuroraBorderBlue),
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .clickable { viewModel.loadInitialData() }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Refresh Lubricants",
-                                    tint = AuroraBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
+                // Exact same AlphaPlus Fuel Station Canopy + Curved Blue Wave Header as Main POS
+                LightHeader(
+                    receiptNumber = "",
+                    userName = uiState.loggedInUserName,
+                    shiftName = "Lubricants POS",
+                    pumpName = "Lubricants",
+                    stationName = uiState.assignedStationName,
+                    onNavigateBack = onNavigateBack
                 )
             }
         ) { paddingValues ->
@@ -94,15 +103,15 @@ fun LubricantSalesScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
                     .imePadding()
-                    .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(scrollState),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 1. Live M-Pesa C2B Queue (Reusing C2BTransactionGrid + Creditor/Timeout filters)
+                    // 1. Live M-Pesa Till Bar & 1-Tap C2B LINK Cards (links entire active Cart)
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = c2bSelected,
@@ -110,378 +119,206 @@ fun LubricantSalesScreen(
                         error = uiState.c2bError,
                         onTransactionSelect = viewModel::selectC2BTransaction,
                         onRefresh = { viewModel.loadC2BTransactions(silent = false) },
-                        onLinkPayment = viewModel::linkC2BPaymentToLubricant,
-                        isProcessing = uiState.isProcessing
+                        onLinkPayment = viewModel::linkC2BPaymentToCart,
+                        isProcessing = uiState.isProcessing,
+                        tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode }
                     )
 
-                    // 2. Lubricant Catalog Search & Picker
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, AuroraBorder),
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
+                    // 2. Compact Lubricants Catalog Header Banner + History & Search Actions
+                    LubricantsCatalogBannerCard(
+                        cartCount = uiState.cartTotalUnits,
+                        historyCount = uiState.recentSales.size,
+                        isSearchOpen = showSkuSearch,
+                        searchQuery = uiState.searchQuery,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onOpenHistory = { viewModel.setShowHistoryDialog(true) },
+                        onToggleSearch = {
+                            showSkuSearch = !showSkuSearch
+                            if (!showSkuSearch) viewModel.updateSearchQuery("")
+                        }
+                    )
+
+                    // 3. Compact Horizontal Lubricant SKU Cards (Tap any card to Add / +1 to Cart)
+                    if (uiState.isLoading && uiState.lubricants.isEmpty()) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Brush.linearGradient(listOf(AuroraAmber, AuroraAmberBright))),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.OilBarrel,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Column {
-                                        Text(
-                                            text = "Select Lubricant Product",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = AuroraNavy
-                                        )
-                                        Text(
-                                            text = "${filteredLubricants.size} active SKU(s) available",
-                                            fontSize = 10.sp,
-                                            color = Color(0xFF64748B)
-                                        )
-                                    }
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = uiState.searchQuery,
-                                onValueChange = viewModel::updateSearchQuery,
-                                placeholder = {
-                                    Text(
-                                        "Search lube name, code, brand...",
-                                        fontSize = 12.sp,
-                                        color = Color(0xFF94A3B8)
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = AuroraBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                color = Color(0xFF2563EB),
+                                strokeWidth = 2.5.dp
                             )
-
-                            if (uiState.isLoading && uiState.lubricants.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 18.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(26.dp),
-                                        color = AuroraBlue,
-                                        strokeWidth = 2.5.dp
-                                    )
-                                }
-                            } else if (filteredLubricants.isEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = AuroraSoftAmber,
-                                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "No lubricants match your filter. Add products in Web Dashboard → Lubricants.",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFF92400E),
-                                        modifier = Modifier.padding(12.dp)
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    filteredLubricants.forEach { lub ->
-                                        LubricantProductChipCard(
-                                            lubricant = lub,
-                                            isSelected = selectedLub?.lubricantId == lub.lubricantId,
-                                            onClick = { viewModel.selectLubricant(lub) }
-                                        )
-                                    }
-                                }
-                            }
                         }
-                    }
-
-                    // 3. Selected Lubricant Quantity & Checkout Math Card
-                    if (selectedLub != null) {
+                    } else if (filteredLubricants.isEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color.White,
-                            border = BorderStroke(
-                                1.2.dp,
-                                if (c2bSelected != null) AuroraMint else AuroraBorderBlue
-                            ),
-                            shadowElevation = 3.dp,
+                            shape = RoundedCornerShape(12.dp),
+                            color = AuroraSoftAmber,
+                            border = BorderStroke(1.dp, Color(0xFFFDE68A)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = selectedLub.lubricantName,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = AuroraNavy,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${selectedLub.brand ?: "Lubricant"} • ${selectedLub.sizeMl}ml • KES ${String.format("%,.0f", selectedLub.sellingPrice)}/unit",
-                                            fontSize = 11.sp,
-                                            color = Color(0xFF64748B)
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selectedLub.stockQuantity > selectedLub.reorderLevel) AuroraSoftEmerald else AuroraSoftAmber
-                                    ) {
-                                        Text(
-                                            text = "Stock: ${selectedLub.stockQuantity}",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (selectedLub.stockQuantity > selectedLub.reorderLevel) AuroraEmerald else AuroraAmber,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        FilledIconButton(
-                                            onClick = viewModel::decrementQuantity,
-                                            enabled = uiState.quantity > 1 && !uiState.isProcessing,
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = AuroraSoftBlue,
-                                                contentColor = AuroraNavy
-                                            ),
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Remove, contentDescription = "Decrease quantity")
-                                        }
-                                        Text(
-                                            text = "${uiState.quantity}",
-                                            fontSize = 18.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = AuroraNavy
-                                        )
-                                        FilledIconButton(
-                                            onClick = viewModel::incrementQuantity,
-                                            enabled = uiState.quantity < selectedLub.stockQuantity && !uiState.isProcessing,
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = AuroraSoftBlue,
-                                                contentColor = AuroraNavy
-                                            ),
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Add, contentDescription = "Increase quantity")
-                                        }
-                                    }
-
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = if (c2bSelected != null) "C2B LINK TOTAL" else "ORDER TOTAL",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color(0xFF64748B)
-                                        )
-                                        Text(
-                                            text = "KES ${String.format("%,.0f", c2bSelected?.amount ?: orderTotal)}",
-                                            fontSize = 19.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = if (c2bSelected != null) AuroraEmerald else AuroraNavy
-                                        )
-                                    }
-                                }
-
-                                if (c2bSelected != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = AuroraSoftEmerald,
-                                        border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "M-Pesa ${c2bSelected.mpesaReceipt} • ${c2bSelected.displayAmount} (${uiState.quantity}× = KES ${String.format("%,.0f", orderTotal)})",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF065F46),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = "Clear",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = AuroraRose,
-                                                modifier = Modifier
-                                                    .clickable { viewModel.selectC2BTransaction(null) }
-                                                    .padding(start = 8.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "No lubricants found. Add products in Web Dashboard → Lubricants.",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF92400E),
+                                modifier = Modifier.padding(10.dp)
+                            )
                         }
-                    }
-
-                    // 4. Recent Lubricant Sales Feed
-                    if (uiState.recentSales.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, AuroraBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Recent Lubricant Sales",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = AuroraNavy
-                                )
-                                uiState.recentSales.take(6).forEach { sale ->
-                                    val productName = uiState.lubricants
-                                        .find { it.lubricantId == sale.lubricantId }
-                                        ?.lubricantName ?: "Lubricant #${sale.lubricantId}"
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${sale.quantity}× $productName",
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF0F172A),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = buildList {
-                                                    add(sale.paymentMethod.uppercase())
-                                                    if (!sale.mpesaReceipt.isNullOrBlank()) add(sale.mpesaReceipt)
-                                                }.joinToString(" • "),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (sale.paymentMethod.equals("mpesa", ignoreCase = true)) AuroraEmerald else AuroraAmber
-                                            )
-                                        }
-                                        Text(
-                                            text = "KES ${String.format("%,.0f", sale.totalAmount)}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = AuroraNavy
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                }
-
-                // Bottom Pinned Checkout Action Bar
-                if (selectedLub != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (c2bSelected != null) {
-                        AuroraPillButton(
-                            text = if (uiState.isProcessing) {
-                                "Linking M-Pesa Lube Sale..."
-                            } else {
-                                "LINK M-PESA (${c2bSelected.displayAmount})"
-                            },
-                            onClick = viewModel::linkC2BPaymentToLubricant,
-                            icon = Icons.Rounded.Link,
-                            enabled = !uiState.isProcessing && selectedLub.stockQuantity > 0,
-                            isLoading = uiState.isProcessing,
-                            gradientColors = listOf(AuroraNavy, AuroraEmerald),
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     } else {
-                        AuroraPillButton(
-                            text = if (uiState.isProcessing) {
-                                "Recording Cash Lube Sale..."
-                            } else {
-                                "Record Cash Lube Sale (KES ${String.format("%,.0f", orderTotal)})"
-                            },
-                            onClick = viewModel::recordCashLubricantSale,
-                            icon = Icons.Rounded.Payments,
-                            enabled = !uiState.isProcessing && selectedLub.stockQuantity > 0 && uiState.quantity > 0,
-                            isLoading = uiState.isProcessing,
-                            gradientColors = listOf(AuroraAmber, AuroraAmberBright),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            filteredLubricants.forEach { lub ->
+                                LubricantSkuMockupCard(
+                                    lubricant = lub,
+                                    qtyInCart = cartQtyById[lub.lubricantId] ?: 0,
+                                    isHighlighted = uiState.lastSelectedLubricantId == lub.lubricantId,
+                                    onClick = { viewModel.addOrIncrementLubricant(lub) }
+                                )
+                            }
+                        }
+                    }
+
+                    // 4. Interactive Multi-Item Sale Cart (Add different lubes, adjust +/- qty, live Cart total)
+                    MultiItemLubesCartCard(
+                        cartItems = uiState.cartItems,
+                        totalAmount = uiState.cartTotalAmount,
+                        totalUnits = uiState.cartTotalUnits,
+                        enabled = !uiState.isProcessing,
+                        onIncrement = viewModel::incrementCartItem,
+                        onDecrement = viewModel::decrementCartItem,
+                        onRemove = viewModel::removeCartItem,
+                        onClear = viewModel::clearCart
+                    )
+                }
+
+                // 5. Slim M-Pesa C2B (Default) | Cash Sale Mode Toggle + Pinned Glossy Navy Capsule CTA
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val c2bActive = !uiState.isCashMode
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (c2bActive) Color(0xFFECFDF5) else Color.White,
+                        border = BorderStroke(
+                            1.dp,
+                            if (c2bActive) Color(0xFF16A34A) else Color(0xFFCBD5E1)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !uiState.isProcessing) { viewModel.setPaymentMode(false) }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Link,
+                                contentDescription = null,
+                                tint = if (c2bActive) Color(0xFF15803D) else Color(0xFF64748B),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "M-Pesa C2B (Default)",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (c2bActive) Color(0xFF15803D) else Color(0xFF475569)
+                            )
+                        }
+                    }
+
+                    val cashActive = uiState.isCashMode
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (cashActive) Color(0xFFFFFBEB) else Color.White,
+                        border = BorderStroke(
+                            1.dp,
+                            if (cashActive) Color(0xFFD97706) else Color(0xFFCBD5E1)
+                        ),
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !uiState.isProcessing) { viewModel.setPaymentMode(true) }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Payments,
+                                contentDescription = null,
+                                tint = if (cashActive) Color(0xFFB45309) else Color(0xFF64748B),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Cash Sale",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (cashActive) Color(0xFFB45309) else Color(0xFF475569)
+                            )
+                        }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                val hasCart = uiState.cartItems.isNotEmpty()
+                val displayTotal = uiState.cartTotalAmount
+                RecordSaleCapsuleButton(
+                    text = when {
+                        uiState.isProcessing -> "Saving Lubricant Cart..."
+                        !hasCart -> "Tap Lubricants Above to Add"
+                        c2bSelected != null ->
+                            "Link C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
+                        uiState.isCashMode ->
+                            "Record Cash Sale (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
+                        else ->
+                            "Link M-Pesa C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
+                    },
+                    isLoading = uiState.isProcessing,
+                    enabled = !uiState.isProcessing && hasCart,
+                    onClick = {
+                        if (c2bSelected != null) {
+                            viewModel.linkC2BPaymentToCart()
+                        } else {
+                            viewModel.recordCashCartSale()
+                        }
+                    }
+                )
             }
         }
+    }
+
+    uiState.pendingC2BReconciliation?.let { pending ->
+        LubesC2BReconciliationDialog(
+            pending = pending,
+            cartItems = uiState.cartItems,
+            isProcessing = uiState.isProcessing,
+            onConfirmSplit = viewModel::confirmSplitMpesaPlusCash,
+            onDismiss = viewModel::dismissPendingC2BReconciliation
+        )
+    }
+
+    if (uiState.showHistoryDialog) {
+        RecentLubricantSalesDialog(
+            sales = uiState.recentSales,
+            lubricants = uiState.lubricants,
+            onDismiss = { viewModel.setShowHistoryDialog(false) }
+        )
     }
 
     uiState.error?.let { err ->
@@ -493,7 +330,7 @@ fun LubricantSalesScreen(
 
     uiState.successMessage?.let { msg ->
         LaunchedEffect(msg) {
-            kotlinx.coroutines.delay(1600L)
+            kotlinx.coroutines.delay(1800L)
             viewModel.clearMessages()
         }
         SuccessDialog(
@@ -507,47 +344,277 @@ fun LubricantSalesScreen(
 }
 
 @Composable
-private fun LubricantProductChipCard(
+private fun LubricantsCatalogBannerCard(
+    cartCount: Int,
+    historyCount: Int,
+    isSearchOpen: Boolean,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onOpenHistory: () -> Unit,
+    onToggleSearch: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, RoundedCornerShape(14.dp), spotColor = Color(0xFF0A3D91).copy(alpha = 0.10f)),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFF93C5FD))
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(12.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val path = Path().apply {
+                    moveTo(0f, h * 0.78f)
+                    cubicTo(w * 0.34f, h * 0.45f, w * 0.68f, h * 0.14f, w, h * 0.56f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color(0xFFE0F2FE),
+                            Color(0xFF93C5FD),
+                            Color(0xFF3B82F6),
+                            Color(0xFF1D4ED8)
+                        )
+                    )
+                )
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleSearch() }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_lubes_bottles),
+                        contentDescription = "Lubricants",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(36.dp)
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        Text(
+                            text = "Lubricants Catalog",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF0A224E),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (cartCount > 0) "Tap any SKU to add (+1) · $cartCount in cart"
+                            else "Tap any lubricant card to add to cart",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF1D4ED8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (historyCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFF3F8FF),
+                                border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onOpenHistory() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.History,
+                                        contentDescription = "Past Sales",
+                                        tint = Color(0xFF1D4ED8),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "History ($historyCount)",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF0A224E)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF0A367E),
+                            modifier = Modifier.requiredSize(24.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                                    contentDescription = "Search Lubricants",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isSearchOpen || searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White,
+                            border = BorderStroke(0.9.dp, Color(0xFFBFDBFE)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = Color(0xFF1D4ED8),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search lube name, code, brand...",
+                                            fontSize = 11.sp,
+                                            color = TextTertiary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = onSearchQueryChange,
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = Color(0xFF0A224E),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        cursorBrush = SolidColor(Color(0xFF1D4ED8)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (searchQuery.isNotEmpty()) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Clear",
+                                        tint = TextSecondary,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable { onSearchQueryChange("") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LubricantSkuMockupCard(
     lubricant: LubricantResponse,
-    isSelected: Boolean,
-    onClick: () -> Unit
+    qtyInCart: Int,
+    isHighlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val inStock = lubricant.stockQuantity > 0
+    val inCart = qtyInCart > 0
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = when {
-            isSelected -> AuroraSoftBlue
-            inStock -> Color(0xFFF8FAFC)
-            else -> AuroraSoftRose
+            !inStock -> AuroraSoftRose
+            inCart -> Color(0xFFEFF6FF)
+            else -> Color.White
         },
         border = BorderStroke(
-            width = if (isSelected) 1.6.dp else 1.dp,
+            width = if (inCart || isHighlighted) 1.5.dp else 1.dp,
             color = when {
-                isSelected -> AuroraBlue
-                inStock -> AuroraBorder
-                else -> Color(0xFFFECDD3)
+                !inStock -> Color(0xFFFECDD3)
+                inCart -> Color(0xFF2563EB)
+                isHighlighted -> Color(0xFF60A5FA)
+                else -> Color(0xFFCBD5E1)
             }
         ),
-        modifier = Modifier
-            .width(156.dp)
-            .clip(RoundedCornerShape(14.dp))
+        shadowElevation = if (inCart) 2.dp else 1.dp,
+        modifier = modifier
+            .width(148.dp)
+            .clip(RoundedCornerShape(11.dp))
             .clickable(enabled = inStock) { onClick() }
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.5.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = lubricant.lubricantCode.ifBlank { "#${lubricant.lubricantId}" },
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isSelected) AuroraBlue else Color(0xFF64748B)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = lubricant.lubricantCode.ifBlank { "LB${lubricant.lubricantId}" },
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (inCart) Color(0xFF1D4ED8) else Color(0xFF475569)
+                    )
+                    if (inCart) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFF2563EB)
+                        ) {
+                            Text(
+                                text = "${qtyInCart}×",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 0.5.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = if (inStock) "${lubricant.stockQuantity} left" else "OUT",
                     fontSize = 9.5.sp,
@@ -555,32 +622,431 @@ private fun LubricantProductChipCard(
                     color = when {
                         !inStock -> AuroraRose
                         lubricant.stockQuantity <= lubricant.reorderLevel -> AuroraAmber
-                        else -> AuroraEmerald
+                        else -> Color(0xFF16A34A)
                     }
                 )
             }
             Text(
                 text = lubricant.lubricantName,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = AuroraNavy,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 14.sp
-            )
-            Text(
-                text = "${lubricant.sizeMl}ml • ${lubricant.brand ?: lubricant.category}",
-                fontSize = 10.sp,
-                color = Color(0xFF64748B),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF0F172A),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "KES ${String.format("%,.0f", lubricant.sellingPrice)}",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Black,
-                color = if (isSelected) AuroraBlue else AuroraEmerald
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${lubricant.sizeMl}ml",
+                    fontSize = 9.5.sp,
+                    color = Color(0xFF64748B),
+                    maxLines = 1
+                )
+                Text(
+                    text = "KES ${String.format(Locale.US, "%,.0f", lubricant.sellingPrice)}",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (inCart) Color(0xFF1D4ED8) else Color(0xFF16A34A)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiItemLubesCartCard(
+    cartItems: List<LubricantCartItem>,
+    totalAmount: Double,
+    totalUnits: Int,
+    enabled: Boolean,
+    onIncrement: (Int) -> Unit,
+    onDecrement: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onClear: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, if (cartItems.isNotEmpty()) Color(0xFF93C5FD) else Color(0xFFCBD5E1)),
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.ShoppingCart,
+                        contentDescription = null,
+                        tint = Color(0xFF1D4ED8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (cartItems.isEmpty()) "Sale Cart (Empty)"
+                        else "Sale Cart (${cartItems.size} item${if (cartItems.size > 1) "s" else ""} · ${totalUnits}×)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0A224E)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (cartItems.isNotEmpty()) {
+                        Text(
+                            text = "Clear",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AuroraRose,
+                            modifier = Modifier.clickable(enabled = enabled) { onClear() }
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (cartItems.isNotEmpty()) Color(0xFFEFF6FF) else Color(0xFFF1F5F9)
+                    ) {
+                        Text(
+                            text = "KES ${String.format(Locale.US, "%,.0f", totalAmount)}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Black,
+                            color = if (cartItems.isNotEmpty()) Color(0xFF1D4ED8) else Color(0xFF64748B),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            if (cartItems.isEmpty()) {
+                Text(
+                    text = "Tap any lubricant card above to add products. You can mix multiple different lubes in one sale.",
+                    fontSize = 10.5.sp,
+                    color = Color(0xFF64748B)
+                )
+            } else {
+                cartItems.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
+                        ) {
+                            Text(
+                                text = item.lubricant.lubricantName,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F172A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${item.lubricant.lubricantCode.ifBlank { "LB${item.lubricant.lubricantId}" }} · KES ${String.format(Locale.US, "%,.0f", item.lubricant.sellingPrice)} × ${item.quantity} = KES ${String.format(Locale.US, "%,.0f", item.lineTotal)}",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF475569),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .clickable(enabled = enabled) { onDecrement(item.lubricant.lubricantId) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("−", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF0A224E))
+                            }
+                            Text(
+                                text = "${item.quantity}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF0A224E),
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .clickable(enabled = enabled && item.quantity < item.lubricant.stockQuantity) {
+                                        onIncrement(item.lubricant.lubricantId)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF1D4ED8))
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove Item",
+                                tint = AuroraRose,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .padding(start = 2.dp)
+                                    .clickable(enabled = enabled) { onRemove(item.lubricant.lubricantId) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentLubricantSalesDialog(
+    sales: List<LubricantSaleResponse>,
+    lubricants: List<LubricantResponse>,
+    onDismiss: () -> Unit
+) {
+    AuroraModalShell(
+        title = "Recent Lubricant Sales",
+        subtitle = "Saved M-Pesa C2B & Cash dispatches",
+        icon = Icons.Rounded.History,
+        onDismiss = onDismiss,
+        headerColors = listOf(AuroraNavyDark, AuroraNavy, AuroraBlue),
+        footer = {
+            AuroraPillButton(
+                text = "Close",
+                onClick = onDismiss,
+                gradientColors = listOf(AuroraNavy, AuroraBlue),
+                modifier = Modifier.fillMaxWidth()
             )
+        }
+    ) {
+        if (sales.isEmpty()) {
+            Text(
+                text = "No lubricant sales recorded yet.",
+                fontSize = 12.sp,
+                color = TextSecondary,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                sales.take(20).forEach { sale ->
+                    val name = lubricants.find { it.lubricantId == sale.lubricantId }?.lubricantName
+                        ?: "Lubricant #${sale.lubricantId}"
+                    val isSplitCashLeg = sale.quantity == 0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isSplitCashLeg) "Cash Balance · $name" else "${sale.quantity}× $name",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F172A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildList {
+                                    add(if (isSplitCashLeg) "SPLIT CASH BALANCE" else sale.paymentMethod.uppercase())
+                                    if (!sale.mpesaReceipt.isNullOrBlank()) add(sale.mpesaReceipt)
+                                }.joinToString(" • "),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (sale.paymentMethod.equals("mpesa", ignoreCase = true)) {
+                                    Color(0xFF16A34A)
+                                } else {
+                                    AuroraAmber
+                                }
+                            )
+                        }
+                        Text(
+                            text = "KES ${String.format(Locale.US, "%,.0f", sale.totalAmount)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color(0xFF0A224E)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LubesC2BReconciliationDialog(
+    pending: PendingC2BReconciliation,
+    cartItems: List<LubricantCartItem>,
+    isProcessing: Boolean,
+    onConfirmSplit: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isSplit = pending.isUnderpayment
+    val diffAbs = kotlin.math.abs(pending.differenceAmount)
+    val itemsLabel = cartItems.joinToString(", ") { "${it.quantity}× ${it.lubricant.lubricantName}" }
+
+    val customerLabel = pending.transaction.customerName?.takeIf { it.isNotBlank() }
+        ?: pending.transaction.displayPhone.ifBlank { "M-Pesa Customer" }
+
+    AuroraModalShell(
+        title = if (isSplit) "Split Payment Verification" else "M-Pesa Exceeds Cart",
+        subtitle = "${pending.transaction.mpesaReceipt} · $customerLabel",
+        icon = if (isSplit) Icons.Rounded.CallSplit else Icons.Rounded.WarningAmber,
+        onDismiss = onDismiss,
+        headerColors = if (isSplit) {
+            listOf(AuroraNavyDark, AuroraNavy, Color(0xFF059669))
+        } else {
+            listOf(AuroraNavyDark, Color(0xFFB91C1C), Color(0xFFDC2626))
+        },
+        footer = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isSplit) {
+                    AuroraPillButton(
+                        text = "Confirm Split (+ KES ${String.format(Locale.US, "%,.0f", diffAbs)} Cash)",
+                        onClick = onConfirmSplit,
+                        enabled = !isProcessing,
+                        gradientColors = listOf(Color(0xFF059669), Color(0xFF16A34A)),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isProcessing,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isSplit) "Cancel — Wrong M-Pesa Payment" else "Close & Fix Cart / Pick Correct M-Pesa",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF334155)
+                    )
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (itemsLabel.isNotBlank()) {
+                Text(
+                    text = "Cart: $itemsLabel",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0A224E)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFF8FAFC),
+                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Lubricant Cart Total", fontSize = 11.5.sp, color = Color(0xFF475569))
+                        Text(
+                            "KES ${String.format(Locale.US, "%,.0f", pending.cartTotal)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF0F172A)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("M-Pesa C2B Payment", fontSize = 11.5.sp, color = Color(0xFF475569))
+                        Text(
+                            "KES ${String.format(Locale.US, "%,.0f", pending.mpesaAmount)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF16A34A)
+                        )
+                    }
+                    HorizontalDivider(color = Color(0xFFE2E8F0))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isSplit) "Remaining Cash Balance Due" else "Excess Over Cart",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isSplit) Color(0xFFB45309) else Color(0xFFDC2626)
+                        )
+                        Text(
+                            text = "KES ${String.format(Locale.US, "%,.0f", diffAbs)}",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Black,
+                            color = if (isSplit) Color(0xFFB45309) else Color(0xFFDC2626)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSplit) Color(0xFFFFFBEB) else Color(0xFFFEF2F2),
+                border = BorderStroke(1.dp, if (isSplit) Color(0xFFFDE68A) else Color(0xFFFECACA)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isSplit) {
+                        "M-Pesa covers KES ${String.format(Locale.US, "%,.0f", pending.mpesaAmount)} of the KES ${String.format(Locale.US, "%,.0f", pending.cartTotal)} cart. Confirming Split records BOTH the M-Pesa receipt AND KES ${String.format(Locale.US, "%,.0f", diffAbs)} Cash so no money goes missing."
+                    } else {
+                        "This M-Pesa payment is KES ${String.format(Locale.US, "%,.0f", diffAbs)} MORE than the Lubricant Cart. Add more items to match KES ${String.format(Locale.US, "%,.0f", pending.mpesaAmount)}, or cancel if this M-Pesa payment belongs to Fuel."
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isSplit) Color(0xFF92400E) else Color(0xFF991B1B),
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
     }
 }

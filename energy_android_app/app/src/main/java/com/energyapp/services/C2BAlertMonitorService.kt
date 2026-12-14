@@ -118,6 +118,9 @@ class C2BAlertMonitorService : Service() {
                     val roleName = preferencesManager.roleName.first()
                     val permissions = preferencesManager.userPermissions.first()
                     val isAttendant = CreditorC2BFilter.isAttendantRole(roleName, permissions)
+                    val assignedStationId = if (uid != null && uid > 0) {
+                        supabaseApiService.getUserStationAssignment(uid).getOrNull()?.stationId ?: 0
+                    } else 0
 
                     // 1. Enforce Manager lock & shift-close lockout in background so off-shift attendants stop receiving popups
                     if (isAttendant && uid != null && uid > 0 && (nowMs - lastAccessCheckMs > 10_000L)) {
@@ -176,8 +179,10 @@ class C2BAlertMonitorService : Service() {
                         }
                     }
 
-                    val maxAgeMillis = CreditorC2BFilter.resolveVisibilityWindowMillis(cachedStations)
-                    val result = supabaseApiService.getUnlinkedC2BTransactions()
+                    val maxAgeMillis = CreditorC2BFilter.resolveVisibilityWindowMillis(cachedStations, assignedStationId)
+                    val result = supabaseApiService.getUnlinkedC2BTransactions(
+                        stationId = assignedStationId.takeIf { it > 0 }
+                    )
                     if (result.isSuccess) {
                         val rawTxs = result.getOrThrow()
                         val txs = CreditorC2BFilter.filterVisibleForAttendantApk(
