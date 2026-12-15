@@ -526,6 +526,29 @@ CROSS JOIN "${s}".stations st
 WHERE u.username = '${adminUser}'
 ON CONFLICT (attendant_id, station_id) DO NOTHING;
 
+-- Register in global public.tenant_directory so users log in with ZERO schema switching
+CREATE TABLE IF NOT EXISTS public.tenant_directory (
+  id SERIAL PRIMARY KEY,
+  username VARCHAR(80) NOT NULL,
+  schema_name VARCHAR(64) NOT NULL,
+  station_name VARCHAR(120),
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(username, schema_name)
+);
+CREATE INDEX IF NOT EXISTS idx_tenant_directory_username ON public.tenant_directory (lower(username));
+ALTER TABLE public.tenant_directory ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename='tenant_directory' AND policyname='Allow read/write tenant_directory') THEN
+    CREATE POLICY "Allow read/write tenant_directory" ON public.tenant_directory FOR ALL USING (true) WITH CHECK (true);
+  END IF;
+END $$;
+GRANT ALL ON public.tenant_directory TO anon, authenticated, service_role;
+INSERT INTO public.tenant_directory (username, schema_name, station_name, is_active)
+VALUES (lower('${adminUser}'), '${s}', '${stName}', true)
+ON CONFLICT (username, schema_name) DO UPDATE SET is_active = true, station_name = EXCLUDED.station_name;
+
 -- 9. Permissions & Row-Level Policies for Supabase API (anon + authenticated + service_role)
 GRANT USAGE ON SCHEMA "${s}" TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA "${s}" TO anon, authenticated, service_role;

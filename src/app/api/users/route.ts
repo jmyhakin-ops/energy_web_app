@@ -176,6 +176,23 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Auto-register user in public.tenant_directory for zero-click login routing
+    try {
+      const dirDb = getServerDb("public")
+      if (dirDb && targetSchema !== "public") {
+        await dirDb.from("tenant_directory").upsert(
+          {
+            username: cleanUsername,
+            schema_name: targetSchema,
+            is_active: body.is_active ?? true,
+          },
+          { onConflict: "username,schema_name" }
+        )
+      }
+    } catch {
+      // Optional directory table not yet migrated
+    }
+
     return NextResponse.json({
       success: true,
       user: savedUser,
