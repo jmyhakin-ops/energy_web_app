@@ -58,31 +58,23 @@ object CreditorC2BFilter {
         transactions: List<C2BTransactionResponse>,
         creditors: List<CreditCustomerResponse>,
         maxAgeMillis: Long = DEFAULT_APK_VISIBILITY_MS,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        enforceExpiryWindow: Boolean = true
     ): List<C2BTransactionResponse> {
         val nonCreditors = filterOutCreditors(transactions, creditors)
-        if (nonCreditors.isEmpty()) return emptyList()
+        if (nonCreditors.isEmpty() || !enforceExpiryWindow) return nonCreditors
 
         val clampedWindowMs = maxAgeMillis.coerceIn(MIN_APK_VISIBILITY_MS, MAX_APK_VISIBILITY_MS)
-        val alreadyExpiredIds = C2BNotificationTracker.getExpiredHiddenIds(context)
-        val newlyExpiredIds = mutableListOf<Int>()
         val visible = ArrayList<C2BTransactionResponse>(nonCreditors.size)
 
         for (tx in nonCreditors) {
-            if (tx.id.toString() in alreadyExpiredIds) {
-                continue
-            }
             val txMs = parseTransactionTimestampMillis(tx.createdAt ?: tx.transactionTime)
             if (txMs != null && (nowMillis - txMs) > clampedWindowMs) {
-                newlyExpiredIds.add(tx.id)
                 continue
             }
             visible.add(tx)
         }
 
-        if (newlyExpiredIds.isNotEmpty()) {
-            C2BNotificationTracker.markIdsExpired(context, newlyExpiredIds)
-        }
         return visible
     }
 

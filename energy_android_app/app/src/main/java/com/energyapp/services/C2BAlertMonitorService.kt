@@ -189,7 +189,8 @@ class C2BAlertMonitorService : Service() {
                             context = applicationContext,
                             transactions = rawTxs,
                             creditors = cachedCreditors,
-                            maxAgeMillis = maxAgeMillis
+                            maxAgeMillis = maxAgeMillis,
+                            enforceExpiryWindow = isAttendant
                         )
                         val newlyArrived = C2BNotificationTracker.filterNewlyArrived(
                             applicationContext,

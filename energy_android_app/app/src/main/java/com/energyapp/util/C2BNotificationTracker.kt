@@ -24,6 +24,16 @@ object C2BNotificationTracker {
     private val _c2bArrivedSignal = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val c2bArrivedSignal: SharedFlow<Int> = _c2bArrivedSignal.asSharedFlow()
 
+    private fun activeSchemaKey(context: Context): String {
+        val raw = context.getSharedPreferences("alpha_schema_sync", Context.MODE_PRIVATE)
+            .getString("db_schema", "public")
+        return PreferencesManager.sanitizeSchema(raw)
+    }
+
+    private fun seenKey(context: Context): String = "${KEY_SEEN_IDS}_${activeSchemaKey(context)}"
+    private fun baselineKey(context: Context): String = "${KEY_HAS_BASELINE}_${activeSchemaKey(context)}"
+    private fun expiredKey(context: Context): String = "${KEY_EXPIRED_HIDDEN_IDS}_${activeSchemaKey(context)}"
+
     @Synchronized
     fun filterNewlyArrived(
         context: Context,
@@ -31,25 +41,27 @@ object C2BNotificationTracker {
     ): List<C2BTransactionResponse> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val currentIds = transactions.map { it.id.toString() }.toSet()
-        val hasBaseline = prefs.getBoolean(KEY_HAS_BASELINE, false)
+        val sKey = seenKey(context)
+        val bKey = baselineKey(context)
+        val hasBaseline = prefs.getBoolean(bKey, false)
 
         if (!hasBaseline) {
             // Baseline current historical unlinked rows without alerting on old items
             prefs.edit()
-                .putStringSet(KEY_SEEN_IDS, currentIds)
-                .putBoolean(KEY_HAS_BASELINE, true)
+                .putStringSet(sKey, currentIds)
+                .putBoolean(bKey, true)
                 .apply()
             return emptyList()
         }
 
-        val seenIds = prefs.getStringSet(KEY_SEEN_IDS, emptySet()) ?: emptySet()
+        val seenIds = prefs.getStringSet(sKey, emptySet()) ?: emptySet()
         val newTransactions = transactions.filter { it.id.toString() !in seenIds }
 
         if (newTransactions.isNotEmpty() || seenIds.size > 300) {
             // Merge new + still-unlinked IDs and prune stale linked IDs beyond window
             val updatedSeen = (seenIds.filter { it in currentIds } + currentIds).toSet()
             prefs.edit()
-                .putStringSet(KEY_SEEN_IDS, updatedSeen)
+                .putStringSet(sKey, updatedSeen)
                 .apply()
         }
 
@@ -59,11 +71,13 @@ object C2BNotificationTracker {
     @Synchronized
     fun markIdSeen(context: Context, id: Int) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val seenIds = prefs.getStringSet(KEY_SEEN_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val sKey = seenKey(context)
+        val bKey = baselineKey(context)
+        val seenIds = prefs.getStringSet(sKey, emptySet())?.toMutableSet() ?: mutableSetOf()
         seenIds.add(id.toString())
         prefs.edit()
-            .putStringSet(KEY_SEEN_IDS, seenIds)
-            .putBoolean(KEY_HAS_BASELINE, true)
+            .putStringSet(sKey, seenIds)
+            .putBoolean(bKey, true)
             .apply()
     }
 
@@ -71,22 +85,24 @@ object C2BNotificationTracker {
     fun markIdsRemoved(context: Context, ids: Collection<Int>) {
         if (ids.isEmpty()) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val seenIds = prefs.getStringSet(KEY_SEEN_IDS, emptySet())?.toMutableSet() ?: return
+        val sKey = seenKey(context)
+        val seenIds = prefs.getStringSet(sKey, emptySet())?.toMutableSet() ?: return
         ids.forEach { seenIds.remove(it.toString()) }
-        prefs.edit().putStringSet(KEY_SEEN_IDS, seenIds).apply()
+        prefs.edit().putStringSet(sKey, seenIds).apply()
     }
 
     @Synchronized
     fun getExpiredHiddenIds(context: Context): Set<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getStringSet(KEY_EXPIRED_HIDDEN_IDS, emptySet())?.toSet() ?: emptySet()
+        return prefs.getStringSet(expiredKey(context), emptySet())?.toSet() ?: emptySet()
     }
 
     @Synchronized
     fun markIdsExpired(context: Context, ids: Collection<Int>) {
         if (ids.isEmpty()) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val current = prefs.getStringSet(KEY_EXPIRED_HIDDEN_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val eKey = expiredKey(context)
+        val current = prefs.getStringSet(eKey, emptySet())?.toMutableSet() ?: mutableSetOf()
         var changed = false
         for (id in ids) {
             if (current.add(id.toString())) {
@@ -99,7 +115,7 @@ object C2BNotificationTracker {
             } else {
                 current
             }
-            prefs.edit().putStringSet(KEY_EXPIRED_HIDDEN_IDS, trimmed).apply()
+            prefs.edit().putStringSet(eKey, trimmed).apply()
         }
     }
 

@@ -19,12 +19,14 @@ import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.MpesaConfig
 import com.energyapp.util.NotificationHelper
 import com.energyapp.util.PosSoundPlayer
+import com.energyapp.util.PreferencesManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import javax.inject.Inject
@@ -151,7 +153,8 @@ class SalesViewModel @Inject constructor(
     private val supabaseApiService: SupabaseApiService,
     private val mpesaBackendService: MpesaBackendService,
     private val mpesaWebhookSupabaseService: MpesaWebhookSupabaseService,
-    private val supabaseRealtimeService: SupabaseRealtimeService
+    private val supabaseRealtimeService: SupabaseRealtimeService,
+    private val preferencesManager: PreferencesManager
 ) : ViewModel() {
 
     private val TAG = "SalesViewModel"
@@ -1452,19 +1455,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         val stIdFilter = _uiState.value.assignedStationId.takeIf { it > 0 }
                         val result = supabaseApiService.getUnlinkedC2BTransactions(stationId = stIdFilter)
                         if (result.isSuccess) {
-                            val rawTx = result.getOrThrow()
-                            val creditors = _uiState.value.creditCustomers.ifEmpty {
-                                supabaseApiService.getCreditCustomers().getOrNull()?.also {
-                                    _uiState.value = _uiState.value.copy(creditCustomers = it)
-                                } ?: emptyList()
-                            }
-                            val maxAgeMs = getMaxApkVisibilityMs()
-                            val freshTx = CreditorC2BFilter.filterVisibleForAttendantApk(
-                                context = appContext,
-                                transactions = rawTx,
-                                creditors = creditors,
-                                maxAgeMillis = maxAgeMs
-                            )
+                            val freshTx = filterVisibleC2BTransactions(result.getOrThrow())
                             processUnlinkedC2BTransactions(freshTx)
                             val currentIds = _uiState.value.c2bTransactions.map { it.id }
                             val freshIds = freshTx.map { it.id }
@@ -1475,7 +1466,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                                     c2bTransactions = freshTx,
                                     selectedC2BTransaction = preserved
                                 )
-                                Log.d(TAG, "⚡ Super Auto-Refresh updated ${freshTx.size} visible unlinked C2B transactions (max=${maxAgeMs / 1000}s)")
+                                Log.d(TAG, "⚡ Super Auto-Refresh updated ${freshTx.size} visible unlinked C2B transactions")
                             }
                         }
                     } catch (e: Exception) {
@@ -1608,6 +1599,27 @@ fun switchToFuelType(fuelTypeId: Int) {
         hasLoadedC2BOnce = true
     }
 
+    private suspend fun filterVisibleC2BTransactions(
+        rawTxs: List<com.energyapp.data.remote.C2BTransactionResponse>
+    ): List<com.energyapp.data.remote.C2BTransactionResponse> {
+        val creditors = _uiState.value.creditCustomers.ifEmpty {
+            supabaseApiService.getCreditCustomers().getOrNull()?.also {
+                _uiState.value = _uiState.value.copy(creditCustomers = it)
+            } ?: emptyList()
+        }
+        val role = preferencesManager.roleName.first()
+        val perms = preferencesManager.userPermissions.first()
+        val enforceExpiry = CreditorC2BFilter.isAttendantRole(role, perms)
+        val maxAgeMs = getMaxApkVisibilityMs()
+        return CreditorC2BFilter.filterVisibleForAttendantApk(
+            context = appContext,
+            transactions = rawTxs,
+            creditors = creditors,
+            maxAgeMillis = maxAgeMs,
+            enforceExpiryWindow = enforceExpiry
+        )
+    }
+
     /**
      * Load unlinked C2B transactions (M-Pesa payments waiting to be linked)
      */
@@ -1618,20 +1630,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                 val stIdFilter = _uiState.value.assignedStationId.takeIf { it > 0 }
                 val result = supabaseApiService.getUnlinkedC2BTransactions(stationId = stIdFilter)
                 if (result.isSuccess) {
-                    val rawTxs = result.getOrThrow()
-                    val creditors = _uiState.value.creditCustomers.ifEmpty {
-                        supabaseApiService.getCreditCustomers().getOrNull()?.also {
-                            _uiState.value = _uiState.value.copy(creditCustomers = it)
-                        } ?: emptyList()
-                    }
-                    val maxAgeMs = getMaxApkVisibilityMs()
-                    val txs = CreditorC2BFilter.filterVisibleForAttendantApk(
-                        context = appContext,
-                        transactions = rawTxs,
-                        creditors = creditors,
-                        maxAgeMillis = maxAgeMs
-                    )
-                    Log.d(TAG, "📥 Loaded ${txs.size} visible unlinked C2B transactions (max=${maxAgeMs / 1000}s)")
+                    val txs = filterVisibleC2BTransactions(result.getOrThrow())
+                    Log.d(TAG, "📥 Loaded ${txs.size} visible unlinked C2B transactions")
                     processUnlinkedC2BTransactions(txs)
                     val preservedSel = _uiState.value.selectedC2BTransaction?.id?.let { id -> txs.find { it.id == id } }
                     _uiState.value = _uiState.value.copy(

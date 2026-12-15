@@ -2710,30 +2710,32 @@ class SupabaseApiService @Inject constructor(
      */
     suspend fun getUnlinkedC2BTransactions(stationId: Int? = null, shiftStartTime: String? = null, fromTodayOnly: Boolean = false): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
         try {
-            val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
-            Log.d(TAG, "Fetching latest unlinked C2B transactions (schema=${preferencesManager.getDbSchemaSync()})...")
+            val activeSchema = preferencesManager.getDbSchemaSync()
+            val isIsolatedTenant = activeSchema != "public"
+            Log.d(TAG, "Fetching latest unlinked C2B transactions (schema=$activeSchema, stationId=$stationId)...")
 
-            // 1. Fetch live C2B transactions from legacy pxcda host ONLY when on default public schema
+            // For default public schema: check whether the station owns a dedicated separate Till,
+            // or shares the legacy single-till pxcda feed (station_id = 3 / null) with sibling stations.
+            val sharesLegacyPublicFeed = if (!isIsolatedTenant && stationId != null && stationId > 0) {
+                try {
+                    val st = getStationById(stationId).getOrNull()
+                    val ownTill = st?.mpesaTillNumber?.trim().orEmpty()
+                    val ownSc = st?.mpesaShortcode?.trim().orEmpty()
+                    stationId == 3 || (ownTill.isEmpty() && ownSc.isEmpty())
+                } catch (_: Exception) {
+                    true
+                }
+            } else {
+                !isIsolatedTenant
+            }
+
+            // 1. Fetch live C2B transactions from legacy pxcda host ONLY on default public schema
             val liveTx = if (isIsolatedTenant) {
                 emptyList()
             } else {
                 try {
-                    if (stationId != null && stationId > 0) {
-                        val stationOnly = try {
-                            c2bApi.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        val globalFallback = if (stationId == 3 || stationOnly.isEmpty()) {
-                            try {
-                                c2bApi.getUnlinkedC2BTransactions()
-                            } catch (_: Exception) {
-                                emptyList()
-                            }
-                        } else {
-                            emptyList()
-                        }
-                        stationOnly + globalFallback
+                    if (stationId != null && stationId > 0 && !sharesLegacyPublicFeed) {
+                        c2bApi.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
                     } else {
                         c2bApi.getUnlinkedC2BTransactions()
                     }
@@ -2745,56 +2747,51 @@ class SupabaseApiService @Inject constructor(
 
             // 2. Fetch from active schema on main Supabase project (Accept-Profile routed)
             val modpTx = try {
-                if (stationId != null && stationId > 0) {
+                if (stationId != null && stationId > 0 && (isIsolatedTenant || !sharesLegacyPublicFeed)) {
                     val stationTx = try {
                         api.getUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId")
                     } catch (_: Exception) {
                         emptyList()
                     }
-                    val globalModp = if (!isIsolatedTenant && (stationId == 3 || stationTx.isEmpty())) {
-                        try {
-                            api.getUnlinkedC2BTransactions()
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                    } else if (isIsolatedTenant && stationTx.isEmpty()) {
-                        try {
-                            api.getUnlinkedC2BTransactions()
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
+                    if (stationTx.isNotEmpty()) {
+                        stationTx
                     } else {
-                        emptyList()
+                        try {
+                            api.getUnlinkedC2BTransactions()
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
                     }
-                    stationTx + globalModp
                 } else {
                     api.getUnlinkedC2BTransactions()
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to query api: ${e.message}")
+                Log.w(TAG, "Failed to query api ($activeSchema): ${e.message}")
                 emptyList()
             }
 
-            // Combine both sources, deduplicate by mpesaReceipt, isolate strictly per station when stationId is set
+            // Combine sources cleanly, deduplicate by mpesaReceipt, and respect tenant/station isolation
             val combined = (liveTx + modpTx)
                 .filter { !it.isLinked }
                 .distinctBy { it.mpesaReceipt }
                 .filter { tx ->
-                    if (stationId == null || stationId <= 0) {
-                        true
-                    } else if (tx.stationId != null) {
-                        tx.stationId == stationId
-                    } else {
-                        // Unstamped legacy rows from old single-till webhook belong to legacy station #3 unless account_reference names this station
-                        val ref = (tx.accountReference ?: "").uppercase(Locale.ROOT)
-                        stationId == 3 ||
+                    when {
+                        stationId == null || stationId <= 0 -> true
+                        isIsolatedTenant -> tx.stationId == null || tx.stationId == stationId
+                        sharesLegacyPublicFeed -> {
+                            tx.stationId == null || tx.stationId == 3 || tx.stationId == stationId
+                        }
+                        tx.stationId != null -> tx.stationId == stationId
+                        else -> {
+                            val ref = (tx.accountReference ?: "").uppercase(Locale.ROOT)
                             ref.contains("STN$stationId") ||
-                            ref.contains("TP${stationId.toString().padStart(2, '0')}")
+                                ref.contains("TP${stationId.toString().padStart(2, '0')}")
+                        }
                     }
                 }
                 .sortedByDescending { it.createdAt ?: it.transactionTime ?: "" }
 
-            Log.d(TAG, "Retrieved ${combined.size} unlinked C2B transactions")
+            Log.d(TAG, "Retrieved ${combined.size} unlinked C2B transactions (schema=$activeSchema)")
             Result.success(combined)
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching C2B transactions: ${e.message}")

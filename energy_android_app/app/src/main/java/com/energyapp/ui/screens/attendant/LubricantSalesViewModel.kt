@@ -14,6 +14,7 @@ import com.energyapp.data.remote.models.StationResponse
 import com.energyapp.util.C2BNotificationTracker
 import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.PosSoundPlayer
+import com.energyapp.util.PreferencesManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -21,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -80,7 +82,8 @@ data class LubricantSalesUiState(
 @HiltViewModel
 class LubricantSalesViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
-    private val supabaseApiService: SupabaseApiService
+    private val supabaseApiService: SupabaseApiService,
+    private val preferencesManager: PreferencesManager
 ) : ViewModel() {
 
     private val TAG = "LubricantSalesVM"
@@ -194,11 +197,15 @@ class LubricantSalesViewModel @Inject constructor(
                         } ?: emptyList()
                     }
                     val maxAgeMs = getMaxApkVisibilityMs()
+                    val role = preferencesManager.roleName.first()
+                    val perms = preferencesManager.userPermissions.first()
+                    val enforceExpiry = CreditorC2BFilter.isAttendantRole(role, perms)
                     val visibleTxs = CreditorC2BFilter.filterVisibleForAttendantApk(
                         context = appContext,
                         transactions = rawTxs,
                         creditors = creditors,
-                        maxAgeMillis = maxAgeMs
+                        maxAgeMillis = maxAgeMs,
+                        enforceExpiryWindow = enforceExpiry
                     )
                     val newIds = visibleTxs.map { it.id }.toSet()
                     if (hasLoadedC2BOnce && (newIds - knownUnlinkedC2BIds).isNotEmpty()) {
