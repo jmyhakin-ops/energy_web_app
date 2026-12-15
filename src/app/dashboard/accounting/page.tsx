@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency } from "@/lib/utils"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import { c2bHostClient } from "@/components/c2b-payments/c2b-intelligence"
 import { accountingApi, CashBookEntry, MpesaBookEntry, TrialBalanceAccount, PnLItem, BalanceSheetCategory, LedgerEntry, ReconciliationRecord } from "@/lib/api"
 
@@ -1297,6 +1297,7 @@ export default function AccountingPage() {
                     .select("gross_salary, net_salary, paye, nhif, nssf, housing_levy, pay_period, payment_status, created_at")
                     .order("created_at", { ascending: true })
 
+                const isIsolatedTenant = getActiveDbSchema() !== "public"
                 let c2bQuery = c2bHostClient
                     .from("c2b_transactions")
                     .select("amount, transaction_time, is_linked, station_id")
@@ -1306,26 +1307,29 @@ export default function AccountingPage() {
                     .limit(2000)
                 if (selectedStation > 0) c2bQuery = c2bQuery.eq("station_id", selectedStation)
 
+                let c2bPrimaryQuery = supabase
+                    .from("c2b_transactions")
+                    .select("amount, transaction_time")
+                    .gte("transaction_time", startIso)
+                    .lte("transaction_time", endIso)
+                    .order("transaction_time", { ascending: true })
+                    .limit(1000)
+                if (selectedStation > 0) c2bPrimaryQuery = c2bPrimaryQuery.eq("station_id", selectedStation)
+
                 const [stRes, shiftsRes, expRes, payRes, c2bLiveRes, c2bPrimaryRes] = await Promise.all([
                     supabase.from("stations").select("station_id, station_name").order("station_name"),
                     shiftsQuery,
                     expQuery,
                     payrollQuery,
-                    c2bQuery,
-                    supabase
-                        .from("c2b_transactions")
-                        .select("amount, transaction_time")
-                        .gte("transaction_time", startIso)
-                        .lte("transaction_time", endIso)
-                        .order("transaction_time", { ascending: true })
-                        .limit(1000),
+                    isIsolatedTenant ? Promise.resolve({ data: [] as Array<{ amount: number; transaction_time: string }> }) : c2bQuery,
+                    c2bPrimaryQuery,
                 ])
 
                 setStations(stRes.data || [])
                 const shifts = shiftsRes.data || []
                 const expRows = (expRes.data || []).filter((e: any) => e.status !== "rejected" && e.status !== "cancelled")
                 const payrollRows = payRes.data || []
-                const c2b = (c2bLiveRes.data && c2bLiveRes.data.length > 0) ? c2bLiveRes.data : (c2bPrimaryRes.data || [])
+                const c2b = (!isIsolatedTenant && c2bLiveRes.data && c2bLiveRes.data.length > 0) ? c2bLiveRes.data : (c2bPrimaryRes.data || [])
 
                 const cashTotal = shifts.reduce((s: number, x: any) => s + Number(x.cash_sales || 0), 0)
                 const mpesaFromShifts = shifts.reduce((s: number, x: any) => s + Number(x.mpesa_sales || 0), 0)

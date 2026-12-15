@@ -52,7 +52,7 @@ import {
 import { c2bHostClient, nairobiDateDaysAgo } from "@/components/c2b-payments/c2b-intelligence"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getGreeting } from "@/lib/utils"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 
 type TabKey = "overview" | "sales" | "stations" | "fuel" | "shifts" | "creditors" | "finance"
 type DatePreset = "today" | "7d" | "30d" | "all"
@@ -378,21 +378,41 @@ export default function DashboardPage() {
           .from("lubricants")
           .select("lubricant_id, lubricant_code, lubricant_name, brand, category, buying_price, selling_price, stock_quantity, reorder_level, is_active")
           .eq("is_active", true),
-        c2bHostClient
-          .from("c2b_transactions")
-          .select("id, amount, transaction_time")
-          .eq("is_linked", false)
-          .gte("transaction_time", sinceYesterdayIso)
-          .order("transaction_time", { ascending: false })
-          .limit(500),
-        c2bHostClient
-          .from("c2b_transactions")
-          .select("id, amount")
-          .eq("is_linked", true)
-          .gte("transaction_time", sinceYesterdayIso)
-          .limit(500),
-        c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", false),
-        c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
+        ...(getActiveDbSchema() === "public"
+          ? [
+              c2bHostClient
+                .from("c2b_transactions")
+                .select("id, amount, transaction_time")
+                .eq("is_linked", false)
+                .gte("transaction_time", sinceYesterdayIso)
+                .order("transaction_time", { ascending: false })
+                .limit(500),
+              c2bHostClient
+                .from("c2b_transactions")
+                .select("id, amount")
+                .eq("is_linked", true)
+                .gte("transaction_time", sinceYesterdayIso)
+                .limit(500),
+              c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", false),
+              c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
+            ]
+          : [
+              supabase
+                .from("c2b_transactions")
+                .select("id, amount, transaction_time")
+                .eq("is_linked", false)
+                .gte("transaction_time", sinceYesterdayIso)
+                .order("transaction_time", { ascending: false })
+                .limit(500),
+              supabase
+                .from("c2b_transactions")
+                .select("id, amount")
+                .eq("is_linked", true)
+                .gte("transaction_time", sinceYesterdayIso)
+                .limit(500),
+              supabase.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", false),
+              supabase.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
+            ]),
       ])
 
       const stationsData = stationsRes.data || []

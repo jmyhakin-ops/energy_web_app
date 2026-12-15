@@ -44,7 +44,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import { c2bHostClient, nairobiDateDaysAgo } from "@/components/c2b-payments/c2b-intelligence"
 
 interface MpesaTransaction {
@@ -150,7 +150,11 @@ function UltraStkPushTerminal({
 
   const checkStatusOnce = useCallback(
     async (checkoutId: string): Promise<"completed" | "failed" | "pending"> => {
-      const response = await fetch(`/api/mpesa?checkoutRequestId=${encodeURIComponent(checkoutId)}`)
+      const activeSchema = getActiveDbSchema()
+      const response = await fetch(
+        `/api/mpesa?checkoutRequestId=${encodeURIComponent(checkoutId)}&schema=${encodeURIComponent(activeSchema)}`,
+        { headers: { "x-db-schema": activeSchema } }
+      )
       const data = await response.json()
       if (data.status === "completed") {
         setMpesaReceipt(data.mpesaReceiptNumber || "DARAJA-CONFIRMED")
@@ -227,13 +231,18 @@ function UltraStkPushTerminal({
     setPollingCount(0)
 
     try {
+      const activeSchema = getActiveDbSchema()
       const response = await fetch("/api/mpesa", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
         body: JSON.stringify({
           phone: normalizedPhone,
           amount: amtNum,
           station_id: stationId,
+          schema: activeSchema,
           account: accountRef.trim() || `WEB-${Date.now().toString().slice(-6)}`,
           description: "AlphaEnergy Station Fuel Payment",
         }),
@@ -515,9 +524,12 @@ export default function MpesaPage() {
     setLoading(true)
     try {
       const todayIso = `${nairobiDateDaysAgo(0)}T00:00:00+03:00`
+      const isIsolatedTenant = getActiveDbSchema() !== "public"
 
       const [edgeTxRes, primaryTxRes, stationsRes, c2bTodayRes] = await Promise.all([
-        c2bHostClient.from("mpesa_transactions").select("*").order("created_at", { ascending: false }).limit(250),
+        isIsolatedTenant
+          ? Promise.resolve({ data: [] as MpesaTransaction[] })
+          : c2bHostClient.from("mpesa_transactions").select("*").order("created_at", { ascending: false }).limit(250),
         isSupabaseConfigured() && supabase
           ? supabase.from("mpesa_transactions").select("*").order("created_at", { ascending: false }).limit(250)
           : Promise.resolve({ data: [] as MpesaTransaction[] }),
@@ -528,12 +540,21 @@ export default function MpesaPage() {
               .eq("is_active", true)
               .order("station_name")
           : Promise.resolve({ data: [] as StationRow[] }),
-        c2bHostClient
-          .from("c2b_transactions")
-          .select("id, mpesa_receipt, phone, amount, customer_name, is_linked, transaction_time")
-          .gte("transaction_time", todayIso)
-          .order("transaction_time", { ascending: false })
-          .limit(200),
+        isIsolatedTenant
+          ? isSupabaseConfigured() && supabase
+            ? supabase
+                .from("c2b_transactions")
+                .select("id, mpesa_receipt, phone, amount, customer_name, is_linked, transaction_time")
+                .gte("transaction_time", todayIso)
+                .order("transaction_time", { ascending: false })
+                .limit(200)
+            : Promise.resolve({ data: [] as C2BRecentRow[] })
+          : c2bHostClient
+              .from("c2b_transactions")
+              .select("id, mpesa_receipt, phone, amount, customer_name, is_linked, transaction_time")
+              .gte("transaction_time", todayIso)
+              .order("transaction_time", { ascending: false })
+              .limit(200),
       ])
 
       // Merge edge host + primary DB rows seamlessly, preferring records that already resolved or have receipt numbers
@@ -587,7 +608,11 @@ export default function MpesaPage() {
     }
 
     try {
-      const response = await fetch(`/api/mpesa?checkoutRequestId=${encodeURIComponent(idToQuery)}`)
+      const activeSchema = getActiveDbSchema()
+      const response = await fetch(
+        `/api/mpesa?checkoutRequestId=${encodeURIComponent(idToQuery)}&schema=${encodeURIComponent(activeSchema)}`,
+        { headers: { "x-db-schema": activeSchema } }
+      )
       const data = await response.json()
       setCheckResult({
         status: data.status || "pending",
