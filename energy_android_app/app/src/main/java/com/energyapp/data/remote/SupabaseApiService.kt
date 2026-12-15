@@ -32,10 +32,38 @@ interface SupabaseApi {
     ): List<UserWithRole>
 
     @GET("users_new")
+    suspend fun getUsersForSchema(
+        @Header("Accept-Profile") profile: String,
+        @Query("select") select: String = "*,user_roles(role_name)"
+    ): List<UserWithRole>
+
+    @GET("users_new")
     suspend fun getUserByUsername(
         @Query("username") username: String,
         @Query("select") select: String = "*,user_roles(role_name)"
     ): List<UserWithRole>
+
+    @GET("users_new")
+    suspend fun getUserByUsernameForSchema(
+        @Header("Accept-Profile") profile: String,
+        @Query("username") username: String,
+        @Query("select") select: String = "*,user_roles(role_name)"
+    ): List<UserWithRole>
+
+    @GET("tenant_directory")
+    suspend fun getTenantDirectoryByUsername(
+        @Header("Accept-Profile") profile: String = "public",
+        @Query("username") username: String,
+        @Query("is_active") isActive: String = "eq.true",
+        @Query("select") select: String = "schema_name"
+    ): List<TenantDirectoryEntry>
+
+    @GET("tenant_directory")
+    suspend fun getActiveTenantSchemas(
+        @Header("Accept-Profile") profile: String = "public",
+        @Query("is_active") isActive: String = "eq.true",
+        @Query("select") select: String = "schema_name"
+    ): List<TenantDirectoryEntry>
 
     @POST("users_new")
     suspend fun createUser(@Body user: Map<String, @JvmSuppressWildcards Any>): List<UserWithRole>
@@ -662,6 +690,10 @@ data class LubricantBatchSaleOutcome(
     val updatedStockByLubricantId: Map<Int, Int>
 )
 
+data class TenantDirectoryEntry(
+    @SerializedName("schema_name") val schemaName: String
+)
+
 @Singleton
 class SupabaseApiService @Inject constructor(
     private val mpesaBackendService: MpesaBackendService,
@@ -697,8 +729,10 @@ class SupabaseApiService @Inject constructor(
                 .header("Authorization", "Bearer $SUPABASE_ANON_KEY")
                 .header("Content-Type", "application/json")
                 .header("Prefer", "return=representation")
-            if (activeSchema != "public") {
+            if (originalRequest.header("Accept-Profile") == null && activeSchema != "public") {
                 builder.header("Accept-Profile", activeSchema)
+            }
+            if (originalRequest.header("Content-Profile") == null && activeSchema != "public") {
                 builder.header("Content-Profile", activeSchema)
             }
             chain.proceed(builder.build())
@@ -747,38 +781,94 @@ class SupabaseApiService @Inject constructor(
         c2bApi = c2bRetrofit.create(SupabaseApi::class.java)
     }
 
-    // ==================== Authentication ====================
+    // ==================== Authentication (Zero-Click Tenant Routing) ====================
+    private suspend fun collectCandidateSchemasForUser(
+        activeSchema: String,
+        trimmedUsername: String?
+    ): List<String> {
+        val candidates = linkedSetOf(activeSchema)
+        if (!trimmedUsername.isNullOrBlank()) {
+            try {
+                api.getTenantDirectoryByUsername(username = "ilike.$trimmedUsername")
+                    .mapNotNull { entry -> PreferencesManager.sanitizeSchema(entry.schemaName) }
+                    .forEach { candidates.add(it) }
+            } catch (e: Exception) {
+                Log.d(TAG, "Tenant username directory check skipped: ${e.message}")
+            }
+        }
+        try {
+            api.getActiveTenantSchemas()
+                .mapNotNull { entry -> PreferencesManager.sanitizeSchema(entry.schemaName) }
+                .forEach { candidates.add(it) }
+        } catch (e: Exception) {
+            Log.d(TAG, "Tenant schemas list skipped: ${e.message}")
+        }
+        candidates.add("public")
+        return candidates.toList()
+    }
+
     suspend fun login(username: String, password: String): Result<UserResponse> = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "🔐 Attempting login with username: $username")
             val trimmedUsername = username.trim()
-            val users = api.getUserByUsername("ilike.$trimmedUsername")
-            Log.d(TAG, "🔍 Query returned ${users.size} user(s)")
-            val user = users.firstOrNull()
-            if (user == null) {
-                Log.e(TAG, "❌ No user found with username: $trimmedUsername")
+            if (trimmedUsername.isEmpty() || trimmedUsername.contains('%') || trimmedUsername.contains('*')) {
                 return@withContext Result.failure(Exception("Invalid username or password"))
             }
-            Log.d(TAG, "🔑 Validating password for user: $trimmedUsername")
-            if (!validatePassword(password, user.passwordHash)) {
-                Log.e(TAG, "❌ Password validation failed for user: $trimmedUsername")
+            val activeSchema = preferencesManager.getDbSchemaSync()
+            val schemas = collectCandidateSchemasForUser(activeSchema, trimmedUsername)
+
+            var matchedSchema = activeSchema
+            var matchedUser: UserWithRole? = null
+            var disabledHit = false
+
+            for (schemaCandidate in schemas) {
+                val users = try {
+                    api.getUserByUsernameForSchema(
+                        profile = schemaCandidate,
+                        username = "ilike.$trimmedUsername"
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Schema probe '$schemaCandidate' skipped: ${e.message}")
+                    emptyList()
+                }
+                val exact = users.firstOrNull {
+                    it.username.trim().equals(trimmedUsername, ignoreCase = true)
+                } ?: continue
+
+                if (validatePassword(password, exact.passwordHash)) {
+                    if (!exact.isActive) {
+                        disabledHit = true
+                        continue
+                    }
+                    matchedUser = exact
+                    matchedSchema = schemaCandidate
+                    break
+                }
+            }
+
+            if (matchedUser == null) {
+                if (disabledHit) {
+                    return@withContext Result.failure(
+                        Exception("🔒 Access Locked: Manager/Admin has locked your account because your shift access is disabled. Ask Manager to allow access.")
+                    )
+                }
+                Log.w(TAG, "❌ Invalid credentials or unmatched schema for login")
                 return@withContext Result.failure(Exception("Invalid username or password"))
             }
-            if (!user.isActive) {
-                Log.w(TAG, "🔒 Login blocked — Manager locked account: ${user.username}")
-                return@withContext Result.failure(
-                    Exception("🔒 Access Locked: Manager/Admin has locked your account because your shift access is disabled. Ask Manager to allow access.")
-                )
+
+            // Persist matched customer schema cleanly so all subsequent API calls target this customer
+            if (matchedSchema != activeSchema) {
+                preferencesManager.setDbSchema(matchedSchema)
             }
-            Log.d(TAG, "✅ Login successful for user: ${user.username}")
-            val roleName = user.userRoles?.roleName ?: "Unknown"
+
+            Log.d(TAG, "✅ Login successful on schema=$matchedSchema")
+            val roleName = matchedUser.userRoles?.roleName ?: "Unknown"
             val userResponse = UserResponse(
-                userId = user.userId,
-                fullName = user.fullName,
-                username = user.username,
-                mobileNo = user.mobileNo,
-                roleId = user.roleId,
-                isActive = user.isActive,
+                userId = matchedUser.userId,
+                fullName = matchedUser.fullName,
+                username = matchedUser.username,
+                mobileNo = matchedUser.mobileNo,
+                roleId = matchedUser.roleId,
+                isActive = matchedUser.isActive,
                 roleName = roleName
             )
             Result.success(userResponse)
@@ -813,40 +903,59 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
-    // PIN-based login for pump attendants
+    // PIN-based login for pump attendants (auto-resolves isolated customer schemas too)
     suspend fun loginWithPin(pin: String): Result<UserResponse> = withContext(Dispatchers.IO) {
         try {
             Log.d(TAG, "🔐 Attempting PIN login")
+            val activeSchema = preferencesManager.getDbSchemaSync()
+            val schemas = collectCandidateSchemasForUser(activeSchema, null)
 
-            // Get all pump attendants (check active and locked so we give explicit lockout feedback)
-            val users = api.getUsers()
-            val attendants = users.filter {
-                it.roleId == 2 || (it.userRoles?.roleName?.contains("attendant", ignoreCase = true) == true)
-            }
+            var matchedSchema = activeSchema
+            var matchedUser: UserWithRole? = null
+            var disabledUser: UserWithRole? = null
 
-            // Primary: match last 4 digits of a valid 9+ digit mobile number
-            // Fallback: match if user was created in Web App with a 4-digit PIN password
-            val matchedUser = attendants.find { user ->
-                val digits = user.mobileNo?.filter { it.isDigit() }
-                digits != null && digits.length >= 9 && digits.takeLast(4) == pin
-            } ?: attendants.find { user ->
-                validatePassword(pin, user.passwordHash)
+            for (schemaCandidate in schemas) {
+                val users = try {
+                    api.getUsersForSchema(profile = schemaCandidate)
+                } catch (e: Exception) {
+                    Log.w(TAG, "PIN schema probe '$schemaCandidate' skipped: ${e.message}")
+                    emptyList()
+                }
+                val attendants = users.filter {
+                    it.roleId == 2 || (it.userRoles?.roleName?.contains("attendant", ignoreCase = true) == true)
+                }
+                val hit = attendants.find { user ->
+                    val digits = user.mobileNo?.filter { it.isDigit() }
+                    digits != null && digits.length >= 9 && digits.takeLast(4) == pin
+                } ?: attendants.find { user ->
+                    validatePassword(pin, user.passwordHash)
+                } ?: continue
+
+                if (!hit.isActive) {
+                    disabledUser = hit
+                    continue
+                }
+                matchedUser = hit
+                matchedSchema = schemaCandidate
+                break
             }
 
             if (matchedUser == null) {
+                if (disabledUser != null) {
+                    Log.w(TAG, "🔒 PIN login denied — Manager locked attendant")
+                    return@withContext Result.failure(
+                        Exception("🔒 Account Locked by Manager: Shift access is disabled. Please ask your Manager/Admin to unlock your account before logging in.")
+                    )
+                }
                 Log.w(TAG, "❌ Attendant PIN verification failed")
                 return@withContext Result.failure(Exception("Invalid PIN. Please try again."))
             }
 
-            if (!matchedUser.isActive) {
-                Log.w(TAG, "🔒 PIN login denied — Manager has locked attendant: ${matchedUser.fullName}")
-                return@withContext Result.failure(
-                    Exception("🔒 Account Locked by Manager: Shift access is disabled. Please ask your Manager/Admin to unlock your account before logging in.")
-                )
+            if (matchedSchema != activeSchema) {
+                preferencesManager.setDbSchema(matchedSchema)
             }
-            
-            Log.d(TAG, "✅ PIN Login successful for: ${matchedUser.fullName}")
-            
+
+            Log.d(TAG, "✅ PIN Login successful on schema=$matchedSchema")
             val roleName = matchedUser.userRoles?.roleName ?: "Pump Attendant"
             val userResponse = UserResponse(
                 userId = matchedUser.userId,
@@ -859,8 +968,7 @@ class SupabaseApiService @Inject constructor(
             )
             Result.success(userResponse)
         } catch (e: Exception) {
-            Log.e(TAG, "❌ PIN Login failed - ${e.message}")
-            e.printStackTrace()
+            Log.e(TAG, "❌ PIN Login failed")
             Result.failure(Exception("PIN Login failed: ${e.message}"))
         }
     }
