@@ -352,7 +352,7 @@ export default function LoginPage() {
 
   return (
     <div
-      className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col justify-between text-[#0A224E]"
+      className="min-h-dvh w-full overflow-x-hidden flex flex-col justify-between text-[#0A224E]"
       style={{
         background: "linear-gradient(180deg, #FFFFFF 0%, #F3F8FF 52%, #EAF3FE 100%)",
       }}
@@ -363,10 +363,10 @@ export default function LoginPage() {
         <img
           src="/images/alphaplus-canopy.png"
           alt="AlphaPlus Fuel Station Canopy"
-          className="hidden sm:block pointer-events-none select-none absolute right-2 md:right-8 bottom-1 h-[96px] md:h-[116px] w-auto object-contain opacity-95"
+          className="hidden sm:block pointer-events-none select-none absolute right-2 sm:right-4 lg:right-8 bottom-0.5 sm:bottom-1 h-[84px] sm:h-[96px] md:h-[112px] xl:h-[126px] w-auto object-contain opacity-95"
         />
 
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-3 pb-6 flex items-center justify-between gap-4">
+        <div className="relative z-10 w-full px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-20 pt-2.5 sm:pt-3 pb-5 sm:pb-6 flex items-center justify-between gap-3 sm:gap-4">
           {/* Left: 3D Nozzle Emblem inside Signature Blue Sweep Ring + AlphaPlus Lockup */}
           <div className="flex items-center gap-3.5">
             <button
@@ -459,15 +459,15 @@ export default function LoginPage() {
         </svg>
       </header>
 
-      {/* 2. MAIN FORECOURT WORKSPACE STAGE */}
-      <main className="relative flex-1 flex items-center overflow-y-auto lg:overflow-hidden py-5 px-4 sm:px-8">
-        <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-center">
+      {/* 2. MAIN FORECOURT WORKSPACE STAGE — FLUID EDGE-TO-EDGE AUTO-FIT */}
+      <main className="relative flex-1 w-full flex flex-col justify-center py-3 sm:py-5 lg:py-6 px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-20">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 xl:gap-12 2xl:gap-16 items-center">
           {/* LEFT ALPHAPULS FORECOURT SHOWCASE COLUMN */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4 }}
-            className="lg:col-span-6 space-y-4"
+            className="lg:col-span-6 xl:col-span-7 space-y-3.5 sm:space-y-4 xl:space-y-5"
           >
             {/* Rounded Capability Telemetry Pill Bar matching Record Sale */}
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#93C5FD] shadow-sm text-[11px] font-extrabold text-[#1D4ED8] tracking-wider uppercase">
@@ -475,19 +475,22 @@ export default function LoginPage() {
               Enterprise Forecourt Management Portal
             </div>
 
-            <div className="space-y-2">
-              <h2 className="text-2xl sm:text-3xl lg:text-[34px] font-black tracking-tight text-[#0A224E] leading-[1.14]">
+            <div className="space-y-2 xl:space-y-3">
+              <h2
+                className="font-black tracking-tight text-[#0A224E] leading-[1.12]"
+                style={{ fontSize: "clamp(1.6rem, 2.6vw, 2.75rem)" }}
+              >
                 Control Every Pump,{" "}
                 <span className="text-[#2563EB]">Shift &amp; C2B Settlement.</span>
               </h2>
-              <p className="text-sm text-[#475569] font-medium max-w-lg leading-relaxed">
+              <p className="text-sm xl:text-[15px] text-[#475569] font-medium max-w-2xl leading-relaxed">
                 Real-time Safaricom Till reconciliation, underground tank dips, multi-SKU lubricant sales,
                 credit customer billing, and eTIMS-ready station analytics.
               </p>
             </div>
 
             {/* Dual Visual Cards Matching Record Sale's "Fuel >" & "Lubricants >" Curved Wave Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-xl">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 xl:gap-4 w-full">
               <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3.5 pb-6 flex items-center gap-3">
                 <img
                   src="/images/ic-nozzle-gold.png"
@@ -544,7 +547,7 @@ export default function LoginPage() {
           </motion.div>
 
           {/* RIGHT FLOATING WHITE ALPHAPULS SIGN-IN CARD */}
-          <div className="lg:col-span-6 flex justify-center lg:justify-end">
+          <div className="lg:col-span-6 xl:col-span-5 flex justify-center lg:justify-end w-full">
             <AnimatePresence mode="wait">
               {step === "credentials" && (
                 <motion.div
@@ -553,9 +556,9 @@ export default function LoginPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, x: -20 }}
                   transition={{ duration: 0.32 }}
-                  className="relative w-full max-w-[420px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden"
+                  className="relative w-full max-w-lg lg:max-w-none rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden"
                 >
-                  <div className="p-6 sm:p-7 pb-8 space-y-4">
+                  <div className="p-5 sm:p-6 xl:p-8 pb-7 sm:pb-8 space-y-4">
                     {/* Top Secure Access Header */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
@@ -718,7 +721,7 @@ export default function LoginPage() {
                         <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A]" />
                         Protected &amp; eTIMS Ready
                       </span>
-                      <span className="text-[#1D4ED8] font-bold">POS v3.8</span>
+                      <span className="text-[#1D4ED8] font-bold">POS v3.9</span>
                     </div>
                   </div>
 
@@ -736,7 +739,7 @@ export default function LoginPage() {
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -20 }}
-                  className="relative w-full max-w-[420px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden p-6 sm:p-7 pb-9 space-y-4"
+                  className="relative w-full max-w-lg lg:max-w-none rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden p-5 sm:p-6 xl:p-8 pb-8 sm:pb-9 space-y-4"
                 >
                   <button
                     onClick={() => {
@@ -822,7 +825,7 @@ export default function LoginPage() {
       </main>
 
       {/* 3. LIGHT FROSTED ALPHAPULS BOTTOM FOOTER STRIP (MATCHING ANDROID APK LOGIN) */}
-      <footer className="relative z-20 w-full bg-white/95 border-t border-[#BFDBFE] text-[#0A224E] px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+      <footer className="relative z-20 w-full bg-white/95 border-t border-[#BFDBFE] text-[#0A224E] px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-20 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5 font-bold">
             <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse" />
