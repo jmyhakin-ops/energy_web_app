@@ -47,9 +47,26 @@ import {
   ExecutiveReportsDataGrid,
   type ReportGridTab,
 } from "@/components/reports/reports-datagrid"
+import { c2bHostClient } from "@/components/c2b-payments/c2b-intelligence"
+import { buildUltraFinancialReport, type UltraFinancialPack } from "@/lib/ultra-accounting-engine"
+import {
+  exportUltraFinancialWorkbookExcel,
+  openUltraFinancialA4Print,
+} from "@/lib/ultra-accounting-export"
+import { AccountingOverviewPanel } from "@/components/accounting/accounting-overview"
+import {
+  BalanceSheetStatementTab,
+  CashBookTreasuryTab,
+  GeneralLedgerStatementTab,
+  OperationsSubLedgersTab,
+  ProfitLossStatementTab,
+  ReconciliationCenterTab,
+  TrialBalanceStatementTab,
+} from "@/components/accounting/financial-statements-tabs"
 
 type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
-type ViewMode = "all" | "charts" | "grid" | "briefs"
+type ViewMode = "financial" | "all" | "charts" | "grid" | "briefs"
+type FinSubTab = "overview" | "pnl" | "trial" | "balance" | "cashbook" | "ledger" | "subledgers" | "reconcile"
 
 function isoDateDaysAgo(days: number): string {
   const d = new Date()
@@ -83,7 +100,12 @@ export default function ReportsPage() {
   const [dateTo, setDateTo] = useState("")
   const [stationId, setStationId] = useState<number | null>(null)
   const [fuelTypeId, setFuelTypeId] = useState<number | null>(null)
+  const [shiftFilter, setShiftFilter] = useState<"all" | "day" | "night">("all")
   const [viewMode, setViewMode] = useState<ViewMode>("all")
+  const [finTab, setFinTab] = useState<FinSubTab>("pnl")
+  const [selectedLedgerAcct, setSelectedLedgerAcct] = useState("4010")
+  const [financialPack, setFinancialPack] = useState<UltraFinancialPack | null>(null)
+  const [finLoading, setFinLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<ReportGridTab>("stations")
   const gridRef = useRef<HTMLDivElement>(null)
 
@@ -190,6 +212,31 @@ export default function ReportsPage() {
     fetchData(false)
   }, [fetchData])
 
+  const fetchFinancialPack = useCallback(async () => {
+    if (!isSupabaseConfigured() || !supabase) return
+    setFinLoading(true)
+    try {
+      const pack = await buildUltraFinancialReport({
+        client: supabase,
+        c2bHostClient,
+        dateFrom,
+        dateTo,
+        stationId: stationId || 0,
+        shiftFilter,
+        useEpraCostFallback: true,
+      })
+      setFinancialPack(pack)
+    } catch (e) {
+      console.error("Failed building reports financial pack:", e)
+    } finally {
+      setFinLoading(false)
+    }
+  }, [dateFrom, dateTo, stationId, shiftFilter])
+
+  useEffect(() => {
+    fetchFinancialPack()
+  }, [fetchFinancialPack])
+
   const analytics = useMemo(
     () =>
       buildExecutiveReportAnalytics({
@@ -238,65 +285,56 @@ export default function ReportsPage() {
     }
   }, [analytics.chartDailySeries, analytics.stationScorecard])
 
-  // Master Executive Multi-Table Excel Pack (.xls)
-  const exportMasterExcelPack = () => {
-    const k = analytics.kpis
-    let html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
-      body{font-family:'Segoe UI',Tahoma,sans-serif;color:#0f172a}
-      .banner{background:linear-gradient(135deg,#071b45,#2563eb,#059669);color:#fff;padding:22px;margin-bottom:18px}
-      h2{color:#0f172a;margin:22px 0 8px 0;border-bottom:2px solid #2563eb;padding-bottom:4px;font-size:15px}
-      table{width:100%;border-collapse:collapse;margin-bottom:16px}
-      th{background:#1e3a8a;color:#fff;padding:8px;text-align:left;font-size:11px;text-transform:uppercase}
-      td{padding:7px 8px;border-bottom:1px solid #e2e8f0;font-size:12px}
-      tr:nth-child(even){background:#f8fafc}
-    </style></head><body>
-    <div class="banner">
-      <h1>ALPHA ENERGY · EXECUTIVE MULTI-STATION BOARD REPORT</h1>
-      <p>Window: ${dateFrom || "All Time"} to ${dateTo || "Present"} · Generated ${new Date().toLocaleString()}</p>
-    </div>
-    <h2>1. Executive KPI Summary</h2>
-    <table><thead><tr><th>Gross Revenue</th><th>Volume (L)</th><th>M-Pesa</th><th>Cash</th><th>Credit Issued</th><th>Refill Cost</th><th>OpEx</th><th>Est Net Contribution</th></tr></thead>
-    <tbody><tr><td><b>${formatCurrency(k.grossRevenue)}</b></td><td>${fmtL(k.totalLitersSold)}</td><td>${formatCurrency(k.totalMpesa)} (${k.mpesaSharePct}%)</td><td>${formatCurrency(k.totalCash)}</td><td>${formatCurrency(k.totalCredit)}</td><td>${formatCurrency(k.totalRefillCost)}</td><td>${formatCurrency(k.totalExpensesKes)}</td><td><b>${formatCurrency(k.estNetProfit)}</b></td></tr></tbody></table>
-
-    <h2>2. Station-by-Station P&amp;L Scorecard</h2>
-    <table><thead><tr><th>Station</th><th>Tx</th><th>Liters</th><th>Gross Sales</th><th>M-Pesa</th><th>Cash</th><th>Credit</th><th>Refill Cost</th><th>OpEx</th><th>Net Contribution</th></tr></thead><tbody>
-    ${analytics.stationScorecard
-      .map(
-        (s) =>
-          `<tr><td><b>${s.stationName}</b></td><td>${s.txCount}</td><td>${s.litersSold.toFixed(1)}</td><td>${formatCurrency(s.grossRevenue)}</td><td>${formatCurrency(s.mpesaSales)}</td><td>${formatCurrency(s.cashSales)}</td><td>${formatCurrency(s.creditSales)}</td><td>${formatCurrency(s.refillCost)}</td><td>${formatCurrency(s.expenses)}</td><td><b>${formatCurrency(s.netContribution)}</b></td></tr>`
+  // Master Executive Multi-Sheet ExcelJS Workbook (.xlsx — All 22 DB Tables + P&L + TB + BS + CashBook + Ledgers)
+  const exportMasterExcelPack = async () => {
+    try {
+      let pack = financialPack
+      if (!pack && supabase) {
+        pack = await buildUltraFinancialReport({
+          client: supabase,
+          c2bHostClient,
+          dateFrom,
+          dateTo,
+          stationId: stationId || 0,
+          shiftFilter,
+          useEpraCostFallback: true,
+        })
+        setFinancialPack(pack)
+      }
+      if (!pack) {
+        toast.error("Nothing to Export", "Database connection unavailable")
+        return
+      }
+      await exportUltraFinancialWorkbookExcel(pack)
+      toast.success(
+        "10-Sheet Enterprise Financial Workbook Exported",
+        `Includes P&L, Trial Balance, Balance Sheet, CashBook, General Ledger & all ${pack.tableCoverage.length} DB tables.`
       )
-      .join("")}
-    </tbody></table>
+    } catch (err) {
+      toast.error("Excel Export Failed", getErrorMessage(err, "Could not build Excel workbook"))
+    }
+  }
 
-    <h2>3. Fuel Grade Matrix</h2>
-    <table><thead><tr><th>Fuel Grade</th><th>Sold (L)</th><th>Refilled (L)</th><th>Revenue</th><th>Est Gross Profit</th><th>Share %</th></tr></thead><tbody>
-    ${analytics.fuelGradeMatrix
-      .map(
-        (f) =>
-          `<tr><td><b>${f.fuelName}</b></td><td>${f.litersSold.toFixed(1)}</td><td>${f.refilledLiters.toFixed(1)}</td><td>${formatCurrency(f.revenue)}</td><td>${formatCurrency(f.estGrossProfit)}</td><td>${f.sharePct.toFixed(1)}%</td></tr>`
-      )
-      .join("")}
-    </tbody></table>
-
-    <h2>4. Attendant Leaderboard</h2>
-    <table><thead><tr><th>Attendant</th><th>Station</th><th>Tx</th><th>Liters</th><th>Total Sales</th><th>M-Pesa %</th></tr></thead><tbody>
-    ${analytics.attendantLeaderboard
-      .map(
-        (a) =>
-          `<tr><td><b>${a.attendantName}</b></td><td>${a.primaryStation}</td><td>${a.txCount}</td><td>${a.litersSold.toFixed(1)}</td><td>${formatCurrency(a.totalSales)}</td><td>${a.mpesaPct.toFixed(0)}%</td></tr>`
-      )
-      .join("")}
-    </tbody></table>
-    </body></html>`
-
-    const blob = new Blob([html], { type: "application/vnd.ms-excel" })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = `Alpha_Energy_Master_Executive_Report_${new Date().toISOString().slice(0, 10)}.xls`
-    a.click()
-    URL.revokeObjectURL(url)
-    toast.success("Master Executive Pack Exported", "All stations, fuel grades, KPIs & attendants saved to Excel")
+  const printBoardPackA4 = async () => {
+    let pack = financialPack
+    if (!pack && supabase) {
+      pack = await buildUltraFinancialReport({
+        client: supabase,
+        c2bHostClient,
+        dateFrom,
+        dateTo,
+        stationId: stationId || 0,
+        shiftFilter,
+        useEpraCostFallback: true,
+      })
+      setFinancialPack(pack)
+    }
+    if (pack) {
+      const ok = openUltraFinancialA4Print(pack, "all")
+      if (!ok) toast.error("Popup Blocked", "Allow popups to open the A4 Board Pack PDF.")
+    } else {
+      window.print()
+    }
   }
 
   // Export whichever grid tab is active to CSV
@@ -395,14 +433,14 @@ export default function ReportsPage() {
 
   const handleSelectTabAndScroll = (tab: ReportGridTab) => {
     setActiveTab(tab)
-    if (viewMode === "charts" || viewMode === "briefs") setViewMode("all")
+    if (viewMode === "charts" || viewMode === "briefs" || viewMode === "financial") setViewMode("all")
     setTimeout(() => {
       gridRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
     }, 60)
   }
 
   const hasFilters =
-    datePreset !== "all" || dateFrom !== "" || dateTo !== "" || stationId !== null || fuelTypeId !== null
+    datePreset !== "all" || dateFrom !== "" || dateTo !== "" || stationId !== null || fuelTypeId !== null || shiftFilter !== "all"
 
   return (
     <DashboardLayout>
@@ -467,7 +505,7 @@ export default function ReportsPage() {
                 onClick={exportMasterExcelPack}
                 className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" /> Master Excel
+                <FileSpreadsheet className="w-3.5 h-3.5" /> 10-Sheet Audit Excel
               </Button>
               <Button
                 variant="outline"
@@ -478,18 +516,21 @@ export default function ReportsPage() {
               </Button>
               <Button
                 variant="outline"
-                onClick={() => window.print()}
+                onClick={printBoardPackA4}
                 className="rounded-full gap-1.5 text-xs font-bold"
               >
-                <Printer className="w-3.5 h-3.5" /> Print Board Pack
+                <Printer className="w-3.5 h-3.5" /> A4 Board PDF
               </Button>
               <Button
                 variant="outline"
-                onClick={() => fetchData(true)}
-                disabled={refreshing}
+                onClick={() => {
+                  fetchData(true)
+                  fetchFinancialPack()
+                }}
+                disabled={refreshing || finLoading}
                 className="rounded-full gap-1.5 text-xs font-bold"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing || finLoading ? "animate-spin" : ""}`} /> Sync All Tables
               </Button>
             </div>
           </div>
@@ -549,6 +590,16 @@ export default function ReportsPage() {
                 ))}
               </select>
 
+              <select
+                value={shiftFilter}
+                onChange={(e) => setShiftFilter(e.target.value as "all" | "day" | "night")}
+                className="px-3 py-1 rounded-full border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 outline-none"
+              >
+                <option value="all">All Shifts (Day/Night)</option>
+                <option value="day">Day Shift Only</option>
+                <option value="night">Night Shift Only</option>
+              </select>
+
               <input
                 type="date"
                 value={dateFrom}
@@ -577,6 +628,7 @@ export default function ReportsPage() {
                     applyPreset("all")
                     setStationId(null)
                     setFuelTypeId(null)
+                    setShiftFilter("all")
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
                 >
@@ -585,9 +637,10 @@ export default function ReportsPage() {
               )}
             </div>
 
-            <div className="flex items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
+            <div className="flex flex-wrap items-center gap-1 bg-[#f4f7fc] p-1 rounded-full border border-slate-200/80">
               {[
-                { id: "all" as const, label: "Full Suite" },
+                { id: "all" as const, label: "Full Suite + P&L" },
+                { id: "financial" as const, label: "IFRS P&L · TB · BS · CashBook" },
                 { id: "charts" as const, label: "8 Charts" },
                 { id: "grid" as const, label: "6 Grids" },
                 { id: "briefs" as const, label: "Quick Modules" },
@@ -695,7 +748,87 @@ export default function ReportsPage() {
           </div>
         ) : (
           <>
-            {/* 3. SIDE-BY-SIDE FUNCTIONAL BRIEF & QUICK-LAUNCH CARDS */}
+            {/* 3. CONSOLIDATED 22-TABLE IFRS FINANCIAL STATEMENTS SUITE (P&L, TRIAL BALANCE, BALANCE SHEET, CASHBOOK, LEDGERS) */}
+            {(viewMode === "all" || viewMode === "financial") && (
+              <div className="bg-white/95 rounded-[26px] border border-indigo-200/80 shadow-sm p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                  <div>
+                    <h2 className="text-base sm:text-lg font-black text-slate-900">
+                      Consolidated IFRS Financial Statements &amp; 22-Table Audit Suite
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Real-time P&amp;L, Double-Entry Trial Balance, Balance Sheet, 3-Column CashBook, General Ledgers, Tank Dips, Debtors &amp; KRA Payroll
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: "pnl", label: "Profit & Loss" },
+                        { id: "trial", label: "Trial Balance" },
+                        { id: "balance", label: "Balance Sheet" },
+                        { id: "cashbook", label: "CashBook" },
+                        { id: "ledger", label: "Ledgers" },
+                        { id: "subledgers", label: "Dips · Debtors · Payroll" },
+                        { id: "reconcile", label: "C2B Audit" },
+                        { id: "overview", label: "22 DB Tables" },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setFinTab(t.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                          finTab === t.id
+                            ? "bg-gradient-to-r from-slate-900 to-blue-700 text-white shadow-sm"
+                            : "bg-slate-100 text-slate-700 hover:bg-blue-50"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {finLoading || !financialPack ? (
+                  <div className="py-12 flex items-center justify-center gap-2 text-slate-500 text-sm font-semibold">
+                    <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                    Consolidating all 22 tables into P&amp;L, Trial Balance, Balance Sheet &amp; CashBook...
+                  </div>
+                ) : (
+                  <>
+                    {finTab === "overview" && (
+                      <AccountingOverviewPanel
+                        pack={financialPack}
+                        onNavigateTab={(tab) => setFinTab(tab as FinSubTab)}
+                      />
+                    )}
+                    {finTab === "pnl" && <ProfitLossStatementTab pack={financialPack} />}
+                    {finTab === "trial" && (
+                      <TrialBalanceStatementTab
+                        pack={financialPack}
+                        onSelectAccount={(code) => {
+                          setSelectedLedgerAcct(code)
+                          setFinTab("ledger")
+                        }}
+                      />
+                    )}
+                    {finTab === "balance" && <BalanceSheetStatementTab pack={financialPack} />}
+                    {finTab === "cashbook" && <CashBookTreasuryTab pack={financialPack} />}
+                    {finTab === "ledger" && (
+                      <GeneralLedgerStatementTab
+                        pack={financialPack}
+                        selectedAccount={selectedLedgerAcct}
+                        onSelectAccount={setSelectedLedgerAcct}
+                      />
+                    )}
+                    {finTab === "subledgers" && <OperationsSubLedgersTab pack={financialPack} />}
+                    {finTab === "reconcile" && <ReconciliationCenterTab pack={financialPack} />}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* 4. SIDE-BY-SIDE FUNCTIONAL BRIEF & QUICK-LAUNCH CARDS */}
             {(viewMode === "all" || viewMode === "briefs") && (
               <ExecutiveReportLaunchDeck
                 onSelectTab={handleSelectTabAndScroll}
