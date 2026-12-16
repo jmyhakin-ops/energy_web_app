@@ -228,16 +228,29 @@ export function C2BDarajaSettingsTab() {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
   }
 
-  const applyWebhookPreset = (mode: "vercel" | "supabase_edge") => {
+  const applyWebhookPreset = (mode: "clean" | "vercel" | "supabase_edge") => {
     if (!draft) return
-    if (mode === "vercel") {
+    if (mode === "clean") {
+      const schemaSeg = encodeURIComponent(activeSchema || "public")
       updateDraft({
-        confirmation_url: buildDefaultConfirmationUrl(draft.station_id, appOrigin, activeSchema),
-        validation_url: buildDefaultValidationUrl(draft.station_id, appOrigin, activeSchema),
+        confirmation_url: `${appOrigin.replace(/\/$/, "")}/api/pay/confirm/${schemaSeg}/${draft.station_id}`,
+        validation_url: `${appOrigin.replace(/\/$/, "")}/api/pay/validate/${schemaSeg}/${draft.station_id}`,
         stk_callback_url: buildDefaultStkCallbackUrl(draft.station_id, appOrigin, activeSchema),
       })
       toast.success(
-        "Web App Isolated URLs Applied",
+        "Clean Zero-Query URLs Applied",
+        `/api/pay/confirm/${schemaSeg}/${draft.station_id}`
+      )
+    } else if (mode === "vercel") {
+      const schemaSuffix =
+        activeSchema && activeSchema !== "public" ? `&schema=${encodeURIComponent(activeSchema)}` : ""
+      updateDraft({
+        confirmation_url: `${appOrigin.replace(/\/$/, "")}/api/pay/c2b-confirm?station_id=${draft.station_id}${schemaSuffix}`,
+        validation_url: `${appOrigin.replace(/\/$/, "")}/api/pay/c2b-validate?station_id=${draft.station_id}${schemaSuffix}`,
+        stk_callback_url: buildDefaultStkCallbackUrl(draft.station_id, appOrigin, activeSchema),
+      })
+      toast.success(
+        "Query URLs Applied",
         `?station_id=${draft.station_id}${activeSchema !== "public" ? `&schema=${activeSchema}` : ""}`
       )
     } else {
@@ -423,10 +436,16 @@ export function C2BDarajaSettingsTab() {
         else toast.error("Simulation Failed", String(json.message || "Check credentials"))
       } else {
         const schemaQuery = activeSchema !== "public" ? `&schema=${encodeURIComponent(activeSchema)}` : ""
-        const res = await fetch(
-          `/api/pay/c2b-confirm?station_id=${draft.station_id}${schemaQuery}`,
-          { method: "GET" }
-        )
+        let pingTarget = `/api/pay/c2b-confirm?station_id=${draft.station_id}${schemaQuery}`
+        try {
+          const parsedUrl = new URL(draft.confirmation_url)
+          if (parsedUrl.pathname.startsWith("/api/pay/")) {
+            pingTarget = `${parsedUrl.pathname}${parsedUrl.search}`
+          }
+        } catch {
+          // fallback to default query endpoint
+        }
+        const res = await fetch(pingTarget, { method: "GET" })
         const json = (await res.json()) as Record<string, unknown>
         setApiResult(json)
         if (res.ok) toast.success("Webhook Live", `Isolated endpoint active for station_id=${draft.station_id} (${activeSchema})`)
@@ -934,13 +953,20 @@ export function C2BDarajaSettingsTab() {
                     <span className="text-[11px] font-black text-[#0A224E] flex items-center gap-1">
                       <Link2 className="w-3.5 h-3.5 text-[#15803D]" /> C2B Callback URLs (No Reserved Words)
                     </span>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyWebhookPreset("clean")}
+                        className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200"
+                      >
+                        Clean Path (No ?/&amp;)
+                      </button>
                       <button
                         type="button"
                         onClick={() => applyWebhookPreset("vercel")}
-                        className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200"
+                        className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold hover:bg-sky-200"
                       >
-                        Web App Isolated
+                        Query URLs
                       </button>
                       <button
                         type="button"
@@ -1012,9 +1038,18 @@ export function C2BDarajaSettingsTab() {
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
+                    disabled={saving}
+                    onClick={handleSaveCredentials}
+                    className="px-3.5 py-2 rounded-full bg-[#0A224E] hover:bg-[#0D3270] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                  >
+                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Save C2B
+                  </button>
+                  <button
+                    type="button"
                     disabled={registering}
                     onClick={handleRegisterDarajaUrls}
-                    className="flex-1 min-w-[175px] px-4 py-2 rounded-full bg-gradient-to-r from-[#16A34A] to-[#059669] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60"
+                    className="flex-1 min-w-[165px] px-4 py-2 rounded-full bg-gradient-to-r from-[#16A34A] to-[#059669] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60"
                   >
                     {registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                     Register C2B URLs ({draft.register_version})
@@ -1029,6 +1064,10 @@ export function C2BDarajaSettingsTab() {
                     {draft.daraja_environment === "sandbox" ? "Simulate" : "Ping C2B"}
                   </button>
                 </div>
+
+                <p className="text-[10.5px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+                  <strong>C2B Only (No STK Needed):</strong> Mobile APK &amp; Web C2B read Section 1 + your station DB directly — Section 2 STK is optional.
+                </p>
 
                 {draft.last_register_status && (
                   <p className="text-[10.5px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">

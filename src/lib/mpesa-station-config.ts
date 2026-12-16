@@ -93,9 +93,11 @@ export function buildDefaultConfirmationUrl(
   origin = DEFAULT_APP_ORIGIN,
   schema = "public"
 ): string {
-  const schemaSuffix =
-    schema && schema !== "public" ? `&schema=${encodeURIComponent(schema)}` : ""
-  return `${origin.replace(/\/$/, "")}/api/pay/c2b-confirm?station_id=${stationId}${schemaSuffix}`
+  const cleanOrigin = origin.replace(/\/$/, "")
+  if (schema && schema !== "public") {
+    return `${cleanOrigin}/api/pay/confirm/${encodeURIComponent(schema)}/${stationId}`
+  }
+  return `${cleanOrigin}/api/pay/c2b-confirm?station_id=${stationId}`
 }
 
 export function buildDefaultValidationUrl(
@@ -103,9 +105,11 @@ export function buildDefaultValidationUrl(
   origin = DEFAULT_APP_ORIGIN,
   schema = "public"
 ): string {
-  const schemaSuffix =
-    schema && schema !== "public" ? `&schema=${encodeURIComponent(schema)}` : ""
-  return `${origin.replace(/\/$/, "")}/api/pay/c2b-validate?station_id=${stationId}${schemaSuffix}`
+  const cleanOrigin = origin.replace(/\/$/, "")
+  if (schema && schema !== "public") {
+    return `${cleanOrigin}/api/pay/validate/${encodeURIComponent(schema)}/${stationId}`
+  }
+  return `${cleanOrigin}/api/pay/c2b-validate?station_id=${stationId}`
 }
 
 export function buildDefaultStkCallbackUrl(
