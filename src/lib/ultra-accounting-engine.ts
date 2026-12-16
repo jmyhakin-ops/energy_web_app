@@ -506,7 +506,7 @@ function normalizePayChannel(rawMethod?: string | null): "Cash" | "M-Pesa" | "Cr
   if (m.includes("credit") || m.includes("debt") || m.includes("invoice") || m.includes("fleet")) {
     return "Credit"
   }
-  if (m.includes("bank") || m.includes("eft") || m.includes("rtgs") || m.includes("cheque") || m.includes("card")) {
+  if (m.includes("bank") || m.includes("eft") || m.includes("rtgs") || m.includes("cheque") || m.includes("card") || m.includes("visa") || m.includes("pdq")) {
     return "Bank"
   }
   return "Cash"

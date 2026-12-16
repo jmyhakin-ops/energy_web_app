@@ -748,16 +748,16 @@ export default function ReportsPage() {
           </div>
         ) : (
           <>
-            {/* 3. CONSOLIDATED 22-TABLE IFRS FINANCIAL STATEMENTS SUITE (P&L, TRIAL BALANCE, BALANCE SHEET, CASHBOOK, LEDGERS) */}
+            {/* 3. CONSOLIDATED 22-TABLE IFRS FINANCIAL STATEMENTS SUITE (PEARL-AURORA) */}
             {(viewMode === "all" || viewMode === "financial") && (
-              <div className="bg-white/95 rounded-[26px] border border-indigo-200/80 shadow-sm p-4 sm:p-5 space-y-4">
+              <div className="bg-white/95 backdrop-blur-xl rounded-[26px] border border-white shadow-[0_8px_32px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
                   <div>
-                    <h2 className="text-base sm:text-lg font-black text-slate-900">
+                    <h2 className="text-sm sm:text-base font-black text-slate-900">
                       Consolidated IFRS Financial Statements &amp; 22-Table Audit Suite
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Real-time P&amp;L, Double-Entry Trial Balance, Balance Sheet, 3-Column CashBook, General Ledgers, Tank Dips, Debtors &amp; KRA Payroll
+                      Live P&amp;L, Double-Entry Trial Balance, Balance Sheet, 3-Column CashBook, General Ledgers, Tank Dips, Debtors &amp; KRA Payroll
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -777,10 +777,10 @@ export default function ReportsPage() {
                         key={t.id}
                         type="button"
                         onClick={() => setFinTab(t.id)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                        className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
                           finTab === t.id
-                            ? "bg-gradient-to-r from-slate-900 to-blue-700 text-white shadow-sm"
-                            : "bg-slate-100 text-slate-700 hover:bg-blue-50"
+                            ? "bg-slate-900 text-white shadow-sm"
+                            : "bg-[#f4f7fc] text-slate-600 hover:bg-blue-50 hover:text-blue-700"
                         }`}
                       >
                         {t.label}
