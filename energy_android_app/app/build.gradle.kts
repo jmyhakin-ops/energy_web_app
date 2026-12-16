@@ -17,8 +17,8 @@ android {
         applicationId = "com.energyapp"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"  // Updated from "1.0" to match request
+        versionCode = 2
+        versionName = "3.9.0"  // Updated from "1.0" to match request
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

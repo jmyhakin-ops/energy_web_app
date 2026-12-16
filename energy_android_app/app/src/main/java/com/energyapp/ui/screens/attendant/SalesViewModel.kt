@@ -446,11 +446,11 @@ fun switchToFuelType(fuelTypeId: Int) {
     }
 
     /**
-     * Add a Kenyan Shilling denomination (5, 10, 20, 50, 100, 200) onto the current cash amount.
+     * Add a Kenyan Shilling denomination (500, 1000, 2000, 3000, 5000, 5, 10, 20, 50, 100, 200) onto the current amount.
      */
     fun addCashDenomination(denomination: Int) {
         val current = _uiState.value.amount.trim().toDoubleOrNull() ?: 0.0
-        val updated = current + denomination
+        val updated = kotlin.math.round((current + denomination) * 100.0) / 100.0
         val formatted = if (updated % 1.0 == 0.0) {
             updated.toLong().toString()
         } else {

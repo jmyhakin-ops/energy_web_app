@@ -1093,30 +1093,38 @@ fun AmountLitersSection(
             }
         }
 
-        // Quick Amount Presets (500, 1k, 2k, 3k, 5k)
+        // Additive Cash & Note Denominations (+500..+5k & +5..+200 — tap any combination to sum)
+        Text(
+            text = "Tap any note or coin below to add to Amount (C resets)",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFF1D4ED8)
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            listOf("500", "1000", "2000", "3000", "5000").forEach { preset ->
-                val isSelected = amount.trim() == preset
+            listOf(500, 1000, 2000, 3000, 5000).forEach { note ->
+                val isSelected = amount.trim() == note.toString()
                 Surface(
                     shape = RoundedCornerShape(11.dp),
                     color = if (isSelected) Color(0xFFDCEBFF) else Color.White,
-                    border = BorderStroke(1.dp, if (isSelected) Color(0xFF2563EB) else Color(0xFFBFDBFE)),
+                    border = BorderStroke(1.dp, if (isSelected) Color(0xFF2563EB) else Color(0xFF93C5FD)),
                     shadowElevation = 1.dp,
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .clickable(enabled = enabled) { onAmountChange(preset) }
+                        .clickable(enabled = enabled) { onAddDenomination(note) }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = if (preset.toInt() >= 1000) "${preset.toInt() / 1000}k" else preset,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color(0xFF1D4ED8) else Color(0xFF0F172A),
+                            text = if (note >= 1000) "+${note / 1000}k" else "+$note",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isSelected) Color(0xFF1D4ED8) else Color(0xFF0A224E),
+                            maxLines = 1,
+                            softWrap = false,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -1124,7 +1132,7 @@ fun AmountLitersSection(
             }
         }
 
-        // Additive Cash Denominations (+5, +10, +20, +50, +100, +200 — tap multiple to sum)
+        // Additive Small Denominations (+5, +10, +20, +50, +100, +200 — tap multiple to sum)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1137,7 +1145,7 @@ fun AmountLitersSection(
                     shadowElevation = 1.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(31.dp)
+                        .height(32.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = enabled) { onAddDenomination(denom) }
                 ) {

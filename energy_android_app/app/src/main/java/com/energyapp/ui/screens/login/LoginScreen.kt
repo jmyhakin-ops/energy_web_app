@@ -544,7 +544,7 @@ fun LoginScreen(
                                     )
                                 }
                                 Text(
-                                    text = "POS v3.8",
+                                    text = "POS v3.9",
                                     fontSize = 10.sp,
                                     color = Color(0xFF1D4ED8),
                                     fontWeight = FontWeight.Bold
