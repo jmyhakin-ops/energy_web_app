@@ -10,6 +10,8 @@ import androidx.navigation.compose.composable
 import com.energyapp.ui.screens.admin.*
 import com.energyapp.ui.screens.attendant.AttendantDashboardScreen
 import com.energyapp.ui.screens.attendant.AttendantShiftDetailsScreen
+import com.energyapp.ui.screens.attendant.GasSalesScreen
+import com.energyapp.ui.screens.attendant.GasSalesViewModel
 import com.energyapp.ui.screens.attendant.LubricantSalesScreen
 import com.energyapp.ui.screens.attendant.LubricantSalesViewModel
 import com.energyapp.ui.screens.attendant.SalesScreen
@@ -178,6 +180,9 @@ fun NavGraph(
                 onNavigateToLubes = {
                     navController.navigate(Screen.LubricantSales.route)
                 },
+                onNavigateToGases = {
+                    navController.navigate(Screen.GasSales.route)
+                },
                 onNavigateToShiftDetails = {
                     navController.navigate(Screen.AttendantShiftDetails.route)
                 },
@@ -240,7 +245,8 @@ fun NavGraph(
                 SalesScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() },
-                    onNavigateToLubes = { navController.navigate(Screen.LubricantSales.route) }
+                    onNavigateToLubes = { navController.navigate(Screen.LubricantSales.route) },
+                    onNavigateToGases = { navController.navigate(Screen.GasSales.route) }
                 )
             }
         }
@@ -254,6 +260,21 @@ fun NavGraph(
                     viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
                 }
                 LubricantSalesScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+        }
+
+        composable(Screen.GasSales.route) {
+            val userId by preferencesManager.userId.collectAsState(initial = null)
+            val fullName by preferencesManager.fullName.collectAsState(initial = "")
+            if (userId != null) {
+                val viewModel: GasSalesViewModel = hiltViewModel()
+                androidx.compose.runtime.LaunchedEffect(userId, fullName) {
+                    viewModel.setUserInfo(userId!!, fullName ?: "Attendant")
+                }
+                GasSalesScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() }
                 )

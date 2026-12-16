@@ -459,6 +459,35 @@ interface SupabaseApi {
     suspend fun createLubricantSale(
         @Body sale: Map<String, @JvmSuppressWildcards Any>
     ): List<LubricantSaleResponse>
+
+    // ==================== Gases & Gas Sales (LPG) ====================
+    @GET("gases")
+    suspend fun getGases(
+        @Query("is_active") isActive: String = "eq.true",
+        @Query("order") order: String = "gas_name.asc"
+    ): List<GasResponse>
+
+    @GET("gases")
+    suspend fun getGasById(
+        @Query("gas_id") gasId: String
+    ): List<GasResponse>
+
+    @PATCH("gases")
+    suspend fun updateGas(
+        @Query("gas_id") gasId: String,
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<GasResponse>
+
+    @GET("gas_sales")
+    suspend fun getGasSales(
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 50
+    ): List<GasSaleResponse>
+
+    @POST("gas_sales")
+    suspend fun createGasSale(
+        @Body sale: Map<String, @JvmSuppressWildcards Any>
+    ): List<GasSaleResponse>
 }
 
 // ==================== Data Models ====================
@@ -688,6 +717,53 @@ data class LubricantCartSaleLine(
 data class LubricantBatchSaleOutcome(
     val firstSaleId: Int?,
     val updatedStockByLubricantId: Map<Int, Int>
+)
+
+// Gas Cylinder Product Model (mirrors Supabase gases table)
+data class GasResponse(
+    @SerializedName("gas_id") val gasId: Int,
+    @SerializedName("gas_code") val gasCode: String = "",
+    @SerializedName("gas_name") val gasName: String,
+    val brand: String? = null,
+    val category: String = "refill_13kg",
+    @SerializedName("weight_kg") val weightKg: Double = 13.0,
+    @SerializedName("sale_type") val saleType: String = "refill",
+    @SerializedName("selling_price") val sellingPrice: Double = 0.0,
+    @SerializedName("buying_price") val buyingPrice: Double = 0.0,
+    @SerializedName("stock_quantity") val stockQuantity: Int = 0,
+    @SerializedName("empty_cylinders") val emptyCylinders: Int = 0,
+    @SerializedName("reorder_level") val reorderLevel: Int = 5,
+    @SerializedName("color_code") val colorCode: String? = null,
+    @SerializedName("is_active") val isActive: Boolean = true
+)
+
+// Gas Sale Model (mirrors Supabase gas_sales table)
+data class GasSaleResponse(
+    @SerializedName("sale_id") val saleId: Int? = null,
+    val id: Int? = null,
+    @SerializedName("gas_id") val gasId: Int,
+    @SerializedName("station_id") val stationId: Int? = null,
+    @SerializedName("attendant_id") val attendantId: Int? = null,
+    val quantity: Int,
+    @SerializedName("unit_price") val unitPrice: Double,
+    @SerializedName("total_amount") val totalAmount: Double,
+    @SerializedName("payment_method") val paymentMethod: String,
+    @SerializedName("mpesa_receipt") val mpesaReceipt: String? = null,
+    @SerializedName("created_at") val createdAt: String? = null
+)
+
+data class GasCartSaleLine(
+    val gas: GasResponse,
+    val quantity: Int,
+    val lineTotalAmount: Double,
+    val paymentMethod: String? = null,
+    val mpesaReceipt: String? = null,
+    val deductStockUnits: Int = quantity
+)
+
+data class GasBatchSaleOutcome(
+    val firstSaleId: Int?,
+    val updatedStockByGasId: Map<Int, Int>
 )
 
 data class TenantDirectoryEntry(
@@ -3110,5 +3186,134 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    // ==================== LPG Gases & Gas Sales ====================
+
+    suspend fun getGases(): Result<List<GasResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(api.getGases())
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching gases: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getRecentGasSales(limit: Int = 40): Result<List<GasSaleResponse>> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(api.getGasSales(limit = limit))
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching gas sales: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordGasCartSale(
+        lines: List<GasCartSaleLine>,
+        paymentMethod: String,
+        stationId: Int,
+        attendantId: Int,
+        c2bTransaction: C2BTransactionResponse? = null
+    ): Result<GasBatchSaleOutcome> = withContext(Dispatchers.IO) {
+        try {
+            if (lines.isEmpty()) {
+                return@withContext Result.failure(Exception("Gas cart is empty"))
+            }
+
+            val totalDeductByGasId = mutableMapOf<Int, Int>()
+            val repGasById = mutableMapOf<Int, GasResponse>()
+            for (line in lines) {
+                val id = line.gas.gasId
+                totalDeductByGasId[id] = (totalDeductByGasId[id] ?: 0) + maxOf(0, line.deductStockUnits)
+                repGasById.putIfAbsent(id, line.gas)
+            }
+
+            val liveById = mutableMapOf<Int, GasResponse>()
+            for ((gasId, neededUnits) in totalDeductByGasId) {
+                val fallback = repGasById[gasId] ?: continue
+                val live = try {
+                    api.getGasById("eq.$gasId").firstOrNull()
+                } catch (_: Exception) {
+                    null
+                } ?: fallback
+                if (live.stockQuantity < neededUnits) {
+                    return@withContext Result.failure(
+                        Exception("Insufficient stock for ${live.gasName}: ${live.stockQuantity} left (need $neededUnits)")
+                    )
+                }
+                liveById[gasId] = live
+            }
+
+            var firstSaleId: Int? = null
+            val nowIso = java.time.Instant.now().toString()
+
+            for (line in lines) {
+                val live = liveById[line.gas.gasId] ?: line.gas
+                val rowMethod = (line.paymentMethod ?: paymentMethod).lowercase()
+                val rowReceipt = if (line.paymentMethod != null) {
+                    line.mpesaReceipt
+                } else {
+                    c2bTransaction?.mpesaReceipt
+                }
+                val saleMap = mutableMapOf<String, Any>(
+                    "gas_id" to live.gasId,
+                    "quantity" to line.quantity,
+                    "unit_price" to live.sellingPrice,
+                    "total_amount" to line.lineTotalAmount,
+                    "payment_method" to rowMethod
+                )
+                if (stationId > 0) saleMap["station_id"] = stationId
+                if (attendantId > 0) saleMap["attendant_id"] = attendantId
+                if (!rowReceipt.isNullOrBlank() && rowMethod == "mpesa") {
+                    saleMap["mpesa_receipt"] = rowReceipt
+                }
+
+                val createdList = api.createGasSale(saleMap)
+                val createdSale = createdList.firstOrNull()
+                    ?: throw Exception("Database returned empty response on ${live.gasName}")
+                if (firstSaleId == null) {
+                    firstSaleId = createdSale.saleId ?: createdSale.id
+                }
+            }
+
+            val updatedStocks = mutableMapOf<Int, Int>()
+            for ((gasId, deductUnits) in totalDeductByGasId) {
+                val live = liveById[gasId] ?: continue
+                if (deductUnits <= 0) {
+                    updatedStocks[gasId] = live.stockQuantity
+                    continue
+                }
+                val newStock = maxOf(0, live.stockQuantity - deductUnits)
+                val newEmpties = if (live.saleType.equals("refill", ignoreCase = true)) {
+                    live.emptyCylinders + deductUnits
+                } else {
+                    live.emptyCylinders
+                }
+                api.updateGas(
+                    gasId = "eq.$gasId",
+                    updateData = mapOf(
+                        "stock_quantity" to newStock,
+                        "empty_cylinders" to newEmpties,
+                        "updated_at" to nowIso
+                    )
+                )
+                updatedStocks[gasId] = newStock
+            }
+
+            if (c2bTransaction != null) {
+                val linkResult = markC2BTransactionLinked(
+                    transactionId = c2bTransaction.id,
+                    saleId = null,
+                    linkedBy = attendantId
+                )
+                if (linkResult.isFailure) {
+                    Log.w(TAG, "Gas cart saved, but C2B mark-linked returned warning: ${linkResult.exceptionOrNull()?.message}")
+                }
+            }
+
+            Result.success(GasBatchSaleOutcome(firstSaleId = firstSaleId, updatedStockByGasId = updatedStocks))
+        } catch (e: Exception) {
+            Log.e(TAG, "Error recording gas cart sale: ${e.message}")
+            Result.failure(e)
+        }
+    }
 
 }

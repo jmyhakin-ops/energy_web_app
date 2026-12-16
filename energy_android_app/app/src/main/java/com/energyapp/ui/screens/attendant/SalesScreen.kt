@@ -72,7 +72,8 @@ import androidx.compose.ui.window.DialogProperties
 fun SalesScreen(
     viewModel: SalesViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToLubes: () -> Unit = {}
+    onNavigateToLubes: () -> Unit = {},
+    onNavigateToGases: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val scrollState = rememberScrollState()
@@ -168,13 +169,14 @@ fun SalesScreen(
                         ErrorBanner(error)
                     }
 
-                    // 4. Dual Fuel > & Lubricants > Action Cards
+                    // 4. Fuel > , Lubes > & Gases > Quick Mode Cards
                     DualFuelLubesCardsRow(
                         onSelectFuel = {
                             pumpExpandTrigger++
                             coroutineScope.launch { scrollState.animateScrollTo(0) }
                         },
-                        onNavigateToLubes = onNavigateToLubes
+                        onNavigateToLubes = onNavigateToLubes,
+                        onNavigateToGases = onNavigateToGases
                     )
                 }
 
@@ -485,11 +487,12 @@ fun LightHeader(
 @Composable
 fun DualFuelLubesCardsRow(
     onSelectFuel: () -> Unit,
-    onNavigateToLubes: () -> Unit
+    onNavigateToLubes: () -> Unit,
+    onNavigateToGases: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ModeVisualCard(
             title = "Fuel",
@@ -498,9 +501,15 @@ fun DualFuelLubesCardsRow(
             modifier = Modifier.weight(1f)
         )
         ModeVisualCard(
-            title = "Lubricants",
+            title = "Lubes",
             drawableRes = R.drawable.ic_lubes_bottles,
             onClick = onNavigateToLubes,
+            modifier = Modifier.weight(1f)
+        )
+        ModeVisualCard(
+            title = "Gases",
+            drawableRes = R.drawable.ic_gas_cylinder,
+            onClick = onNavigateToGases,
             modifier = Modifier.weight(1f)
         )
     }
@@ -556,19 +565,19 @@ private fun ModeVisualCard(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Image(
                     painter = painterResource(id = drawableRes),
                     contentDescription = title,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(if (title.length > 6) 36.dp else 38.dp)
+                    modifier = Modifier.size(26.dp)
                 )
                 Text(
                     text = title,
-                    fontSize = if (title.length > 6) 13.sp else 15.5.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFF0A224E),
                     maxLines = 1,
@@ -579,14 +588,14 @@ private fun ModeVisualCard(
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFF0A367E),
-                    modifier = Modifier.requiredSize(21.dp)
+                    modifier = Modifier.requiredSize(18.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }

@@ -61,6 +61,7 @@ fun AttendantDashboardScreen(
     viewModel: AttendantDashboardViewModel,
     onNavigateToSales: () -> Unit,
     onNavigateToLubes: () -> Unit = {},
+    onNavigateToGases: () -> Unit = {},
     onNavigateToShiftDetails: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -137,7 +138,7 @@ fun AttendantDashboardScreen(
                         currentTime = currentTime
                     )
 
-                    // 2. Dual Quick POS Launcher Cards (Fuel > & Lubricants > with Curved Wave & 3D Artwork)
+                    // 2. Quick POS Launcher Cards (Fuel, Lubricants & LPG Gases with Curved Wave & 3D Artwork)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -157,6 +158,14 @@ fun AttendantDashboardScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    AlphaPlusQuickLaunchCard(
+                        title = "LPG Gases POS",
+                        subtitle = "6kg / 13kg Refill & Cylinders • M-Pesa C2B",
+                        drawableRes = R.drawable.ic_gas_cylinder,
+                        onClick = onNavigateToGases,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     // 3. Forecourt Collections Section Header
                     AlphaPlusSectionHeader(
