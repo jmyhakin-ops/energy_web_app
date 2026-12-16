@@ -44,6 +44,7 @@ import {
   Key,
   LayoutDashboard,
   Zap,
+  Flame,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
@@ -111,6 +112,7 @@ const MENU_GROUPS: NavGroup[] = [
       { label: "Credit Customers", icon: Building2, href: "/dashboard/credit-customers", keywords: "fleet corporate debt" },
       { label: "Credit Sales", icon: HandCoins, href: "/dashboard/credit-sales", keywords: "invoices credit" },
       { label: "Lubricants", icon: Package, href: "/dashboard/lubricants", keywords: "oil accessories inventory" },
+      { label: "Gases", icon: Flame, href: "/dashboard/gases", keywords: "lpg cooking gas cylinders 6kg 13kg" },
       { label: "M-Pesa", icon: Smartphone, href: "/dashboard/mpesa", keywords: "stk push mobile money" },
       { label: "C2B Payments", icon: Link2Off, href: "/dashboard/c2b-payments", keywords: "paybill till unlinked" },
       { label: "M-Pesa Report", icon: TrendingUp, href: "/dashboard/mpesa-report", keywords: "mpesa summary" },

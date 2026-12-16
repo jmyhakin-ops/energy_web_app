@@ -288,6 +288,39 @@ CREATE TABLE IF NOT EXISTS "${s}".lubricant_sales (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS "${s}".gases (
+  gas_id SERIAL PRIMARY KEY,
+  gas_code VARCHAR(30) UNIQUE,
+  gas_name VARCHAR(120) NOT NULL,
+  brand VARCHAR(60),
+  category VARCHAR(60) DEFAULT 'refill_13kg',
+  weight_kg NUMERIC(8,2) NOT NULL DEFAULT 13,
+  sale_type VARCHAR(30) NOT NULL DEFAULT 'refill',
+  buying_price NUMERIC(12,2) DEFAULT 0,
+  selling_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+  stock_quantity INTEGER NOT NULL DEFAULT 0,
+  empty_cylinders INTEGER NOT NULL DEFAULT 0,
+  reorder_level INTEGER DEFAULT 5,
+  color_code VARCHAR(20) DEFAULT '#0EA5E9',
+  is_active BOOLEAN DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS "${s}".gas_sales (
+  sale_id SERIAL PRIMARY KEY,
+  station_id INTEGER REFERENCES "${s}".stations(station_id),
+  gas_id INTEGER REFERENCES "${s}".gases(gas_id),
+  attendant_id INTEGER REFERENCES "${s}".users_new(user_id),
+  quantity INTEGER NOT NULL DEFAULT 1,
+  unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+  total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  payment_method VARCHAR(30) DEFAULT 'mpesa',
+  mpesa_receipt VARCHAR(60),
+  sale_time TIMESTAMPTZ DEFAULT NOW(),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS "${s}".credit_customers (
   credit_customer_id SERIAL PRIMARY KEY,
   customer_name TEXT NOT NULL,
