@@ -446,6 +446,20 @@ fun switchToFuelType(fuelTypeId: Int) {
     }
 
     /**
+     * Add a Kenyan Shilling denomination (5, 10, 20, 50, 100, 200) onto the current cash amount.
+     */
+    fun addCashDenomination(denomination: Int) {
+        val current = _uiState.value.amount.trim().toDoubleOrNull() ?: 0.0
+        val updated = current + denomination
+        val formatted = if (updated % 1.0 == 0.0) {
+            updated.toLong().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.2f", updated)
+        }
+        onAmountChange(formatted)
+    }
+
+    /**
      * Calculate liters sold based on amount and price per liter
      */
     private fun calculateLiters(amountStr: String) {

@@ -156,12 +156,13 @@ fun SalesScreen(
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode }
                     )
 
-                    // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets
+                    // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets + Cash Denominations (+5..+200)
                     AmountLitersSection(
                         amount = uiState.amount,
                         onAmountChange = viewModel::onAmountChange,
                         litersSold = uiState.litersSold,
-                        enabled = !uiState.isProcessing
+                        enabled = !uiState.isProcessing,
+                        onAddDenomination = viewModel::addCashDenomination
                     )
 
                     // Validation Error Banner
@@ -944,7 +945,8 @@ fun AmountLitersSection(
     amount: String,
     onAmountChange: (String) -> Unit,
     litersSold: Double,
-    enabled: Boolean
+    enabled: Boolean,
+    onAddDenomination: (Int) -> Unit = {}
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -967,21 +969,45 @@ fun AmountLitersSection(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountBalanceWallet,
-                            contentDescription = null,
-                            tint = Color(0xFF1D4ED8),
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Text(
-                            text = "Amount (KES)",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0A224E)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = Color(0xFF1D4ED8),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "Amount (KES)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0A224E)
+                            )
+                        }
+                        if (amount.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFF1F5F9),
+                                border = BorderStroke(0.8.dp, Color(0xFFCBD5E1)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(enabled = enabled) { onAmountChange("") }
+                            ) {
+                                Text(
+                                    text = "C",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color(0xFF475569),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp)
+                                )
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1081,16 +1107,48 @@ fun AmountLitersSection(
                     shadowElevation = 1.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp)
+                        .height(34.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .clickable(enabled = enabled) { onAmountChange(preset) }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (preset.toInt() >= 1000) "${preset.toInt() / 1000}k" else preset,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isSelected) Color(0xFF1D4ED8) else Color(0xFF0F172A),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        // Additive Cash Denominations (+5, +10, +20, +50, +100, +200 — tap multiple to sum)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            listOf(5, 10, 20, 50, 100, 200).forEach { denom ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFFFFBEB),
+                    border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+                    shadowElevation = 1.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(31.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = enabled) { onAddDenomination(denom) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "+$denom",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFB45309),
+                            maxLines = 1,
+                            softWrap = false,
                             textAlign = TextAlign.Center
                         )
                     }
