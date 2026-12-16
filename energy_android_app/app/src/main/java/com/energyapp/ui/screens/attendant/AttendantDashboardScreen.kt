@@ -170,7 +170,7 @@ fun AttendantDashboardScreen(
                     // 3. Forecourt Collections Section Header
                     AlphaPlusSectionHeader(
                         title = "Forecourt Collections",
-                        subtitle = "Live M-Pesa Till & Cash summary"
+                        subtitle = "M-Pesa, Cash, Gases, Lubes, Visa & Credit"
                     )
 
                     // Featured Full-Width M-Pesa Collections Card (White + Sky Border + Signature Curve Wave)
@@ -178,8 +178,13 @@ fun AttendantDashboardScreen(
                         amount = uiState.totalMpesaSales
                     )
 
-                    // Side-by-Side Cash Tender + Total Shift Collections (Replaces Fleet/Credit)
-                    val grandTotal = uiState.totalMpesaSales + uiState.totalCashSales
+                    // Row 1: Cash Tender + Total Collections
+                    val grandTotal = uiState.totalMpesaSales +
+                        uiState.totalCashSales +
+                        uiState.totalVisaCardSales +
+                        uiState.totalCreditSales +
+                        uiState.totalLubesSold +
+                        uiState.totalGasesSold
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -208,6 +213,74 @@ fun AttendantDashboardScreen(
                             badgeText = Color(0xFF1D4ED8),
                             borderColor = Color(0xFF93C5FD),
                             waveColors = listOf(Color(0xFFE0F2FE), Color(0xFF93C5FD), Color(0xFF1D4ED8)),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Row 2: Gases Sold + Lubes Sold
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AlphaPlusSummaryMiniCard(
+                            title = "Gases Sold (${uiState.totalGasesUnits} cyl)",
+                            badge = "LPG",
+                            amount = uiState.totalGasesSold,
+                            icon = Icons.Rounded.LocalFireDepartment,
+                            iconBg = Color(0xFFF0F9FF),
+                            iconTint = Color(0xFF0284C7),
+                            badgeBg = Color(0xFFE0F2FE),
+                            badgeText = Color(0xFF0369A1),
+                            borderColor = Color(0xFF7DD3FC),
+                            waveColors = listOf(Color(0xFFE0F2FE), Color(0xFF38BDF8), Color(0xFF0284C7)),
+                            onClick = onNavigateToGases,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AlphaPlusSummaryMiniCard(
+                            title = "Lubes Sold (${uiState.totalLubesUnits} pcs)",
+                            badge = "LUBES",
+                            amount = uiState.totalLubesSold,
+                            icon = Icons.Rounded.WaterDrop,
+                            iconBg = Color(0xFFFFF7ED),
+                            iconTint = Color(0xFFEA580C),
+                            badgeBg = Color(0xFFFFEDD5),
+                            badgeText = Color(0xFFC2410C),
+                            borderColor = Color(0xFFFDBA74),
+                            waveColors = listOf(Color(0xFFFFEDD5), Color(0xFFFB923C), Color(0xFFEA580C)),
+                            onClick = onNavigateToLubes,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Row 3: Visa Card Amounts + Credit Sales
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AlphaPlusSummaryMiniCard(
+                            title = "Visa / Card",
+                            badge = if (uiState.totalVisaCardCount > 0) "${uiState.totalVisaCardCount} TX" else "VISA",
+                            amount = uiState.totalVisaCardSales,
+                            icon = Icons.Rounded.CreditCard,
+                            iconBg = Color(0xFFEEF2FF),
+                            iconTint = Color(0xFF4338CA),
+                            badgeBg = Color(0xFFE0E7FF),
+                            badgeText = Color(0xFF3730A3),
+                            borderColor = Color(0xFFA5B4FC),
+                            waveColors = listOf(Color(0xFFE0E7FF), Color(0xFF818CF8), Color(0xFF4338CA)),
+                            modifier = Modifier.weight(1f)
+                        )
+                        AlphaPlusSummaryMiniCard(
+                            title = "Credit Sales",
+                            badge = if (uiState.totalCreditCount > 0) "${uiState.totalCreditCount} CR" else "CREDIT",
+                            amount = uiState.totalCreditSales,
+                            icon = Icons.Rounded.ReceiptLong,
+                            iconBg = Color(0xFFFAF5FF),
+                            iconTint = Color(0xFF7C3AED),
+                            badgeBg = Color(0xFFF3E8FF),
+                            badgeText = Color(0xFF6D28D9),
+                            borderColor = Color(0xFFD8B4FE),
+                            waveColors = listOf(Color(0xFFF3E8FF), Color(0xFFC084FC), Color(0xFF7C3AED)),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -811,10 +884,15 @@ private fun AlphaPlusSummaryMiniCard(
     badgeText: Color,
     borderColor: Color,
     waveColors: List<Color>,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.height(86.dp),
+        modifier = modifier
+            .height(86.dp)
+            .let { base ->
+                if (onClick != null) base.clip(RoundedCornerShape(14.dp)).clickable { onClick() } else base
+            },
         shape = RoundedCornerShape(14.dp),
         color = Color.White,
         border = BorderStroke(1.dp, borderColor),
@@ -886,7 +964,9 @@ private fun AlphaPlusSummaryMiniCard(
                         text = title,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF64748B)
+                        color = Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

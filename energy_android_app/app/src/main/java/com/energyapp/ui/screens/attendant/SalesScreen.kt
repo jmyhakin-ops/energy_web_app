@@ -131,13 +131,14 @@ fun SalesScreen(
                         )
                     }
 
-                    // 1. Compact Pump / Rate Strip (Always shows POS workspace, zero shift-blocker warnings)
+                    // 1. Compact Pump / Rate Strip (Locked to Attendant's Assigned Pump when assigned)
                     val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
                     FuelTypePumpSwitcher(
                         pumps = uiState.pumps,
                         selectedPump = uiState.selectedPump,
                         tankStock = activeTank,
                         isLoading = uiState.isLoadingPumps,
+                        isPumpLocked = uiState.isPumpLocked,
                         expandSignal = pumpExpandTrigger,
                         onRefreshPumps = { viewModel.loadPumps() },
                         onPumpSelect = { viewModel.selectPump(it) }
@@ -173,7 +174,9 @@ fun SalesScreen(
                     // 4. Fuel > , Lubes > & Gases > Quick Mode Cards
                     DualFuelLubesCardsRow(
                         onSelectFuel = {
-                            pumpExpandTrigger++
+                            if (!uiState.isPumpLocked && uiState.pumps.size > 1) {
+                                pumpExpandTrigger++
+                            }
                             coroutineScope.launch { scrollState.animateScrollTo(0) }
                         },
                         onNavigateToLubes = onNavigateToLubes,
@@ -1694,21 +1697,26 @@ fun PaymentSuccessDialog(
     onDismiss: () -> Unit
 ) = SuccessDialog(message, receipt, receiptNumber, paymentMethod, onDismiss)
 
-// ==================== FUEL TYPE / PUMP SWITCHER (AUTO-HIDE) ====================
+// ==================== FUEL TYPE / PUMP SWITCHER (LOCKED TO ASSIGNED PUMP) ====================
 @Composable
 fun FuelTypePumpSwitcher(
     pumps: List<Pump>,
     selectedPump: Pump?,
     tankStock: StartShiftBaseline? = null,
     isLoading: Boolean = false,
+    isPumpLocked: Boolean = false,
     expandSignal: Int = 0,
     onRefreshPumps: () -> Unit = {},
     onPumpSelect: (Pump) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
+    LaunchedEffect(isPumpLocked) {
+        if (isPumpLocked) expanded = false
+    }
+
     LaunchedEffect(expandSignal) {
-        if (expandSignal > 0 && pumps.isNotEmpty()) {
+        if (expandSignal > 0 && pumps.size > 1 && !isPumpLocked) {
             expanded = true
         }
     }
@@ -1717,15 +1725,16 @@ fun FuelTypePumpSwitcher(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = Color.White,
-        border = BorderStroke(1.dp, Color(0xFFD0E2FA)),
+        border = BorderStroke(1.dp, if (isPumpLocked) Color(0xFF86EFAC) else Color(0xFFD0E2FA)),
         shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        if (pumps.isNotEmpty()) expanded = !expanded else onRefreshPumps()
+                    .clickable(enabled = !isPumpLocked) {
+                        if (pumps.isNotEmpty() && !isPumpLocked) expanded = !expanded
+                        else if (pumps.isEmpty()) onRefreshPumps()
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1759,18 +1768,19 @@ fun FuelTypePumpSwitcher(
                 }
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = Color(0xFFDCEBFF),
-                    border = BorderStroke(1.dp, Color(0xFF93C5FD))
+                    color = if (isPumpLocked) Color(0xFFECFDF5) else Color(0xFFDCEBFF),
+                    border = BorderStroke(1.dp, if (isPumpLocked) Color(0xFF86EFAC) else Color(0xFF93C5FD))
                 ) {
                     Text(
                         text = when {
                             pumps.isEmpty() -> if (isLoading) "Syncing..." else "Refresh ↻"
+                            isPumpLocked -> "Assigned 🔒"
                             expanded -> "Hide ▲"
                             else -> "Pump / Rate ▾"
                         },
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1D4ED8),
+                        color = if (isPumpLocked) Color(0xFF15803D) else Color(0xFF1D4ED8),
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
                     )
                 }

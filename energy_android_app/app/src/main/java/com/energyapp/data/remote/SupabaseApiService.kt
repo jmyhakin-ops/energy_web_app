@@ -155,6 +155,13 @@ interface SupabaseApi {
         @Query("order") order: String = "opening_time.desc"
     ): List<PumpShiftResponse>
 
+    @GET("pump_shifts")
+    suspend fun getRecentShiftsForAttendant(
+        @Query("attendant_id") attendantId: String,
+        @Query("order") order: String = "opening_time.desc",
+        @Query("limit") limit: Int = 5
+    ): List<PumpShiftResponse>
+
     @POST("pump_shifts")
     suspend fun openShift(@Body request: OpenShiftRequest): List<PumpShiftResponse>
 
@@ -1268,6 +1275,16 @@ class SupabaseApiService @Inject constructor(
             Result.success(shifts)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching active shifts: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getRecentShiftsForAttendant(attendantId: Int): Result<List<PumpShiftResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val shifts = api.getRecentShiftsForAttendant("eq.$attendantId")
+            Result.success(shifts)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching recent shifts for attendant $attendantId: ${e.message}")
             Result.failure(e)
         }
     }

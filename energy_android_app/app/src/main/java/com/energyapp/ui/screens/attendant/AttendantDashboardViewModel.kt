@@ -27,6 +27,13 @@ data class AttendantDashboardUiState(
     val totalMpesaSales: Double = 0.0,
     val totalCashSales: Double = 0.0,
     val totalCreditSales: Double = 0.0,
+    val totalCreditCount: Int = 0,
+    val totalVisaCardSales: Double = 0.0,
+    val totalVisaCardCount: Int = 0,
+    val totalGasesSold: Double = 0.0,
+    val totalGasesUnits: Int = 0,
+    val totalLubesSold: Double = 0.0,
+    val totalLubesUnits: Int = 0,
     // Station info
     val assignedStationId: Int = 0,
     val assignedStationName: String = "",
@@ -758,6 +765,41 @@ class AttendantDashboardViewModel @Inject constructor(
 
     // ==================== SALES DATA ====================
 
+    private fun toEatDateKey(rawTimestamp: String?): String {
+        val raw = rawTimestamp?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        val eatFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+        }
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss"
+        )
+        for (pattern in patterns) {
+            try {
+                val parser = SimpleDateFormat(pattern, Locale.US).apply {
+                    if (!pattern.contains("XXX")) {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                }
+                val parsed = parser.parse(raw)
+                if (parsed != null) return eatFmt.format(parsed)
+            } catch (_: Exception) {
+            }
+        }
+        return raw.take(10)
+    }
+
+    private fun isVisaOrCardPayment(paymentMethod: String?, status: String? = null): Boolean {
+        val pm = paymentMethod.orEmpty().trim().lowercase(Locale.US)
+        val st = status.orEmpty().trim().lowercase(Locale.US)
+        return pm in setOf("visa", "card", "visa_card", "pdq", "debit_card", "credit_card", "bank_card") ||
+            st == "visa" || st == "card" || st == "visa_card" || st == "pdq"
+    }
+
     private fun loadSalesData() {
         val userId = currentUserId ?: return
 
@@ -765,37 +807,89 @@ class AttendantDashboardViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true, error = null) }
 
             try {
-                val salesResult = apiService.getSalesByAttendant(userId)
-                val sales = salesResult.getOrNull() ?: emptyList()
+                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(Date())
+                val utcToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.format(Date())
 
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-
-                val todaySales = sales.filter { sale ->
-                    try {
-                        sale.saleTime.take(10) == today
-                    } catch (e: Exception) {
-                        false
-                    }
+                fun isToday(raw: String?): Boolean {
+                    val key = toEatDateKey(raw)
+                    return key == eatToday || raw?.take(10) == eatToday || raw?.take(10) == utcToday
                 }
 
-                val mpesaSales = todaySales
-                    .filter { !it.mpesaReceiptNumber.isNullOrEmpty() && !it.transactionStatus.equals("CREDIT", ignoreCase = true) }
-                    .sumOf { it.amount }
+                val salesResult = apiService.getSalesByAttendant(userId)
+                val sales = salesResult.getOrNull() ?: emptyList()
+                val todaySales = sales.filter { isToday(it.saleTime) }
 
-                val creditSales = todaySales
-                    .filter { it.transactionStatus.equals("CREDIT", ignoreCase = true) }
-                    .sumOf { it.amount }
+                val creditFuelRows = todaySales.filter {
+                    it.transactionStatus.equals("CREDIT", ignoreCase = true) ||
+                        it.paymentMethod.equals("credit", ignoreCase = true)
+                }
+                val visaFuelRows = todaySales.filter {
+                    it !in creditFuelRows && isVisaOrCardPayment(it.paymentMethod, it.transactionStatus)
+                }
+                val mpesaFuelRows = todaySales.filter {
+                    it !in creditFuelRows && it !in visaFuelRows && (
+                        !it.mpesaReceiptNumber.isNullOrEmpty() ||
+                            it.paymentMethod.equals("mpesa", ignoreCase = true) ||
+                            it.paymentMethod.equals("c2b", ignoreCase = true) ||
+                            it.transactionStatus.equals("M-PESA", ignoreCase = true)
+                        )
+                }
+                val cashFuelRows = todaySales.filter {
+                    it !in creditFuelRows && it !in visaFuelRows && it !in mpesaFuelRows
+                }
 
-                val cashSales = todaySales
-                    .filter { it.mpesaReceiptNumber.isNullOrEmpty() && !it.transactionStatus.equals("CREDIT", ignoreCase = true) }
-                    .sumOf { it.amount }
+                val lubesList = try {
+                    apiService.getRecentLubricantSales(limit = 200).getOrNull() ?: emptyList()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val todayLubes = lubesList.filter { row ->
+                    (row.attendantId == userId || row.attendantId == null) && isToday(row.createdAt)
+                }
+
+                val gasesList = try {
+                    apiService.getRecentGasSales(limit = 200).getOrNull() ?: emptyList()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val todayGases = gasesList.filter { row ->
+                    (row.attendantId == userId || row.attendantId == null) && isToday(row.createdAt)
+                }
+
+                val lubesVisa = todayLubes.filter { isVisaOrCardPayment(it.paymentMethod) }
+                val gasesVisa = todayGases.filter { isVisaOrCardPayment(it.paymentMethod) }
+                val lubesCredit = todayLubes.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
+                val gasesCredit = todayGases.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
+
+                val mpesaSales = mpesaFuelRows.sumOf { it.amount }
+                val cashSales = cashFuelRows.sumOf { it.amount }
+                val creditSales = creditFuelRows.sumOf { it.amount } +
+                    lubesCredit.sumOf { it.totalAmount } +
+                    gasesCredit.sumOf { it.totalAmount }
+                val creditCount = creditFuelRows.size + lubesCredit.size + gasesCredit.size
+
+                val visaSales = visaFuelRows.sumOf { it.amount } +
+                    lubesVisa.sumOf { it.totalAmount } +
+                    gasesVisa.sumOf { it.totalAmount }
+                val visaCount = visaFuelRows.size + lubesVisa.size + gasesVisa.size
 
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         totalMpesaSales = mpesaSales,
                         totalCashSales = cashSales,
-                        totalCreditSales = creditSales
+                        totalCreditSales = creditSales,
+                        totalCreditCount = creditCount,
+                        totalVisaCardSales = visaSales,
+                        totalVisaCardCount = visaCount,
+                        totalLubesSold = todayLubes.sumOf { l -> l.totalAmount },
+                        totalLubesUnits = todayLubes.sumOf { l -> l.quantity },
+                        totalGasesSold = todayGases.sumOf { g -> g.totalAmount },
+                        totalGasesUnits = todayGases.sumOf { g -> g.quantity }
                     )
                 }
             } catch (e: Exception) {

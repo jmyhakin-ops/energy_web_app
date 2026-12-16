@@ -140,7 +140,10 @@ data class SalesUiState(
     val reconcileError: String? = null,
     val reconcileSuccess: String? = null,
     // Underground tank stock & refill telemetry per fuelTypeId
-    val tankStockByFuelType: Map<Int, StartShiftBaseline> = emptyMap()
+    val tankStockByFuelType: Map<Int, StartShiftBaseline> = emptyMap(),
+    // Lock attendant to their assigned pump in Record Sale
+    val isPumpLocked: Boolean = false,
+    val isAssignedPumpFiltered: Boolean = false
 )
 
 /**
@@ -302,8 +305,31 @@ class SalesViewModel @Inject constructor(
                     val openShiftsResult = supabaseApiService.getOpenShifts()
                     val openShifts = openShiftsResult.getOrNull() ?: emptyList()
 
-                    // Build pump list, sorting pumps with active shifts first so ready nozzle is default
-                    val pumps = pumpResponses
+                    val roleName = preferencesManager.roleName.first()
+                    val perms = preferencesManager.userPermissions.first()
+                    val isAttendant = CreditorC2BFilter.isAttendantRole(roleName, perms)
+
+                    // Determine pumps assigned specifically to this logged-in attendant
+                    val openAssignedPumpIds = if (userId > 0) {
+                        openShifts
+                            .filter { !it.isClosed && it.attendantId == userId }
+                            .map { it.pumpId }
+                            .toSet()
+                    } else {
+                        emptySet()
+                    }
+                    val recentAssignedPumpIds = if (isAttendant && userId > 0 && openAssignedPumpIds.isEmpty()) {
+                        (supabaseApiService.getRecentShiftsForAttendant(userId).getOrNull() ?: emptyList())
+                            .take(1)
+                            .map { it.pumpId }
+                            .toSet()
+                    } else {
+                        emptySet()
+                    }
+                    val assignedPumpIds = openAssignedPumpIds.ifEmpty { recentAssignedPumpIds }
+
+                    // Build full pump list first
+                    val allMappedPumps = pumpResponses
                         .map { pumpResponse ->
                             val openShift = openShifts.find { it.pumpId == pumpResponse.pumpId && !it.isClosed }
                             val fuelType = fuelTypes.find { it.fuelTypeId == pumpResponse.fuelTypeId }
@@ -323,13 +349,23 @@ class SalesViewModel @Inject constructor(
                         }
                         .sortedByDescending { it.currentShiftId != null }
 
+                    // For Pump Attendants: restrict and lock Choose Pump to ONLY their assigned pump(s)
+                    val attendantScopedPumps = if (isAttendant && assignedPumpIds.isNotEmpty()) {
+                        allMappedPumps.filter { it.pumpId in assignedPumpIds }.ifEmpty { allMappedPumps }
+                    } else {
+                        allMappedPumps
+                    }
+                    val isAssignedFiltered = isAttendant && assignedPumpIds.isNotEmpty()
+                    val shouldLockPump = isAssignedFiltered && attendantScopedPumps.size <= 1
+
                     val salesCountResult = supabaseApiService.getLatestSalesCount()
                     val salesCount = salesCountResult.getOrNull() ?: _uiState.value.salesCount
-                    val selected = pumps.find { it.pumpId == _uiState.value.selectedPump?.pumpId } ?: pumps.firstOrNull()
+                    val selected = attendantScopedPumps.find { it.pumpId == _uiState.value.selectedPump?.pumpId }
+                        ?: attendantScopedPumps.firstOrNull()
                     val currentShift = selected?.shiftName ?: ""
 
                     _uiState.value = _uiState.value.copy(
-                        pumps = pumps,
+                        pumps = attendantScopedPumps,
                         selectedPump = selected,
                         isLoadingPumps = false,
                         fuelTypes = fuelTypes,
@@ -341,14 +377,16 @@ class SalesViewModel @Inject constructor(
                         assignedStationCode = assignedStationCode,
                         assignedMpesaTill = assignedMpesaTill,
                         assignedMpesaShortcode = assignedMpesaShortcode,
-                        hasStationAssignment = hasAssignment
+                        hasStationAssignment = hasAssignment,
+                        isPumpLocked = shouldLockPump,
+                        isAssignedPumpFiltered = isAssignedFiltered
                     )
                     
                     generateReceiptNumber(salesCount)
                     selected?.let { refreshTankStockForPump(it, assignedStationId) }
                     loadC2BTransactions(silent = true)
 
-                    Log.d(TAG, "✅ Loaded ${pumps.size} pumps, ${fuelTypes.size} fuel types, ${shifts.size} shifts")
+                    Log.d(TAG, "✅ Loaded ${attendantScopedPumps.size} pumps (locked=$shouldLockPump), ${fuelTypes.size} fuel types")
                 } else {
                     _uiState.value = _uiState.value.copy(
                         isLoadingPumps = false,
@@ -403,6 +441,15 @@ class SalesViewModel @Inject constructor(
     }
 
     fun selectPump(pump: Pump) {
+        if (_uiState.value.isPumpLocked) {
+            Log.d(TAG, "🔒 Pump locked to assigned attendant pump — ignoring switch to ${pump.pumpName}")
+            return
+        }
+        val allowed = _uiState.value.pumps.any { it.pumpId == pump.pumpId }
+        if (!allowed) {
+            Log.w(TAG, "⛔ Blocked attempt to select unassigned pump ${pump.pumpName}")
+            return
+        }
         _uiState.value = _uiState.value.copy(
             selectedPump = pump,
             pricePerLiter = pump.pricePerLiter,
