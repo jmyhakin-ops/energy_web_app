@@ -459,15 +459,15 @@ export default function LoginPage() {
         </svg>
       </header>
 
-      {/* 2. MAIN FORECOURT WORKSPACE STAGE — FLUID EDGE-TO-EDGE AUTO-FIT */}
+      {/* 2. MAIN FORECOURT WORKSPACE STAGE — FLUID EDGE-TO-EDGE CANVAS WITH PROPORTIONAL CONTROLS */}
       <main className="relative flex-1 w-full flex flex-col justify-center py-3 sm:py-5 lg:py-6 px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-20">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 xl:gap-12 2xl:gap-16 items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 xl:gap-10 items-center">
           {/* LEFT ALPHAPULS FORECOURT SHOWCASE COLUMN */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4 }}
-            className="lg:col-span-6 xl:col-span-7 space-y-3.5 sm:space-y-4 xl:space-y-5"
+            className="lg:col-span-7 xl:col-span-8 space-y-3.5 sm:space-y-4"
           >
             {/* Rounded Capability Telemetry Pill Bar matching Record Sale */}
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#93C5FD] shadow-sm text-[11px] font-extrabold text-[#1D4ED8] tracking-wider uppercase">
@@ -483,51 +483,68 @@ export default function LoginPage() {
                 Control Every Pump,{" "}
                 <span className="text-[#2563EB]">Shift &amp; C2B Settlement.</span>
               </h2>
-              <p className="text-sm xl:text-[15px] text-[#475569] font-medium max-w-2xl leading-relaxed">
-                Real-time Safaricom Till reconciliation, underground tank dips, multi-SKU lubricant sales,
+              <p className="text-sm text-[#475569] font-medium max-w-2xl leading-relaxed">
+                Real-time Safaricom Till reconciliation, underground tank dips, lubricants &amp; LPG gas inventory,
                 credit customer billing, and eTIMS-ready station analytics.
               </p>
             </div>
 
-            {/* Dual Visual Cards Matching Record Sale's "Fuel >" & "Lubricants >" Curved Wave Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 xl:gap-4 w-full">
-              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3.5 pb-6 flex items-center gap-3">
+            {/* Compact Forecourt Module Cards Matching Record Sale */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full">
+              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3 pb-5 flex items-center gap-2.5">
                 <img
                   src="/images/ic-nozzle-gold.png"
                   alt="Fuel Dispensers"
-                  className="w-11 h-11 object-contain shrink-0"
+                  className="w-10 h-10 object-contain shrink-0"
                 />
                 <div className="min-w-0">
-                  <p className="text-sm font-black text-[#0A224E] truncate">Fuel &amp; Dispensers</p>
+                  <p className="text-[13px] font-black text-[#0A224E] truncate">Fuel &amp; Dispensers</p>
                   <p className="text-[11px] font-semibold text-[#1D4ED8] truncate">
-                    Live M-Pesa C2B &amp; Tank Dips
+                    Live M-Pesa C2B &amp; Dips
                   </p>
                 </div>
                 <div className="absolute inset-x-0 bottom-0">
-                  <AlphaPlusWaveSvg heightClass="h-3" gradId="alphaFuelCardWave" />
+                  <AlphaPlusWaveSvg heightClass="h-2.5" gradId="alphaFuelCardWave" />
                 </div>
               </div>
 
-              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3.5 pb-6 flex items-center gap-3">
+              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3 pb-5 flex items-center gap-2.5">
                 <img
                   src="/images/ic-lubes-bottles.png"
                   alt="Lubricants POS"
-                  className="w-11 h-11 object-contain shrink-0"
+                  className="w-10 h-10 object-contain shrink-0"
                 />
                 <div className="min-w-0">
-                  <p className="text-sm font-black text-[#0A224E] truncate">Lubricants &amp; Shop</p>
+                  <p className="text-[13px] font-black text-[#0A224E] truncate">Lubricants &amp; Shop</p>
                   <p className="text-[11px] font-semibold text-[#1D4ED8] truncate">
-                    Multi-SKU Cart &amp; Split Ledger
+                    Multi-SKU Cart &amp; Ledger
                   </p>
                 </div>
                 <div className="absolute inset-x-0 bottom-0">
-                  <AlphaPlusWaveSvg heightClass="h-3" gradId="alphaLubesCardWave" />
+                  <AlphaPlusWaveSvg heightClass="h-2.5" gradId="alphaLubesCardWave" />
+                </div>
+              </div>
+
+              <div className="relative rounded-[16px] bg-white border border-[#93C5FD] shadow-[0_6px_18px_rgba(10,61,145,0.08)] overflow-hidden p-3 pb-5 flex items-center gap-2.5">
+                <img
+                  src="/images/ic-gas-cylinder.png"
+                  alt="LPG Gases POS"
+                  className="w-10 h-10 object-contain shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-black text-[#0A224E] truncate">LPG Gases &amp; 6kg/13kg</p>
+                  <p className="text-[11px] font-semibold text-[#1D4ED8] truncate">
+                    Refill, Outright &amp; C2B
+                  </p>
+                </div>
+                <div className="absolute inset-x-0 bottom-0">
+                  <AlphaPlusWaveSvg heightClass="h-2.5" gradId="alphaGasCardWave" />
                 </div>
               </div>
             </div>
 
             {/* Compact Light Pill Chips */}
-            <div className="flex flex-wrap gap-2 max-w-xl pt-0.5">
+            <div className="flex flex-wrap gap-2 w-full pt-0.5">
               {CAPABILITY_BADGES.map((cap) => {
                 const Icon = cap.icon
                 return (
@@ -547,7 +564,7 @@ export default function LoginPage() {
           </motion.div>
 
           {/* RIGHT FLOATING WHITE ALPHAPULS SIGN-IN CARD */}
-          <div className="lg:col-span-6 xl:col-span-5 flex justify-center lg:justify-end w-full">
+          <div className="lg:col-span-5 xl:col-span-4 flex justify-center lg:justify-end w-full">
             <AnimatePresence mode="wait">
               {step === "credentials" && (
                 <motion.div
@@ -556,9 +573,9 @@ export default function LoginPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, x: -20 }}
                   transition={{ duration: 0.32 }}
-                  className="relative w-full max-w-lg lg:max-w-none rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden"
+                  className="relative w-full max-w-[420px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden"
                 >
-                  <div className="p-5 sm:p-6 xl:p-8 pb-7 sm:pb-8 space-y-4">
+                  <div className="p-5 sm:p-6 pb-7 space-y-3.5">
                     {/* Top Secure Access Header */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
@@ -739,7 +756,7 @@ export default function LoginPage() {
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -20 }}
-                  className="relative w-full max-w-lg lg:max-w-none rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden p-5 sm:p-6 xl:p-8 pb-8 sm:pb-9 space-y-4"
+                  className="relative w-full max-w-[420px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden p-5 sm:p-6 pb-8 space-y-3.5"
                 >
                   <button
                     onClick={() => {
