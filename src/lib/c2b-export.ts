@@ -149,14 +149,15 @@ function getRowPumpDescription(r: EnrichedC2BTransaction): string {
   if (r.creditorSettledPayment) {
     return `Creditor Debt Settlement (Acct #${r.creditorSettledPayment.credit_customer_id})`
   }
-  if (r.isSplitLink && r.splitAllocations.length > 1) {
+  if (r.splitAllocations.length > 1 || r.isPartialSplit) {
     return r.splitAllocations
-      .map(
-        (a, idx) =>
-          `${idx + 1}. ${a.pumpName} (${a.fuelName}): ${Number(a.litersSold || 0).toFixed(2)} L · ${formatKes(
-            a.amountKes
-          )}`
-      )
+      .map((a, idx) => {
+        const qtyDesc =
+          a.category === "fuel"
+            ? `${Number(a.litersSold || 0).toFixed(2)} L`
+            : `${a.quantityUnits || 1}x ${a.fuelName}`
+        return `${idx + 1}. ${a.pumpName} (${qtyDesc}): ${formatKes(a.amountKes)}`
+      })
       .join("\n")
   }
   if (r.pumpName) {
@@ -214,7 +215,6 @@ function computeAutofittedDimensions(
   minWidths: number[],
   maxWidths: number[]
 ): { colWidths: number[]; rowHeights: number[] } {
-  const colCount = headers.length
   const colWidths = headers.map((h, i) => Math.max(minWidths[i] || 10, h.length + 5))
 
   const rowHeights = matrix.map((row) => {
@@ -877,14 +877,19 @@ export function exportC2BPremiumPDF(
     if (r.creditorSettledPayment) {
       return `<div class="cell-main">Creditor Settlement</div><div class="cell-sub">Account #${r.creditorSettledPayment.credit_customer_id}</div>`
     }
-    if (r.isSplitLink && r.splitAllocations.length > 1) {
-      return `<div class="cell-main">SPLIT (${r.splitAllocations.length})</div>${r.splitAllocations
-        .map(
-          (a) =>
-            `<div class="cell-sub">• ${escapeHtml(a.pumpName)} (${escapeHtml(a.fuelName)}): ${Number(
-              a.litersSold || 0
-            ).toFixed(1)}L · ${escapeHtml(formatKes(a.amountKes))}</div>`
-        )
+    if (r.splitAllocations.length > 1 || r.isPartialSplit) {
+      return `<div class="cell-main">${
+        r.isPartialSplit ? `PARTIAL (${r.splitAllocations.length})` : `SPLIT (${r.splitAllocations.length})`
+      }</div>${r.splitAllocations
+        .map((a) => {
+          const qtyDesc =
+            a.category === "fuel"
+              ? `${Number(a.litersSold || 0).toFixed(1)}L`
+              : `${a.quantityUnits || 1}x ${a.fuelName}`
+          return `<div class="cell-sub">• ${escapeHtml(a.pumpName)} (${escapeHtml(qtyDesc)}): ${escapeHtml(
+            formatKes(a.amountKes)
+          )}</div>`
+        })
         .join("")}`
     }
     if (r.pumpName) {

@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Droplets,
+  Flame,
   Fuel,
   Gauge,
   GitBranch,
@@ -39,8 +41,11 @@ import {
 import type {
   AttendantC2BRollup,
   C2BAttendantAssignmentMeta,
+  C2BCategory,
   C2BCreditCustomerMeta,
   C2BFuelTypeMeta,
+  C2BGasMeta,
+  C2BLubricantMeta,
   C2BPumpMeta,
   C2BSaleMeta,
   C2BShiftMeta,
@@ -615,6 +620,8 @@ export function C2BInspectorModal({
   stations,
   pumps,
   fuelTypes,
+  lubricants = [],
+  gases = [],
   shifts,
   users,
   attendantAssignments,
@@ -634,6 +641,8 @@ export function C2BInspectorModal({
   stations: C2BStationMeta[]
   pumps: C2BPumpMeta[]
   fuelTypes: C2BFuelTypeMeta[]
+  lubricants?: C2BLubricantMeta[]
+  gases?: C2BGasMeta[]
   shifts: C2BShiftMeta[]
   users: C2BUserMeta[]
   attendantAssignments: C2BAttendantAssignmentMeta[]
@@ -646,7 +655,12 @@ export function C2BInspectorModal({
   onSettleCreditor: (txn: EnrichedC2BTransaction, creditor: C2BCreditCustomerMeta) => Promise<void>
   onReassignSameShift: (
     txn: EnrichedC2BTransaction,
-    updates: { saleId: number; newAttendantId: number; shiftId: number | null }[]
+    updates: {
+      saleId: number
+      sourceTable: "sales" | "lubricant_sales" | "gas_sales"
+      newAttendantId: number
+      shiftId: number | null
+    }[]
   ) => Promise<void>
   onUnlink: (txn: EnrichedC2BTransaction) => Promise<void>
   onClose: () => void
@@ -657,7 +671,7 @@ export function C2BInspectorModal({
   const [selectedSaleId, setSelectedSaleId] = useState<string>("")
   const [selectedCreditorId, setSelectedCreditorId] = useState<number>(0)
   const [splitRows, setSplitRows] = useState<SplitAllocationInput[]>([])
-  const [reassignDraft, setReassignDraft] = useState<Record<number, number>>({})
+  const [reassignDraft, setReassignDraft] = useState<Record<string, number>>({})
   const [submitting, setSubmitting] = useState(false)
 
   const fuelMap = useMemo(() => {
@@ -666,13 +680,25 @@ export function C2BInspectorModal({
     return m
   }, [fuelTypes])
 
+  const lubMap = useMemo(() => {
+    const m = new Map<number, C2BLubricantMeta>()
+    lubricants.forEach((l) => m.set(l.lubricant_id, l))
+    return m
+  }, [lubricants])
+
+  const gasMap = useMemo(() => {
+    const m = new Map<number, C2BGasMeta>()
+    gases.forEach((g) => m.set(g.gas_id, g))
+    return m
+  }, [gases])
+
   const userMap = useMemo(() => {
     const m = new Map<number, C2BUserMeta>()
     users.forEach((u) => m.set(u.user_id, u))
     return m
   }, [users])
 
-  const buildInitialPayload = useMemo(() => {
+  const buildInitialPayload = useMemo((): CreateSaleLinkPayload => {
     const targetStationId =
       relinkHint?.stationId || txn?.stationId || txn?.raw.station_id || stations[0]?.station_id || 1
     const stPumps = pumps.filter((p) => p.station_id === targetStationId && p.is_active !== false)
@@ -691,8 +717,11 @@ export function C2BInspectorModal({
       (relinkHint?.shiftId ? shifts.find((sh) => sh.pump_shift_id === relinkHint.shiftId) : undefined) ||
       candidateShifts[0]
     const stAtt = attendantAssignments.find((a) => a.station_id === targetStationId && a.is_active !== false)
+    const firstLub = lubricants.find((l) => l.is_active !== false) || lubricants[0]
+    const firstGas = gases.find((g) => g.is_active !== false) || gases[0]
 
     return {
+      category: "fuel",
       stationId: targetStationId,
       pumpId,
       shiftOption: relinkHint?.shiftId || (bestShift ? bestShift.pump_shift_id : ("NEW_OPEN_SHIFT" as const)),
@@ -704,40 +733,68 @@ export function C2BInspectorModal({
         1,
       fuelTypeId: defaultPump?.fuel_type_id ?? null,
       pricePerLiter: Number(fuel?.price_per_liter || 178.7),
+      lubricantId: firstLub?.lubricant_id ?? null,
+      gasId: firstGas?.gas_id ?? null,
+      quantity: 1,
+      unitPrice: Number(firstLub?.selling_price || firstGas?.selling_price || 0),
     }
-  }, [txn, relinkHint, stations, pumps, fuelTypes, shifts, users, attendantAssignments])
+  }, [txn, relinkHint, stations, pumps, fuelTypes, lubricants, gases, shifts, users, attendantAssignments])
+
+  const targetToAllocateKes = txn
+    ? txn.isPartialSplit && txn.remainingKes > 0.05
+      ? txn.remainingKes
+      : txn.amountKes
+    : 0
+
+  const makeSplitRow = (category: C2BCategory, amtKes: number, seqIdx = 1): SplitAllocationInput => {
+    const stId = buildInitialPayload.stationId
+    const stPumps = pumps.filter((p) => p.station_id === stId && p.is_active !== false)
+    const pool = stPumps.length > 0 ? stPumps : pumps.filter((p) => p.is_active !== false)
+    const chosenPump = pool[(seqIdx - 1) % Math.max(1, pool.length)]
+    const fuel = chosenPump?.fuel_type_id ? fuelMap.get(chosenPump.fuel_type_id) : undefined
+    const sh = shifts
+      .filter((s) => (chosenPump ? s.pump_id === chosenPump.pump_id : s.station_id === stId))
+      .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
+    const firstLub = lubricants.find((l) => l.is_active !== false && l.stock_quantity > 0) || lubricants[0]
+    const firstGas = gases.find((g) => g.is_active !== false && g.stock_quantity > 0) || gases[0]
+    const retailUnitPrice =
+      category === "lubes"
+        ? Number(firstLub?.selling_price || 0)
+        : category === "gases"
+        ? Number(firstGas?.selling_price || 0)
+        : 0
+
+    return {
+      id: `split-${Date.now()}-${seqIdx}-${Math.random().toString(36).slice(2, 6)}`,
+      category,
+      stationId: chosenPump?.station_id || stId,
+      pumpId: chosenPump?.pump_id || 0,
+      shiftOption: sh ? sh.pump_shift_id : "NEW_OPEN_SHIFT",
+      attendantId:
+        category === "fuel"
+          ? sh?.attendant_id || buildInitialPayload.attendantId
+          : attendantAssignments.find((a) => a.station_id === stId && a.is_active !== false)?.attendant_id ||
+            buildInitialPayload.attendantId,
+      fuelTypeId: chosenPump?.fuel_type_id ?? null,
+      pricePerLiter: Number(fuel?.price_per_liter || 178.7),
+      lubricantId: firstLub?.lubricant_id ?? null,
+      gasId: firstGas?.gas_id ?? null,
+      quantity: 1,
+      unitPrice: retailUnitPrice,
+      amountKes: amtKes > 0 ? amtKes : retailUnitPrice,
+    }
+  }
 
   const buildDefaultSplits = useMemo((): SplitAllocationInput[] => {
     if (!txn) return []
-    const stId = buildInitialPayload.stationId
-    const stPumps = pumps.filter((p) => p.station_id === stId && p.is_active !== false)
-    const pool = stPumps.length >= 2 ? stPumps : pumps.filter((p) => p.is_active !== false)
-    const p1 = pool[0]
-    const p2 = pool[1] || pool[0]
+    if (txn.isPartialSplit && txn.remainingKes > 0.05) {
+      return [makeSplitRow("fuel", txn.remainingKes, 1)]
+    }
     const half = Math.round((txn.amountKes / 2) * 100) / 100
     const rem = Math.round((txn.amountKes - half) * 100) / 100
-
-    const mkSplit = (id: string, p: C2BPumpMeta | undefined, amt: number): SplitAllocationInput => {
-      const f = p?.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
-      const sh = shifts
-        .filter((s) => (p ? s.pump_id === p.pump_id : s.station_id === stId))
-        .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
-      return {
-        id,
-        stationId: p?.station_id || stId,
-        pumpId: p?.pump_id || 0,
-        shiftOption: sh ? sh.pump_shift_id : "NEW_OPEN_SHIFT",
-        attendantId:
-          sh?.attendant_id ||
-          attendantAssignments.find((a) => a.station_id === (p?.station_id || stId))?.attendant_id ||
-          buildInitialPayload.attendantId,
-        fuelTypeId: p?.fuel_type_id ?? null,
-        pricePerLiter: Number(f?.price_per_liter || 178.7),
-        amountKes: amt,
-      }
-    }
-    return [mkSplit("split-1", p1, half), mkSplit("split-2", p2, rem)]
-  }, [txn, buildInitialPayload, pumps, fuelMap, shifts, attendantAssignments])
+    return [makeSplitRow("fuel", half, 1), makeSplitRow("fuel", rem, 2)]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [txn?.id, txn?.isPartialSplit, txn?.remainingKes, buildInitialPayload, pumps, fuelMap, lubricants, gases, shifts, attendantAssignments])
 
   const [formPayload, setFormPayload] = useState<CreateSaleLinkPayload>(buildInitialPayload)
 
@@ -748,52 +805,82 @@ export function C2BInspectorModal({
     setSelectedCreditorId(
       txn?.matchedCreditor?.credit_customer_id || creditors.find((c) => c.is_active !== false)?.credit_customer_id || 0
     )
-    setLinkMode(txn?.matchedCreditor && !txn.isLinked ? "creditor_settle" : "create_pump_sale")
-    const draft: Record<number, number> = {}
+    setLinkMode(
+      txn?.isPartialSplit
+        ? "split_pumps"
+        : txn?.matchedCreditor && !txn.isLinked
+        ? "creditor_settle"
+        : "create_pump_sale"
+    )
+    const draft: Record<string, number> = {}
     txn?.splitAllocations.forEach((sp) => {
-      if (sp.attendantId) draft[sp.saleId] = sp.attendantId
+      if (sp.attendantId) draft[`${sp.sourceTable}-${sp.saleId}`] = sp.attendantId
     })
     setReassignDraft(draft)
-  }, [txn?.id, buildInitialPayload, buildDefaultSplits, creditors, txn?.matchedCreditor, txn?.isLinked, txn?.splitAllocations])
+  }, [txn?.id, buildInitialPayload, buildDefaultSplits, creditors, txn?.matchedCreditor, txn?.isLinked, txn?.isPartialSplit, txn?.splitAllocations])
 
   if (!txn) return null
 
   const activeUsers = users.filter((u) => u.is_active !== false)
   const matchingAmountSales = candidateSales.filter(
-    (s) => Math.abs(Number(s.total_amount ?? s.amount) - txn.amountKes) < 1 && !s.mpesa_receipt_number
+    (s) => Math.abs(Number(s.total_amount ?? s.amount) - targetToAllocateKes) < 1 && !s.mpesa_receipt_number
   )
   const splitAllocatedSum = splitRows.reduce((sum, r) => sum + Number(r.amountKes || 0), 0)
-  const splitRemaining = Math.round((txn.amountKes - splitAllocatedSum) * 100) / 100
+  const splitRemaining = Math.round((targetToAllocateKes - splitAllocatedSum) * 100) / 100
+  const isSplitRowValid = (r: SplitAllocationInput) => {
+    if (r.amountKes <= 0 || r.attendantId <= 0 || r.stationId <= 0) return false
+    if (r.category === "fuel") return r.pumpId > 0
+    if (r.category === "lubes") return Boolean(r.lubricantId && r.lubricantId > 0 && (r.quantity || 1) >= 1)
+    if (r.category === "gases") return Boolean(r.gasId && r.gasId > 0 && (r.quantity || 1) >= 1)
+    return false
+  }
+  const minSplitRowsRequired = txn.isPartialSplit ? 1 : 2
   const isSplitValid =
-    splitRows.length >= 2 &&
+    splitRows.length >= minSplitRowsRequired &&
     Math.abs(splitRemaining) < 0.05 &&
-    splitRows.every((r) => r.amountKes > 0 && r.pumpId > 0 && r.attendantId > 0)
+    splitRows.every(isSplitRowValid)
 
-  const addSplitRow = () => {
-    const p = pumps.find((x) => x.station_id === formPayload.stationId && x.is_active !== false) || pumps[0]
-    const f = p?.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
-    const sh = shifts.find((s) => p && s.pump_id === p.pump_id && !s.is_closed)
-    setSplitRows((prev) => [
-      ...prev,
-      {
-        id: `split-${Date.now()}-${prev.length + 1}`,
-        stationId: p?.station_id || formPayload.stationId,
-        pumpId: p?.pump_id || 0,
-        shiftOption: sh ? sh.pump_shift_id : "NEW_OPEN_SHIFT",
-        attendantId: sh?.attendant_id || formPayload.attendantId,
-        fuelTypeId: p?.fuel_type_id ?? null,
-        pricePerLiter: Number(f?.price_per_liter || 178.7),
-        amountKes: Math.max(0, splitRemaining),
-      },
-    ])
+  const addSplitRow = (category: C2BCategory = "fuel") => {
+    const newRow = makeSplitRow(category, Math.max(0, splitRemaining), splitRows.length + 1)
+    if (category === "lubes" && newRow.unitPrice && newRow.unitPrice > 0 && splitRemaining > 0) {
+      newRow.amountKes = Math.min(splitRemaining, newRow.unitPrice)
+    }
+    if (category === "gases" && newRow.unitPrice && newRow.unitPrice > 0 && splitRemaining > 0) {
+      newRow.amountKes = Math.min(splitRemaining, newRow.unitPrice)
+    }
+    setSplitRows((prev) => [...prev, newRow])
   }
 
   const updateSplitRow = (idx: number, patch: Partial<SplitAllocationInput>) => {
     setSplitRows((prev) =>
       prev.map((row, i) => {
         if (i !== idx) return row
-        const merged = { ...row, ...patch }
-        if (patch.pumpId !== undefined) {
+        const merged: SplitAllocationInput = { ...row, ...patch }
+
+        if (patch.category !== undefined && patch.category !== row.category) {
+          if (patch.category === "lubes") {
+            const firstLub = lubricants.find((l) => l.is_active !== false && l.stock_quantity > 0) || lubricants[0]
+            merged.lubricantId = firstLub?.lubricant_id ?? null
+            merged.quantity = 1
+            merged.unitPrice = Number(firstLub?.selling_price || 0)
+            if (merged.unitPrice > 0) merged.amountKes = merged.unitPrice
+          } else if (patch.category === "gases") {
+            const firstGas = gases.find((g) => g.is_active !== false && g.stock_quantity > 0) || gases[0]
+            merged.gasId = firstGas?.gas_id ?? null
+            merged.quantity = 1
+            merged.unitPrice = Number(firstGas?.selling_price || 0)
+            if (merged.unitPrice > 0) merged.amountKes = merged.unitPrice
+          } else {
+            const stPumps = pumps.filter((p) => p.station_id === merged.stationId && p.is_active !== false)
+            const firstPump = stPumps[0] || pumps[0]
+            const f = firstPump?.fuel_type_id ? fuelMap.get(firstPump.fuel_type_id) : undefined
+            merged.pumpId = firstPump?.pump_id || 0
+            merged.fuelTypeId = firstPump?.fuel_type_id ?? null
+            merged.pricePerLiter = Number(f?.price_per_liter || 178.7)
+          }
+        }
+
+        if (merged.category === "fuel" && patch.pumpId !== undefined) {
           const pump = pumps.find((p) => p.pump_id === patch.pumpId)
           const f = pump?.fuel_type_id ? fuelMap.get(pump.fuel_type_id) : undefined
           const bestSh = shifts
@@ -804,9 +891,27 @@ export function C2BInspectorModal({
           merged.shiftOption = bestSh ? bestSh.pump_shift_id : "NEW_OPEN_SHIFT"
           merged.attendantId = bestSh?.attendant_id || merged.attendantId
         }
-        if (patch.shiftOption !== undefined && typeof patch.shiftOption === "number") {
+        if (merged.category === "fuel" && patch.shiftOption !== undefined && typeof patch.shiftOption === "number") {
           const sh = shifts.find((s) => s.pump_shift_id === patch.shiftOption)
           if (sh?.attendant_id) merged.attendantId = sh.attendant_id
+        }
+        if (merged.category === "lubes" && (patch.lubricantId !== undefined || patch.quantity !== undefined)) {
+          const lub = merged.lubricantId ? lubMap.get(merged.lubricantId) : undefined
+          const qty = Math.max(1, Number(merged.quantity || 1))
+          const unitP = Number(lub?.selling_price || merged.unitPrice || 0)
+          merged.unitPrice = unitP
+          if (patch.amountKes === undefined && unitP > 0) {
+            merged.amountKes = Number((unitP * qty).toFixed(2))
+          }
+        }
+        if (merged.category === "gases" && (patch.gasId !== undefined || patch.quantity !== undefined)) {
+          const gas = merged.gasId ? gasMap.get(merged.gasId) : undefined
+          const qty = Math.max(1, Number(merged.quantity || 1))
+          const unitP = Number(gas?.selling_price || merged.unitPrice || 0)
+          merged.unitPrice = unitP
+          if (patch.amountKes === undefined && unitP > 0) {
+            merged.amountKes = Number((unitP * qty).toFixed(2))
+          }
         }
         return merged
       })
@@ -815,8 +920,21 @@ export function C2BInspectorModal({
 
   const handleSubmitCreateAndLink = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!formPayload.stationId || !formPayload.pumpId || !formPayload.attendantId) {
-      toast.error("Incomplete Assignment", "Select Station, Pump, Shift, and Pump Attendant.")
+    const cat = formPayload.category || "fuel"
+    if (!formPayload.stationId || !formPayload.attendantId) {
+      toast.error("Incomplete Assignment", "Select Station and Attendant.")
+      return
+    }
+    if (cat === "fuel" && !formPayload.pumpId) {
+      toast.error("Incomplete Assignment", "Select Fuel Pump & Shift.")
+      return
+    }
+    if (cat === "lubes" && !formPayload.lubricantId) {
+      toast.error("Incomplete Assignment", "Select a Lubricant SKU.")
+      return
+    }
+    if (cat === "gases" && !formPayload.gasId) {
+      toast.error("Incomplete Assignment", "Select an LPG Gas product.")
       return
     }
     setSubmitting(true)
@@ -824,7 +942,7 @@ export function C2BInspectorModal({
       await onCreateSaleAndLink(txn, formPayload)
       onClose()
     } catch (err) {
-      toast.error("Save & Link Failed", getErrorMessage(err, "Could not create POS sale & link callback"))
+      toast.error("Save & Link Failed", getErrorMessage(err, "Could not create sale & link callback"))
     } finally {
       setSubmitting(false)
     }
@@ -833,7 +951,10 @@ export function C2BInspectorModal({
   const handleSubmitSplit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!isSplitValid) {
-      toast.error("Check Split Amounts", `Sum of splits must equal ${formatCurrency(txn.amountKes)} cleanly across all rows.`)
+      toast.error(
+        "Check Split Allocations",
+        `Fill every Fuel/Lube/Gas line cleanly so total equals ${formatCurrency(targetToAllocateKes)}.`
+      )
       return
     }
     setSubmitting(true)
@@ -888,12 +1009,13 @@ export function C2BInspectorModal({
     const updates = txn.splitAllocations
       .map((sp) => ({
         saleId: sp.saleId,
-        newAttendantId: reassignDraft[sp.saleId] || sp.attendantId || 0,
+        sourceTable: sp.sourceTable,
+        newAttendantId: reassignDraft[`${sp.sourceTable}-${sp.saleId}`] || sp.attendantId || 0,
         shiftId: sp.shiftId,
       }))
       .filter((u) => u.newAttendantId > 0)
     if (updates.length === 0) {
-      toast.error("Select Attendant", "Choose a valid pump attendant on the shift.")
+      toast.error("Select Attendant", "Choose a valid attendant on the record.")
       return
     }
     setSubmitting(true)
@@ -917,6 +1039,8 @@ export function C2BInspectorModal({
           ? "linear-gradient(135deg, #4c1d95 0%, #6d28d9 52%, #059669 100%)"
           : txn.isLinked
           ? "linear-gradient(135deg, #065f46 0%, #059669 55%, #0284c7 100%)"
+          : txn.isPartialSplit
+          ? "linear-gradient(135deg, #1d4ed8 0%, #0284c7 52%, #059669 100%)"
           : "linear-gradient(135deg, #b45309 0%, #ea580c 50%, #2563eb 100%)"
       }
       icon={<Receipt className="w-5 h-5 text-white" />}
@@ -926,11 +1050,13 @@ export function C2BInspectorModal({
         <div className="flex flex-wrap gap-1.5">
           <span className="px-2.5 py-0.5 rounded-full bg-white/20 border border-white/30 text-[10px] font-black text-white">
             {txn.isSplitLink
-              ? `SPLIT ACROSS ${txn.splitAllocations.length} PUMPS`
+              ? `SPLIT (${txn.splitAllocations.length} LINES · SHARED CODE)`
+              : txn.isPartialSplit
+              ? `PARTIAL SPLIT · ${formatCurrency(txn.remainingKes)} LEFT`
               : txn.creditorSettledPayment
               ? "CREDITOR SETTLED"
               : txn.isLinked
-              ? "LINKED TO PUMP & SALE"
+              ? "LINKED TO SALE"
               : "UNLINKED FLOAT"}
           </span>
           {txn.matchedCreditor && !txn.isLinked && (
@@ -961,13 +1087,13 @@ export function C2BInspectorModal({
             >
               <Printer className="w-3.5 h-3.5 mr-1" /> Thermal Receipt
             </Button>
-            {txn.isLinked && (
+            {(txn.isLinked || txn.splitAllocations.length > 0) && (
               <Button
                 type="button"
                 variant="outline"
                 disabled={submitting}
                 onClick={async () => {
-                  if (!confirm(`Undo link for ${txn.receipt}? Linked POS sale/payment will be reversed so it can be re-assigned to another attendant on the same shift.`)) {
+                  if (!confirm(`Undo link for ${txn.receipt}? Linked Fuel, Lubes, Gas & shift records will be reversed cleanly.`)) {
                     return
                   }
                   setSubmitting(true)
@@ -980,7 +1106,7 @@ export function C2BInspectorModal({
                 }}
                 className="rounded-xl border-rose-200 text-rose-700 hover:bg-rose-50 font-bold"
               >
-                <Unlink className="w-3.5 h-3.5 mr-1" /> Undo Link (Keep Shift Provision)
+                <Unlink className="w-3.5 h-3.5 mr-1" /> Undo Link (Restore Stock/Shift)
               </Button>
             )}
             <Button type="button" onClick={onClose} className="rounded-xl bg-slate-900 text-white hover:bg-slate-800">
@@ -998,18 +1124,28 @@ export function C2BInspectorModal({
               ? "bg-gradient-to-r from-purple-50 to-indigo-50 border-purple-200"
               : txn.isLinked
               ? "bg-gradient-to-r from-emerald-50 to-teal-50 border-emerald-200"
+              : txn.isPartialSplit
+              ? "bg-gradient-to-r from-blue-50 to-cyan-50 border-blue-200"
               : "bg-gradient-to-r from-amber-50 to-orange-50 border-orange-200"
           }`}
         >
           <div>
             <p className="text-[10px] font-black uppercase text-slate-500">M-Pesa Paid Amount</p>
             <p className="text-2xl font-black font-mono text-slate-900 mt-0.5">{formatCurrency(txn.amountKes)}</p>
+            {txn.isPartialSplit && (
+              <p className="text-[11px] font-bold text-blue-700 mt-0.5">
+                Already linked: {formatCurrency(txn.allocatedKes)} · Remaining to split:{" "}
+                <strong className="font-mono">{formatCurrency(txn.remainingKes)}</strong>
+              </p>
+            )}
           </div>
           <div className="text-right">
             <span
               className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black ${
                 txn.isLinked
                   ? "bg-emerald-600 text-white"
+                  : txn.isPartialSplit
+                  ? "bg-blue-600 text-white"
                   : txn.matchedCreditor
                   ? "bg-purple-700 text-white"
                   : "bg-orange-600 text-white"
@@ -1020,9 +1156,11 @@ export function C2BInspectorModal({
                 ? txn.isSplitLink
                   ? `Split (${txn.splitAllocations.length} Sales)`
                   : "Linked & Saved"
+                : txn.isPartialSplit
+                ? `Partial (${formatCurrency(txn.remainingKes)} Left)`
                 : txn.matchedCreditor
                 ? "Creditor Pending (Web)"
-                : "Awaiting Pump Link"}
+                : "Awaiting Link / Split"}
             </span>
             <p className="text-[10px] text-slate-500 mt-1">{txn.ageLabel}</p>
           </div>
@@ -1093,61 +1231,79 @@ export function C2BInspectorModal({
           <div className="px-4 py-2.5 flex justify-between gap-3">
             <span className="text-slate-500">Linked Record / Receipt(s)</span>
             <span className="font-mono font-bold text-emerald-700">
-              {txn.isLinked ? txn.linkedSaleReceipt || "Linked" : "Not linked yet"}
+              {txn.isLinked || txn.splitAllocations.length > 0
+                ? txn.linkedSaleReceipt || "Linked"
+                : "Not linked yet"}
             </span>
           </div>
         </div>
 
-        {/* LINKED CONFLICT RESOLUTION PANEL (WEB APP ONLY) */}
-        {txn.isLinked && txn.splitAllocations.length > 0 && (
+        {/* LINKED / PARTIAL SPLIT CONFLICT RESOLUTION PANEL (FUEL + LUBES + GASES) */}
+        {txn.splitAllocations.length > 0 && (
           <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0d2240] text-white space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-black flex items-center gap-1.5 text-emerald-300">
                   <AlertTriangle className="w-4 h-4 text-amber-300" />
-                  Attendant Conflict Resolution (Web-Only · Preserves Same Shift)
+                  Linked Allocations Sharing {txn.receipt} (Reassign Attendants Cleanly)
                 </p>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  Reassign any allocation to the rightful Pump Attendant on its current Shift, or click &quot;Undo Link&quot; in the footer.
+                  Reassign any Fuel, Lubes, or LPG Gas line to the rightful Attendant, or click &quot;Undo Link&quot; below.
                 </p>
               </div>
             </div>
 
             <div className="space-y-2">
-              {txn.splitAllocations.map((sp) => (
-                <div
-                  key={sp.saleId}
-                  className="p-3 rounded-xl bg-white/10 border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-black text-emerald-300">{sp.saleIdNo}</span>
-                      <span className="font-bold text-white">{sp.pumpName} · {sp.fuelName}</span>
-                      <span className="text-amber-300 font-mono font-bold">{formatCurrency(sp.amountKes)}</span>
-                    </div>
-                    <p className="text-[10.5px] text-slate-300 mt-0.5">
-                      Locked Shift #{sp.shiftId || "—"} ({sp.isShiftClosed ? "Closed Shift" : "Live Shift"}) ·{" "}
-                      {sp.litersSold.toFixed(2)} L
-                    </p>
-                  </div>
+              {txn.splitAllocations.map((sp) => {
+                const draftKey = `${sp.sourceTable}-${sp.saleId}`
+                const catLabel =
+                  sp.category === "lubes" ? "LUBES" : sp.category === "gases" ? "LPG GAS" : "FUEL"
+                const catCls =
+                  sp.category === "lubes"
+                    ? "bg-amber-500/25 text-amber-200 border-amber-400/40"
+                    : sp.category === "gases"
+                    ? "bg-sky-500/25 text-sky-200 border-sky-400/40"
+                    : "bg-emerald-500/25 text-emerald-200 border-emerald-400/40"
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <select
-                      value={reassignDraft[sp.saleId] || sp.attendantId || ""}
-                      onChange={(e) =>
-                        setReassignDraft((prev) => ({ ...prev, [sp.saleId]: Number(e.target.value) }))
-                      }
-                      className="px-2.5 py-1.5 rounded-lg bg-white text-slate-900 text-xs font-bold outline-none"
-                    >
-                      {activeUsers.map((u) => (
-                        <option key={u.user_id} value={u.user_id}>
-                          {u.full_name}
-                        </option>
-                      ))}
-                    </select>
+                return (
+                  <div
+                    key={draftKey}
+                    className="p-3 rounded-xl bg-white/10 border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-black ${catCls}`}>
+                          {catLabel}
+                        </span>
+                        <span className="font-mono font-black text-emerald-300">{sp.saleIdNo}</span>
+                        <span className="font-bold text-white">{sp.pumpName} · {sp.fuelName}</span>
+                        <span className="text-amber-300 font-mono font-bold">{formatCurrency(sp.amountKes)}</span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-300 mt-0.5">
+                        {sp.category === "fuel"
+                          ? `Locked Shift #${sp.shiftId || "—"} (${sp.isShiftClosed ? "Closed Shift" : "Live Shift"}) · ${sp.litersSold.toFixed(2)} L`
+                          : `${sp.stationName} · Qty: ${sp.quantityUnits ?? 1} · Unit: ${formatCurrency(sp.pricePerLiter)}`}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <select
+                        value={reassignDraft[draftKey] || sp.attendantId || ""}
+                        onChange={(e) =>
+                          setReassignDraft((prev) => ({ ...prev, [draftKey]: Number(e.target.value) }))
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-white text-slate-900 text-xs font-bold outline-none"
+                      >
+                        {activeUsers.map((u) => (
+                          <option key={u.user_id} value={u.user_id}>
+                            {u.full_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
 
             <Button
@@ -1157,12 +1313,12 @@ export function C2BInspectorModal({
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-xs shadow-md"
             >
               {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <UserCheck className="w-4 h-4 mr-1.5" />}
-              Save Attendant Reassignment (Keep Exact Same Shift)
+              Save Attendant Reassignment
             </Button>
           </div>
         )}
 
-        {/* UNLINKED MANAGER LINKING WORKSPACE */}
+        {/* UNLINKED / PARTIAL SPLIT MANAGER LINKING WORKSPACE */}
         {!txn.isLinked && (
           <div className="p-4 rounded-2xl bg-gradient-to-br from-white via-indigo-50/40 to-emerald-50/40 border border-indigo-200 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1178,7 +1334,7 @@ export function C2BInspectorModal({
                     linkMode === "create_pump_sale" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-600"
                   }`}
                 >
-                  Single Pump
+                  Single Link
                 </button>
                 <button
                   type="button"
@@ -1187,7 +1343,7 @@ export function C2BInspectorModal({
                     linkMode === "split_pumps" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600"
                   }`}
                 >
-                  <GitBranch className="w-3 h-3" /> Split Pumps &amp; Staff
+                  <GitBranch className="w-3 h-3" /> Split Fuel / Lubes / Gas &amp; Staff
                 </button>
                 <button
                   type="button"
@@ -1212,33 +1368,202 @@ export function C2BInspectorModal({
 
             {linkMode === "create_pump_sale" ? (
               <form onSubmit={handleSubmitCreateAndLink} className="space-y-3.5">
-                <StationPumpShiftAttendantPicker
-                  amountKes={txn.amountKes}
-                  defaultStationId={txn.raw.station_id}
-                  stations={stations}
-                  pumps={pumps}
-                  fuelTypes={fuelTypes}
-                  shifts={shifts}
-                  users={users}
-                  attendantAssignments={attendantAssignments}
-                  nextReceiptPreview={nextReceiptPreview}
-                  value={formPayload}
-                  onChange={setFormPayload}
-                />
+                {/* Category Switcher for Single Full Payment */}
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: "fuel", label: "Fuel Pump", icon: Fuel, cls: "bg-emerald-600" },
+                      { id: "lubes", label: `Lubricant (${lubricants.length})`, icon: Droplets, cls: "bg-amber-600" },
+                      { id: "gases", label: `LPG Gas (${gases.length})`, icon: Flame, cls: "bg-sky-600" },
+                    ] as const
+                  ).map((cat) => {
+                    const CIcon = cat.icon
+                    const active = (formPayload.category || "fuel") === cat.id
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setFormPayload((p) => ({ ...p, category: cat.id }))}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition ${
+                          active
+                            ? `${cat.cls} text-white border-transparent shadow-xs`
+                            : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                        }`}
+                      >
+                        <CIcon className="w-3.5 h-3.5" /> {cat.label}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {(formPayload.category || "fuel") === "fuel" ? (
+                  <StationPumpShiftAttendantPicker
+                    amountKes={targetToAllocateKes}
+                    defaultStationId={txn.raw.station_id}
+                    stations={stations}
+                    pumps={pumps}
+                    fuelTypes={fuelTypes}
+                    shifts={shifts}
+                    users={users}
+                    attendantAssignments={attendantAssignments}
+                    nextReceiptPreview={nextReceiptPreview}
+                    value={formPayload}
+                    onChange={setFormPayload}
+                  />
+                ) : (formPayload.category || "fuel") === "lubes" ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200">
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Station Branch</label>
+                      <select
+                        value={formPayload.stationId}
+                        onChange={(e) => setFormPayload({ ...formPayload, stationId: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-bold"
+                      >
+                        {stations.map((s) => (
+                          <option key={s.station_id} value={s.station_id}>
+                            {s.station_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Lubricant Product *</label>
+                      <select
+                        value={formPayload.lubricantId || ""}
+                        onChange={(e) => {
+                          const lid = Number(e.target.value)
+                          const lub = lubMap.get(lid)
+                          setFormPayload({
+                            ...formPayload,
+                            lubricantId: lid,
+                            unitPrice: Number(lub?.selling_price || 0),
+                          })
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-bold"
+                        required
+                      >
+                        {lubricants.map((l) => (
+                          <option key={l.lubricant_id} value={l.lubricant_id}>
+                            {l.lubricant_name} · KES {l.selling_price} (Stock: {l.stock_quantity})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Quantity Sold</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={formPayload.quantity || 1}
+                        onChange={(e) =>
+                          setFormPayload({ ...formPayload, quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-bold font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Sold By (Attendant) *</label>
+                      <select
+                        value={formPayload.attendantId}
+                        onChange={(e) => setFormPayload({ ...formPayload, attendantId: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-bold"
+                        required
+                      >
+                        {activeUsers.map((u) => (
+                          <option key={u.user_id} value={u.user_id}>
+                            {u.full_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200">
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Station Branch</label>
+                      <select
+                        value={formPayload.stationId}
+                        onChange={(e) => setFormPayload({ ...formPayload, stationId: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs font-bold"
+                      >
+                        {stations.map((s) => (
+                          <option key={s.station_id} value={s.station_id}>
+                            {s.station_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">LPG Gas Cylinder / Refill *</label>
+                      <select
+                        value={formPayload.gasId || ""}
+                        onChange={(e) => {
+                          const gid = Number(e.target.value)
+                          const g = gasMap.get(gid)
+                          setFormPayload({
+                            ...formPayload,
+                            gasId: gid,
+                            unitPrice: Number(g?.selling_price || 0),
+                          })
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs font-bold"
+                        required
+                      >
+                        {gases.map((g) => (
+                          <option key={g.gas_id} value={g.gas_id}>
+                            {g.gas_name} · KES {g.selling_price} (Full: {g.stock_quantity})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Quantity Sold</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={formPayload.quantity || 1}
+                        onChange={(e) =>
+                          setFormPayload({ ...formPayload, quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs font-bold font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">Sold By (Attendant) *</label>
+                      <select
+                        value={formPayload.attendantId}
+                        onChange={(e) => setFormPayload({ ...formPayload, attendantId: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs font-bold"
+                        required
+                      >
+                        {activeUsers.map((u) => (
+                          <option key={u.user_id} value={u.user_id}>
+                            {u.full_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
                 <Button
                   type="submit"
                   disabled={submitting}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-blue-600 hover:from-emerald-700 hover:to-blue-700 text-white font-black shadow-lg"
                 >
                   {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <Link2 className="w-4 h-4 mr-1.5" />}
-                  Create POS Sale ({nextReceiptPreview}) &amp; Link {txn.receipt}
+                  {(formPayload.category || "fuel") === "fuel"
+                    ? `Create POS Sale (${nextReceiptPreview}) & Link ${txn.receipt}`
+                    : (formPayload.category || "fuel") === "lubes"
+                    ? `Record Lubricant Sale (${formatCurrency(targetToAllocateKes)}) & Link ${txn.receipt}`
+                    : `Record LPG Gas Sale (${formatCurrency(targetToAllocateKes)}) & Link ${txn.receipt}`}
                 </Button>
               </form>
             ) : linkMode === "split_pumps" ? (
               <form onSubmit={handleSubmitSplit} className="space-y-3">
                 <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-blue-900">
-                    All split sales share M-Pesa Code <strong className="font-mono">{txn.receipt}</strong> (e.g. Diesel + Petrol)
+                    All split sales share M-Pesa Code <strong className="font-mono">{txn.receipt}</strong> across Fuel, Lubes, LPG Gases &amp; Attendants
                   </span>
                   <span
                     className={`font-mono font-black px-2.5 py-0.5 rounded-full ${
@@ -1248,24 +1573,69 @@ export function C2BInspectorModal({
                     }`}
                   >
                     {Math.abs(splitRemaining) < 0.05
-                      ? `✓ Balanced ${formatCurrency(txn.amountKes)}`
+                      ? `✓ Balanced ${formatCurrency(targetToAllocateKes)}`
                       : `Remaining: ${formatCurrency(splitRemaining)}`}
                   </span>
                 </div>
 
-                <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
                   {splitRows.map((row, idx) => {
                     const stPumps = pumps.filter((p) => p.station_id === row.stationId && p.is_active !== false)
                     const rowPumps = stPumps.length > 0 ? stPumps : pumps.filter((p) => p.is_active !== false)
                     const pumpShifts = shifts.filter((sh) => sh.pump_id === row.pumpId || sh.station_id === row.stationId)
                     const liters = row.pricePerLiter > 0 ? row.amountKes / row.pricePerLiter : 0
+                    const selectedLub = row.lubricantId ? lubMap.get(row.lubricantId) : undefined
+                    const selectedGas = row.gasId ? gasMap.get(row.gasId) : undefined
 
                     return (
-                      <div key={row.id} className="p-3 rounded-2xl bg-white border border-slate-200 space-y-2.5 shadow-2xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-black text-blue-800 uppercase">
-                            Split #{idx + 1} · {liters.toFixed(2)} L
-                          </span>
+                      <div
+                        key={row.id}
+                        className={`p-3 rounded-2xl bg-white border space-y-2.5 shadow-2xs ${
+                          row.category === "lubes"
+                            ? "border-amber-200"
+                            : row.category === "gases"
+                            ? "border-sky-200"
+                            : "border-slate-200"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-black text-slate-800 uppercase">
+                              Split #{idx + 1}
+                            </span>
+                            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                              {(
+                                [
+                                  { id: "fuel", label: "Fuel", icon: Fuel, activeCls: "bg-emerald-600 text-white" },
+                                  { id: "lubes", label: "Lubes", icon: Droplets, activeCls: "bg-amber-600 text-white" },
+                                  { id: "gases", label: "Gas", icon: Flame, activeCls: "bg-sky-600 text-white" },
+                                ] as const
+                              ).map((cat) => {
+                                const CIcon = cat.icon
+                                const active = row.category === cat.id
+                                return (
+                                  <button
+                                    key={cat.id}
+                                    type="button"
+                                    onClick={() => updateSplitRow(idx, { category: cat.id })}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                                      active ? `${cat.activeCls} shadow-2xs` : "text-slate-600 hover:text-slate-900"
+                                    }`}
+                                  >
+                                    <CIcon className="w-3 h-3" /> {cat.label}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                            <span className="text-[10.5px] font-mono font-bold text-blue-700">
+                              {row.category === "fuel"
+                                ? `${liters.toFixed(2)} L`
+                                : row.category === "lubes"
+                                ? `${row.quantity || 1}× ${selectedLub?.lubricant_name || "Lubricant"}`
+                                : `${row.quantity || 1}× ${selectedGas?.gas_name || "LPG Gas"}`}
+                            </span>
+                          </div>
+
                           <div className="flex items-center gap-1.5">
                             {Math.abs(splitRemaining) >= 0.05 && (
                               <button
@@ -1280,7 +1650,7 @@ export function C2BInspectorModal({
                                 Fill Remainder
                               </button>
                             )}
-                            {splitRows.length > 2 && (
+                            {splitRows.length > minSplitRowsRequired && (
                               <button
                                 type="button"
                                 onClick={() => setSplitRows((prev) => prev.filter((_, i) => i !== idx))}
@@ -1293,93 +1663,264 @@ export function C2BInspectorModal({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Pump &amp; Fuel</label>
-                            <select
-                              value={row.pumpId}
-                              onChange={(e) => updateSplitRow(idx, { pumpId: Number(e.target.value) })}
-                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
-                            >
-                              {rowPumps.map((p) => {
-                                const f = p.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
-                                return (
-                                  <option key={p.pump_id} value={p.pump_id}>
-                                    {p.pump_name} · {f?.fuel_name || "Fuel"}
+                        {row.category === "fuel" ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Pump &amp; Fuel</label>
+                              <select
+                                value={row.pumpId}
+                                onChange={(e) => updateSplitRow(idx, { pumpId: Number(e.target.value) })}
+                                className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
+                              >
+                                {rowPumps.map((p) => {
+                                  const f = p.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
+                                  return (
+                                    <option key={p.pump_id} value={p.pump_id}>
+                                      {p.pump_name} · {f?.fuel_name || "Fuel"}
+                                    </option>
+                                  )
+                                })}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Shift</label>
+                              <select
+                                value={String(row.shiftOption)}
+                                onChange={(e) =>
+                                  updateSplitRow(idx, {
+                                    shiftOption: e.target.value === "NEW_OPEN_SHIFT" ? "NEW_OPEN_SHIFT" : Number(e.target.value),
+                                  })
+                                }
+                                className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
+                              >
+                                {pumpShifts.slice(0, 12).map((sh) => {
+                                  const attN = userMap.get(sh.attendant_id)?.full_name || `#${sh.attendant_id}`
+                                  return (
+                                    <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
+                                      #{sh.pump_shift_id} · {attN} {!sh.is_closed ? "(LIVE)" : "(Closed)"}
+                                    </option>
+                                  )
+                                })}
+                                <option value="NEW_OPEN_SHIFT">+ Auto-Open Shift</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Pump Attendant</label>
+                              <select
+                                value={row.attendantId}
+                                onChange={(e) => updateSplitRow(idx, { attendantId: Number(e.target.value) })}
+                                className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
+                              >
+                                {activeUsers.map((u) => (
+                                  <option key={u.user_id} value={u.user_id}>
+                                    {u.full_name}
                                   </option>
-                                )
-                              })}
-                            </select>
-                          </div>
+                                ))}
+                              </select>
+                            </div>
 
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Shift</label>
-                            <select
-                              value={String(row.shiftOption)}
-                              onChange={(e) =>
-                                updateSplitRow(idx, {
-                                  shiftOption: e.target.value === "NEW_OPEN_SHIFT" ? "NEW_OPEN_SHIFT" : Number(e.target.value),
-                                })
-                              }
-                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
-                            >
-                              {pumpShifts.slice(0, 12).map((sh) => {
-                                const attN = userMap.get(sh.attendant_id)?.full_name || `#${sh.attendant_id}`
-                                return (
-                                  <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
-                                    #{sh.pump_shift_id} · {attN} {!sh.is_closed ? "(LIVE)" : "(Closed)"}
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Split Amount (KES)</label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="0.01"
+                                value={row.amountKes || ""}
+                                onChange={(e) => updateSplitRow(idx, { amountKes: Math.max(0, parseFloat(e.target.value) || 0) })}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                className="w-full px-2.5 py-2 rounded-lg border border-blue-300 bg-white font-mono text-xs font-black text-slate-900 outline-none"
+                                required
+                              />
+                            </div>
+                          </div>
+                        ) : row.category === "lubes" ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-amber-700 mb-0.5">Lubricant Item</label>
+                              <select
+                                value={row.lubricantId || ""}
+                                onChange={(e) => updateSplitRow(idx, { lubricantId: Number(e.target.value) })}
+                                className="w-full px-2.5 py-2 rounded-lg border border-amber-200 bg-amber-50/40 text-xs font-bold outline-none"
+                              >
+                                {lubricants.map((l) => (
+                                  <option key={l.lubricant_id} value={l.lubricant_id}>
+                                    {l.lubricant_name} · KES {l.selling_price} ({l.stock_quantity} left)
                                   </option>
-                                )
-                              })}
-                              <option value="NEW_OPEN_SHIFT">+ Auto-Open Shift</option>
-                            </select>
-                          </div>
+                                ))}
+                              </select>
+                            </div>
 
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Attendant</label>
-                            <select
-                              value={row.attendantId}
-                              onChange={(e) => updateSplitRow(idx, { attendantId: Number(e.target.value) })}
-                              className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
-                            >
-                              {activeUsers.map((u) => (
-                                <option key={u.user_id} value={u.user_id}>
-                                  {u.full_name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-amber-700 mb-0.5">Qty &amp; Station</label>
+                              <div className="flex gap-1.5">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={row.quantity || 1}
+                                  onChange={(e) =>
+                                    updateSplitRow(idx, { quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })
+                                  }
+                                  className="w-16 px-2 py-2 rounded-lg border border-amber-200 bg-white font-mono text-xs font-bold outline-none"
+                                />
+                                <select
+                                  value={row.stationId}
+                                  onChange={(e) => updateSplitRow(idx, { stationId: Number(e.target.value) })}
+                                  className="flex-1 min-w-0 px-2 py-2 rounded-lg border border-amber-200 bg-white text-xs font-bold outline-none"
+                                >
+                                  {stations.map((s) => (
+                                    <option key={s.station_id} value={s.station_id}>
+                                      {s.station_name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
 
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Split Amount (KES)</label>
-                            <input
-                              type="number"
-                              min="1"
-                              step="0.01"
-                              value={row.amountKes || ""}
-                              onChange={(e) => updateSplitRow(idx, { amountKes: Math.max(0, parseFloat(e.target.value) || 0) })}
-                              onWheel={(e) => e.currentTarget.blur()}
-                              className="w-full px-2.5 py-2 rounded-lg border border-blue-300 bg-white font-mono text-xs font-black text-slate-900 outline-none"
-                              required
-                            />
+                            <div>
+                              <label className="block text-[10px] font-bold text-amber-700 mb-0.5">Attendant</label>
+                              <select
+                                value={row.attendantId}
+                                onChange={(e) => updateSplitRow(idx, { attendantId: Number(e.target.value) })}
+                                className="w-full px-2.5 py-2 rounded-lg border border-amber-200 bg-white text-xs font-bold outline-none"
+                              >
+                                {activeUsers.map((u) => (
+                                  <option key={u.user_id} value={u.user_id}>
+                                    {u.full_name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-amber-700 mb-0.5">Lubes Amount (KES)</label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="0.01"
+                                value={row.amountKes || ""}
+                                onChange={(e) => updateSplitRow(idx, { amountKes: Math.max(0, parseFloat(e.target.value) || 0) })}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                className="w-full px-2.5 py-2 rounded-lg border border-amber-300 bg-white font-mono text-xs font-black text-slate-900 outline-none"
+                                required
+                              />
+                            </div>
                           </div>
-                        </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-sky-700 mb-0.5">LPG Gas Cylinder / Refill</label>
+                              <select
+                                value={row.gasId || ""}
+                                onChange={(e) => updateSplitRow(idx, { gasId: Number(e.target.value) })}
+                                className="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-sky-50/40 text-xs font-bold outline-none"
+                              >
+                                {gases.map((g) => (
+                                  <option key={g.gas_id} value={g.gas_id}>
+                                    {g.gas_name} · KES {g.selling_price} ({g.stock_quantity} left)
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-sky-700 mb-0.5">Qty &amp; Station</label>
+                              <div className="flex gap-1.5">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={row.quantity || 1}
+                                  onChange={(e) =>
+                                    updateSplitRow(idx, { quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })
+                                  }
+                                  className="w-16 px-2 py-2 rounded-lg border border-sky-200 bg-white font-mono text-xs font-bold outline-none"
+                                />
+                                <select
+                                  value={row.stationId}
+                                  onChange={(e) => updateSplitRow(idx, { stationId: Number(e.target.value) })}
+                                  className="flex-1 min-w-0 px-2 py-2 rounded-lg border border-sky-200 bg-white text-xs font-bold outline-none"
+                                >
+                                  {stations.map((s) => (
+                                    <option key={s.station_id} value={s.station_id}>
+                                      {s.station_name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-sky-700 mb-0.5">Attendant</label>
+                              <select
+                                value={row.attendantId}
+                                onChange={(e) => updateSplitRow(idx, { attendantId: Number(e.target.value) })}
+                                className="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-bold outline-none"
+                              >
+                                {activeUsers.map((u) => (
+                                  <option key={u.user_id} value={u.user_id}>
+                                    {u.full_name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-sky-700 mb-0.5">LPG Gas Amount (KES)</label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="0.01"
+                                value={row.amountKes || ""}
+                                onChange={(e) => updateSplitRow(idx, { amountKes: Math.max(0, parseFloat(e.target.value) || 0) })}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                className="w-full px-2.5 py-2 rounded-lg border border-sky-300 bg-white font-mono text-xs font-black text-slate-900 outline-none"
+                                required
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )
                   })}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={addSplitRow} className="rounded-xl text-xs font-bold">
-                    <Plus className="w-3.5 h-3.5 mr-1" /> Add Split Allocation
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addSplitRow("fuel")}
+                    className="rounded-xl text-xs font-bold border-emerald-200 text-emerald-700"
+                  >
+                    <Plus className="w-3.5 h-3.5 mr-1" /> Fuel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addSplitRow("lubes")}
+                    className="rounded-xl text-xs font-bold border-amber-200 text-amber-700"
+                  >
+                    <Plus className="w-3.5 h-3.5 mr-1" /> Lubes
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => addSplitRow("gases")}
+                    className="rounded-xl text-xs font-bold border-sky-200 text-sky-700"
+                  >
+                    <Plus className="w-3.5 h-3.5 mr-1" /> Gas
                   </Button>
                   <Button
                     type="submit"
                     disabled={submitting || !isSplitValid}
-                    className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-emerald-600 text-white font-black text-xs shadow-lg disabled:opacity-50"
+                    className="flex-1 min-w-[210px] py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-emerald-600 text-white font-black text-xs shadow-lg disabled:opacity-50"
                   >
                     {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> : <GitBranch className="w-4 h-4 mr-1.5" />}
-                    Save {splitRows.length} Split Sales Sharing {txn.receipt} ({formatCurrency(txn.amountKes)})
+                    Save {splitRows.length} Split Line{splitRows.length > 1 ? "s" : ""} Sharing {txn.receipt} (
+                    {formatCurrency(targetToAllocateKes)})
                   </Button>
                 </div>
               </form>

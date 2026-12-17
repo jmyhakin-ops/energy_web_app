@@ -123,7 +123,64 @@ export interface C2BCreditPaymentMeta {
   created_at: string
 }
 
+export interface C2BLubricantMeta {
+  lubricant_id: number
+  lubricant_name: string
+  lubricant_code?: string | null
+  brand?: string | null
+  selling_price: number
+  stock_quantity: number
+  color_code?: string | null
+  is_active?: boolean
+}
+
+export interface C2BGasMeta {
+  gas_id: number
+  gas_name: string
+  gas_code?: string | null
+  brand?: string | null
+  weight_kg?: number | null
+  sale_type?: string | null
+  selling_price: number
+  stock_quantity: number
+  empty_cylinders?: number
+  color_code?: string | null
+  is_active?: boolean
+}
+
+export interface C2BLubricantSaleMeta {
+  sale_id: number
+  station_id?: number | null
+  lubricant_id: number
+  attendant_id?: number | null
+  quantity: number
+  unit_price: number
+  total_amount: number
+  payment_method: string
+  mpesa_receipt?: string | null
+  sale_time?: string | null
+  created_at?: string | null
+}
+
+export interface C2BGasSaleMeta {
+  sale_id: number
+  station_id?: number | null
+  gas_id: number
+  attendant_id?: number | null
+  quantity: number
+  unit_price: number
+  total_amount: number
+  payment_method: string
+  mpesa_receipt?: string | null
+  sale_time?: string | null
+  created_at?: string | null
+}
+
+export type C2BCategory = "fuel" | "lubes" | "gases"
+
 export interface C2BSplitAllocationDetail {
+  category: C2BCategory
+  sourceTable: "sales" | "lubricant_sales" | "gas_sales"
   saleId: number
   saleIdNo: string
   stationId: number | null
@@ -133,6 +190,8 @@ export interface C2BSplitAllocationDetail {
   fuelTypeId: number | null
   fuelName: string
   fuelColor: string | null
+  itemId?: number | null
+  quantityUnits?: number | null
   shiftId: number | null
   shiftWindow: "day" | "night"
   shiftWindowLabel: "Day Shift" | "Night Shift"
@@ -153,6 +212,9 @@ export interface EnrichedC2BTransaction {
   isHashedPhone: boolean
   rawPhone: string
   amountKes: number
+  allocatedKes: number
+  remainingKes: number
+  isPartialSplit: boolean
   stationId: number | null
   stationName: string
   callbackStationName: string | null
@@ -216,22 +278,32 @@ export interface AttendantC2BRollup {
 }
 
 export interface CreateSaleLinkPayload {
+  category?: C2BCategory
   stationId: number
   pumpId: number
   shiftOption: number | "NEW_OPEN_SHIFT"
   attendantId: number
   fuelTypeId: number | null
   pricePerLiter: number
+  lubricantId?: number | null
+  gasId?: number | null
+  quantity?: number
+  unitPrice?: number
 }
 
 export interface SplitAllocationInput {
   id: string
+  category: C2BCategory
   stationId: number
   pumpId: number
   shiftOption: number | "NEW_OPEN_SHIFT"
   attendantId: number
   fuelTypeId: number | null
   pricePerLiter: number
+  lubricantId?: number | null
+  gasId?: number | null
+  quantity?: number
+  unitPrice?: number
   amountKes: number
 }
 
@@ -460,7 +532,14 @@ export function matchesC2BSearch(t: EnrichedC2BTransaction, rawQuery: string): b
     t.matchedCreditor?.customer_name || "",
     t.matchedCreditor ? "creditor" : "",
     t.isSplitLink ? "split" : "",
-    ...t.splitAllocations.flatMap((sp) => [sp.attendantName, sp.pumpName, sp.fuelName, sp.saleIdNo]),
+    t.isPartialSplit ? "partial" : "",
+    ...t.splitAllocations.flatMap((sp) => [
+      sp.category,
+      sp.attendantName,
+      sp.pumpName,
+      sp.fuelName,
+      sp.saleIdNo,
+    ]),
     String(t.amountKes),
     t.amountKes.toFixed(0),
     t.amountKes.toFixed(2),
@@ -492,6 +571,10 @@ export function enrichC2BTransactions({
   shifts,
   shiftDefs = [],
   sales,
+  lubricants = [],
+  gases = [],
+  lubricantSales = [],
+  gasSales = [],
   users,
   creditors = [],
   creditPayments = [],
@@ -503,6 +586,10 @@ export function enrichC2BTransactions({
   shifts: C2BShiftMeta[]
   shiftDefs?: C2BShiftDefMeta[]
   sales: C2BSaleMeta[]
+  lubricants?: C2BLubricantMeta[]
+  gases?: C2BGasMeta[]
+  lubricantSales?: C2BLubricantSaleMeta[]
+  gasSales?: C2BGasSaleMeta[]
   users: C2BUserMeta[]
   creditors?: C2BCreditCustomerMeta[]
   creditPayments?: C2BCreditPaymentMeta[]
@@ -515,6 +602,12 @@ export function enrichC2BTransactions({
 
   const fuelMap = new Map<number, C2BFuelTypeMeta>()
   fuelTypes.forEach((f) => fuelMap.set(f.fuel_type_id, f))
+
+  const lubMap = new Map<number, C2BLubricantMeta>()
+  lubricants.forEach((l) => lubMap.set(l.lubricant_id, l))
+
+  const gasMap = new Map<number, C2BGasMeta>()
+  gases.forEach((g) => gasMap.set(g.gas_id, g))
 
   const shiftMap = new Map<number, C2BShiftMeta>()
   shifts.forEach((sh) => shiftMap.set(sh.pump_shift_id, sh))
@@ -534,6 +627,26 @@ export function enrichC2BTransactions({
     }
   })
 
+  const lubSalesByReceipt = new Map<string, C2BLubricantSaleMeta[]>()
+  lubricantSales.forEach((ls) => {
+    if (ls.mpesa_receipt) {
+      const key = ls.mpesa_receipt.trim().toUpperCase()
+      const list = lubSalesByReceipt.get(key) || []
+      list.push(ls)
+      lubSalesByReceipt.set(key, list)
+    }
+  })
+
+  const gasSalesByReceipt = new Map<string, C2BGasSaleMeta[]>()
+  gasSales.forEach((gs) => {
+    if (gs.mpesa_receipt) {
+      const key = gs.mpesa_receipt.trim().toUpperCase()
+      const list = gasSalesByReceipt.get(key) || []
+      list.push(gs)
+      gasSalesByReceipt.set(key, list)
+    }
+  })
+
   const creditPaymentByReceipt = new Map<string, C2BCreditPaymentMeta>()
   creditPayments.forEach((cp) => {
     if (cp.reference_number) {
@@ -548,16 +661,19 @@ export function enrichC2BTransactions({
 
   return transactions.map((t) => {
     const receiptNorm = (t.mpesa_receipt || "").trim().toUpperCase()
-    const matchedSales = receiptNorm ? salesByReceipt.get(receiptNorm) || [] : []
+    const matchedFuelSales = receiptNorm ? salesByReceipt.get(receiptNorm) || [] : []
     const fallbackById = t.linked_sale_id ? saleById.get(t.linked_sale_id) : undefined
-    const allLinkedSales =
-      matchedSales.length > 0
-        ? matchedSales
+    const allLinkedFuelSales =
+      matchedFuelSales.length > 0
+        ? matchedFuelSales
         : fallbackById
         ? [fallbackById]
         : []
 
-    const splitAllocations: C2BSplitAllocationDetail[] = allLinkedSales.map((s) => {
+    const matchedLubSales = receiptNorm ? lubSalesByReceipt.get(receiptNorm) || [] : []
+    const matchedGasSales = receiptNorm ? gasSalesByReceipt.get(receiptNorm) || [] : []
+
+    const fuelAllocations: C2BSplitAllocationDetail[] = allLinkedFuelSales.map((s) => {
       const sh = s.pump_shift_id ? shiftMap.get(s.pump_shift_id) : undefined
       const pId = s.pump_id ?? sh?.pump_id ?? null
       const pm = pId ? pumpMap.get(pId) : undefined
@@ -572,6 +688,8 @@ export function enrichC2BTransactions({
       const allocWin = resolveShiftWindow(shiftDefName, shiftDefId, s.sale_time || s.created_at || t.transaction_time || t.created_at)
 
       return {
+        category: "fuel",
+        sourceTable: "sales",
         saleId: s.sale_id,
         saleIdNo: s.sale_id_no,
         stationId: stId,
@@ -581,6 +699,8 @@ export function enrichC2BTransactions({
         fuelTypeId: fId,
         fuelName: flObj?.fuel_name || "Fuel",
         fuelColor: flObj?.color_code || null,
+        itemId: fId,
+        quantityUnits: null,
         shiftId: s.pump_shift_id ?? null,
         shiftWindow: allocWin.shiftWindow,
         shiftWindowLabel: allocWin.shiftWindowLabel,
@@ -593,9 +713,90 @@ export function enrichC2BTransactions({
       }
     })
 
+    const lubAllocations: C2BSplitAllocationDetail[] = matchedLubSales.map((ls) => {
+      const lub = lubMap.get(ls.lubricant_id)
+      const stId = ls.station_id ?? t.station_id ?? null
+      const stObj = stId ? stationMap.get(stId) : undefined
+      const attId = ls.attendant_id ?? t.linked_by ?? null
+      const attName = attId ? userMap.get(attId) || `Staff #${attId}` : "Lubes Counter"
+      const allocWin = resolveShiftWindow(null, null, ls.sale_time || ls.created_at || t.transaction_time || t.created_at)
+      const itemTitle = lub?.lubricant_name || `Lubricant #${ls.lubricant_id}`
+
+      return {
+        category: "lubes",
+        sourceTable: "lubricant_sales",
+        saleId: ls.sale_id,
+        saleIdNo: `LUBE-#${ls.sale_id}`,
+        stationId: stId,
+        stationName: stObj?.station_name || (stId ? `Station #${stId}` : "Station"),
+        pumpId: null,
+        pumpName: `${ls.quantity}× ${itemTitle}`,
+        fuelTypeId: null,
+        fuelName: "Lubricant",
+        fuelColor: lub?.color_code || "#f59e0b",
+        itemId: ls.lubricant_id,
+        quantityUnits: ls.quantity,
+        shiftId: null,
+        shiftWindow: allocWin.shiftWindow,
+        shiftWindowLabel: allocWin.shiftWindowLabel,
+        isShiftClosed: false,
+        attendantId: attId,
+        attendantName: attName,
+        amountKes: Number(ls.total_amount || 0),
+        litersSold: 0,
+        pricePerLiter: Number(ls.unit_price || 0),
+      }
+    })
+
+    const gasAllocations: C2BSplitAllocationDetail[] = matchedGasSales.map((gs) => {
+      const gas = gasMap.get(gs.gas_id)
+      const stId = gs.station_id ?? t.station_id ?? null
+      const stObj = stId ? stationMap.get(stId) : undefined
+      const attId = gs.attendant_id ?? t.linked_by ?? null
+      const attName = attId ? userMap.get(attId) || `Staff #${attId}` : "LPG Counter"
+      const allocWin = resolveShiftWindow(null, null, gs.sale_time || gs.created_at || t.transaction_time || t.created_at)
+      const itemTitle = gas?.gas_name || `LPG Gas #${gs.gas_id}`
+
+      return {
+        category: "gases",
+        sourceTable: "gas_sales",
+        saleId: gs.sale_id,
+        saleIdNo: `GAS-#${gs.sale_id}`,
+        stationId: stId,
+        stationName: stObj?.station_name || (stId ? `Station #${stId}` : "Station"),
+        pumpId: null,
+        pumpName: `${gs.quantity}× ${itemTitle}`,
+        fuelTypeId: null,
+        fuelName: "LPG Gas",
+        fuelColor: gas?.color_code || "#0ea5e9",
+        itemId: gs.gas_id,
+        quantityUnits: gs.quantity,
+        shiftId: null,
+        shiftWindow: allocWin.shiftWindow,
+        shiftWindowLabel: allocWin.shiftWindowLabel,
+        isShiftClosed: false,
+        attendantId: attId,
+        attendantName: attName,
+        amountKes: Number(gs.total_amount || 0),
+        litersSold: 0,
+        pricePerLiter: Number(gs.unit_price || 0),
+      }
+    })
+
+    const splitAllocations: C2BSplitAllocationDetail[] = [
+      ...fuelAllocations,
+      ...lubAllocations,
+      ...gasAllocations,
+    ]
+
+    const amountKes = Number(t.amount || 0)
+    const allocatedKes = Number(splitAllocations.reduce((sum, sp) => sum + sp.amountKes, 0).toFixed(2))
+    const remainingKes = Number(Math.max(0, amountKes - allocatedKes).toFixed(2))
+    const isPartialSplit = !t.is_linked && splitAllocations.length > 0 && remainingKes > 0.05
+
     const isSplitLink = splitAllocations.length > 1
     const primaryAlloc = splitAllocations[0] || null
-    const linkedSale = allLinkedSales[0]
+    const linkedFuelSale = allLinkedFuelSales[0]
 
     const resolvedStationId = primaryAlloc?.stationId ?? t.station_id ?? null
     const st = resolvedStationId ? stationMap.get(resolvedStationId) : undefined
@@ -617,7 +818,8 @@ export function enrichC2BTransactions({
     const resolvedShiftWin = primaryAlloc
       ? { shiftWindow: primaryAlloc.shiftWindow, shiftWindowLabel: primaryAlloc.shiftWindowLabel }
       : resolveShiftWindow(primaryShiftDefName, primaryShiftObj?.shift_id ?? null, eventIso)
-    const isLinked = Boolean(t.is_linked || allLinkedSales.length > 0 || creditorSettledPayment)
+    const isFullyCoveredBySales = splitAllocations.length > 0 && allocatedKes >= amountKes - 0.05
+    const isLinked = Boolean(t.is_linked || isFullyCoveredBySales || creditorSettledPayment)
     const isStaleUnlinked =
       !isLinked && Boolean(eventIso) && Date.now() - new Date(eventIso).getTime() > 86_400_000
 
@@ -632,7 +834,10 @@ export function enrichC2BTransactions({
       phoneDisplay: phoneInfo.display,
       isHashedPhone: phoneInfo.isHash,
       rawPhone: t.phone || "",
-      amountKes: Number(t.amount || 0),
+      amountKes,
+      allocatedKes,
+      remainingKes,
+      isPartialSplit,
       stationId: resolvedStationId,
       stationName: st?.station_name || (resolvedStationId ? `Station #${resolvedStationId}` : "Unassigned Till"),
       callbackStationName:
@@ -646,26 +851,30 @@ export function enrichC2BTransactions({
       ageLabel: formatRelativeAge(eventIso),
       isStaleUnlinked,
       isLinked,
-      linkedSaleId: linkedSale?.sale_id ?? t.linked_sale_id,
-      linkedSaleReceipt: isSplitLink
-        ? `SPLIT (${splitAllocations.length}): ${splitAllocations.map((sp) => sp.saleIdNo).join(", ")}`
-        : creditorSettledPayment
-        ? `CREDIT-PMT #${creditorSettledPayment.credit_payment_id}`
-        : linkedSale?.sale_id_no ||
-          (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : t.is_linked ? "Linked via APK" : null),
+      linkedSaleId: linkedFuelSale?.sale_id ?? t.linked_sale_id,
+      linkedSaleReceipt:
+        splitAllocations.length > 1
+          ? `SPLIT (${splitAllocations.length}): ${splitAllocations.map((sp) => sp.saleIdNo).join(", ")}`
+          : isPartialSplit && primaryAlloc
+          ? `PARTIAL: ${primaryAlloc.saleIdNo} (+KES ${remainingKes.toLocaleString()} left)`
+          : creditorSettledPayment
+          ? `CREDIT-PMT #${creditorSettledPayment.credit_payment_id}`
+          : primaryAlloc?.saleIdNo ||
+            (t.linked_sale_id ? `SALE-#${t.linked_sale_id}` : t.is_linked ? "Linked via APK" : null),
       isSplitLink,
       splitAllocations,
       pumpId: primaryAlloc?.pumpId ?? null,
-      pumpName: isSplitLink ? uniquePumps.join(" + ") : primaryAlloc?.pumpName ?? null,
-      fuelName: isSplitLink ? uniqueFuels.join(" + ") : primaryAlloc?.fuelName ?? null,
+      pumpName: splitAllocations.length > 1 ? uniquePumps.join(" + ") : primaryAlloc?.pumpName ?? null,
+      fuelName: splitAllocations.length > 1 ? uniqueFuels.join(" + ") : primaryAlloc?.fuelName ?? null,
       fuelColor: primaryAlloc?.fuelColor ?? null,
-      litersSold: allLinkedSales.length > 0 ? totalSplitLiters : null,
+      litersSold: allLinkedFuelSales.length > 0 ? totalSplitLiters : null,
       pricePerLiter: primaryAlloc?.pricePerLiter ?? null,
       shiftId: primaryAlloc?.shiftId ?? null,
       shiftWindow: resolvedShiftWin.shiftWindow,
       shiftWindowLabel: resolvedShiftWin.shiftWindowLabel,
       attendantId: resolvedAttendantId,
-      attendantName: isSplitLink ? uniqueAttendants.join(" + ") : primaryAlloc?.attendantName ?? fallbackAttName,
+      attendantName:
+        splitAllocations.length > 1 ? uniqueAttendants.join(" + ") : primaryAlloc?.attendantName ?? fallbackAttName,
       linkedByName: t.linked_by ? userMap.get(t.linked_by) || `User #${t.linked_by}` : fallbackAttName,
       linkedAt: t.linked_at,
       matchedCreditor,

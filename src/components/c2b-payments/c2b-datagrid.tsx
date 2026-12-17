@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useMemo, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
@@ -11,7 +11,6 @@ import {
   ChevronRight,
   Copy,
   Download,
-  Eye,
   FileSpreadsheet,
   FileText,
   Fuel,
@@ -76,6 +75,16 @@ export function C2BMassiveDataGrid({
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [nowMs, setNowMs] = useState<number>(0)
+
+  useEffect(() => {
+    const init = setTimeout(() => setNowMs(Date.now()), 0)
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000)
+    return () => {
+      clearTimeout(init)
+      clearInterval(timer)
+    }
+  }, [items])
 
   const handleSort = (field: SortField) => {
     if (sortField === field) setSortAsc((v) => !v)
@@ -495,13 +504,21 @@ export function C2BMassiveDataGrid({
                               Account #{row.creditorSettledPayment.credit_customer_id}
                             </p>
                           </div>
-                        ) : row.isSplitLink && row.splitAllocations.length > 1 ? (
+                        ) : row.splitAllocations.length > 1 || row.isPartialSplit ? (
                           <div>
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-extrabold text-[10px]">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-extrabold text-[10px] border ${
+                                row.isPartialSplit && !row.isLinked
+                                  ? "bg-blue-50 text-blue-700 border-blue-200"
+                                  : "bg-indigo-50 text-indigo-700 border-indigo-200"
+                              }`}
+                            >
                               <GitBranch className="w-3 h-3" />
-                              SPLIT ({row.splitAllocations.length})
+                              {row.isPartialSplit && !row.isLinked
+                                ? `PARTIAL (${row.splitAllocations.length}) · ${formatCurrency(row.remainingKes)} LEFT`
+                                : `SPLIT (${row.splitAllocations.length})`}
                             </span>
-                            <p className="text-[10px] text-slate-600 font-semibold mt-0.5 truncate max-w-[170px]">
+                            <p className="text-[10px] text-slate-600 font-semibold mt-0.5 truncate max-w-[190px]">
                               {row.splitAllocations.map((a) => a.pumpName).join(" + ")}
                               {row.litersSold ? ` · ${Number(row.litersSold).toFixed(2)} L` : ""}
                             </p>
@@ -520,7 +537,7 @@ export function C2BMassiveDataGrid({
                         ) : row.matchedCreditor ? (
                           <span className="text-[10.5px] text-amber-700 font-bold">Office Debt / Split</span>
                         ) : (
-                          <span className="text-[10.5px] text-orange-600 font-bold">Assign Pump</span>
+                          <span className="text-[10.5px] text-orange-600 font-bold">Assign Pump / Lube / Gas</span>
                         )}
                       </td>
 
@@ -582,14 +599,19 @@ export function C2BMassiveDataGrid({
                             {row.isSplitLink ? `SPLIT (${row.splitAllocations.length}) · ` : ""}
                             {row.linkedSaleReceipt}
                           </span>
+                        ) : row.isPartialSplit && row.linkedSaleReceipt ? (
+                          <span className="inline-block px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold text-[10.5px]">
+                            {row.linkedSaleReceipt}
+                          </span>
                         ) : row.matchedCreditor ? (
                           <span className="text-[10.5px] text-amber-700 font-bold">Web Creditor Pending</span>
                         ) : (
                           <div>
                             <span className="text-[10.5px] text-orange-600 font-bold block">Needs POS Sale</span>
-                            {row.eventIso &&
+                            {nowMs > 0 &&
+                            row.eventIso &&
                             Number.isFinite(Date.parse(row.eventIso)) &&
-                            Date.now() - Date.parse(row.eventIso) > apkVisibilitySeconds * 1000 ? (
+                            nowMs - Date.parse(row.eventIso) > apkVisibilitySeconds * 1000 ? (
                               <span className="text-[9.5px] font-bold text-indigo-600">
                                 Hidden on APK (&gt;{Math.round(apkVisibilitySeconds)}s) · Web Only
                               </span>
@@ -627,6 +649,10 @@ export function C2BMassiveDataGrid({
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-800 border-amber-200">
                             <Landmark className="w-3 h-3" /> CREDITOR WEB ONLY
                           </span>
+                        ) : row.isPartialSplit ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-blue-50 text-blue-700 border-blue-200">
+                            <GitBranch className="w-3 h-3" /> PARTIAL ({formatCurrency(row.remainingKes)} LEFT)
+                          </span>
                         ) : (
                           <span
                             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -660,7 +686,13 @@ export function C2BMassiveDataGrid({
                             ) : (
                               <Link2 className="w-3 h-3" />
                             )}
-                            {row.isLinked ? "Audit / Undo" : row.matchedCreditor ? "Settle / Link" : "Link Pump"}
+                            {row.isLinked
+                              ? "Audit / Undo"
+                              : row.isPartialSplit
+                              ? "Finish Split"
+                              : row.matchedCreditor
+                              ? "Settle / Link"
+                              : "Link / Split"}
                           </button>
                           <button
                             type="button"

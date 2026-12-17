@@ -18,6 +18,16 @@ import type {
   EnrichedC2BTransaction,
 } from "@/components/c2b-payments/c2b-intelligence"
 
+export interface CreditReceiptItemLine {
+  label: string
+  sublabel?: string | null
+  qtyDisplay: string
+  rateStr: string
+  amount: number
+  vatTag: string
+  vatApplied?: boolean
+}
+
 export interface CreditReceiptDocumentData {
   receiptNo: string
   invoiceNo?: string
@@ -47,6 +57,7 @@ export interface CreditReceiptDocumentData {
   qtyPrecision?: number
   pricePerLiter: number
   totalAmount: number
+  extraLines?: CreditReceiptItemLine[]
   // VAT Configuration Override (auto-resolved from tax-settings when omitted)
   vatApplied?: boolean
   vatRatePct?: number
@@ -89,12 +100,50 @@ export function normalizeReceiptMethod(
 export function resolveReceiptVat(data: CreditReceiptDocumentData) {
   const cfg = loadTaxConfig()
   const category: TaxCategory = data.taxCategory || "fuel"
+  const ratePct =
+    typeof data.vatRatePct === "number" ? data.vatRatePct : cfg.vatRatePct
+
+  if (data.extraLines && data.extraLines.length > 0 && ratePct > 0) {
+    let totalGross = 0
+    let totalNet = 0
+    let totalVat = 0
+    let anyVatApplied = false
+    for (const ln of data.extraLines) {
+      const lnVat =
+        typeof ln.vatApplied === "boolean"
+          ? ln.vatApplied
+          : isVatEnabledForCategory(category, cfg)
+      const part = computeInclusiveVat(ln.amount, lnVat, ratePct)
+      totalGross += part.grossAmount
+      totalNet += part.netAmount
+      totalVat += part.vatAmount
+      if (part.isVatApplied) anyVatApplied = true
+    }
+    const unallocatedRem = Math.max(0, Number((data.totalAmount - totalGross).toFixed(2)))
+    if (unallocatedRem > 0.01) {
+      const remPart = computeInclusiveVat(unallocatedRem, false, ratePct)
+      totalGross += remPart.grossAmount
+      totalNet += remPart.netAmount
+    }
+    return {
+      cfg,
+      category,
+      breakdown: {
+        isVatApplied: anyVatApplied,
+        vatRatePct: ratePct,
+        grossAmount: Number(totalGross.toFixed(2)),
+        netAmount: Number(totalNet.toFixed(2)),
+        vatAmount: Number(totalVat.toFixed(2)),
+      },
+      kraPin: data.kraPin || cfg.kraPin || null,
+      companyName: data.companyName || cfg.companyDisplayName || "ALPHA ENERGY PETROLEUM GROUP",
+    }
+  }
+
   const applyVat =
     typeof data.vatApplied === "boolean"
       ? data.vatApplied
       : isVatEnabledForCategory(category, cfg)
-  const ratePct =
-    typeof data.vatRatePct === "number" ? data.vatRatePct : cfg.vatRatePct
   const breakdown = computeInclusiveVat(data.totalAmount, applyVat, ratePct)
   return {
     cfg,
@@ -270,6 +319,30 @@ export function buildReceiptDataFromC2B(
     ? false
     : isVatEnabledForCategory("fuel", cfg)
 
+  const splitLines: CreditReceiptItemLine[] | undefined =
+    txn.splitAllocations && txn.splitAllocations.length > 0
+      ? txn.splitAllocations.map((sp) => {
+          const catTax = isVatEnabledForCategory(sp.category, cfg)
+          const qtyDisp =
+            sp.category === "fuel"
+              ? `${Number(sp.litersSold || 0).toFixed(2)}L`
+              : `${sp.quantityUnits || 1}x`
+          const label =
+            sp.category === "fuel"
+              ? `${sp.fuelName} (${sp.pumpName})`
+              : sp.pumpName
+          return {
+            label,
+            sublabel: `${sp.attendantName} · ${sp.saleIdNo}`,
+            qtyDisplay: qtyDisp,
+            rateStr: sp.pricePerLiter > 0 ? formatExactPrice(sp.pricePerLiter) : "—",
+            amount: sp.amountKes,
+            vatTag: catTax ? `VAT ${cfg.vatRatePct}% Incl.` : "Exempt",
+            vatApplied: catTax,
+          }
+        })
+      : undefined
+
   return {
     receiptNo: receiptRef,
     invoiceNo: txn.receipt,
@@ -282,7 +355,7 @@ export function buildReceiptDataFromC2B(
     kraPin: cfg.kraPin || null,
     customerName: txn.matchedCreditor?.customer_name || txn.customerName || "M-Pesa Customer",
     customerPhone: txn.phoneDisplay || "—",
-    taxCategory: "fuel",
+    taxCategory: txn.splitAllocations?.[0]?.category || "fuel",
     vatApplied: applyFuelVat,
     pumpName: pumpDesc,
     fuelName: itemDesc,
@@ -291,6 +364,7 @@ export function buildReceiptDataFromC2B(
     qtyPrecision: liters > 0 ? 2 : 0,
     pricePerLiter: rate > 0 ? rate : amount,
     totalAmount: amount,
+    extraLines: splitLines,
     paymentMethod: "mpesa",
     mpesaCode: txn.receipt,
     paidAmount: amount,
@@ -688,6 +762,25 @@ export function printCreditThermalReceipt(
         </tr>
       </thead>
       <tbody>
+        ${
+          data.extraLines && data.extraLines.length > 0
+            ? data.extraLines
+                .map(
+                  (ln) => `
+        <tr>
+          <td>
+            <strong>${esc(ln.label)}</strong><br/>
+            <span style="font-size:9px;color:#3f3f46;">${
+              ln.sublabel ? `${esc(ln.sublabel)} · ` : ""
+            }${esc(ln.vatTag)}</span>
+          </td>
+          <td class="r mono">${esc(ln.qtyDisplay)}</td>
+          <td class="r mono">${esc(ln.rateStr)}</td>
+          <td class="r mono"><strong>${esc(money(ln.amount))}</strong></td>
+        </tr>`
+                )
+                .join("")
+            : `
         <tr>
           <td>
             <strong>${esc(data.fuelName)}</strong><br/>
@@ -696,7 +789,8 @@ export function printCreditThermalReceipt(
           <td class="r mono">${esc(qtyDisplay)}</td>
           <td class="r mono">${esc(rateStr)}</td>
           <td class="r mono"><strong>${esc(money(data.totalAmount))}</strong></td>
-        </tr>
+        </tr>`
+        }
       </tbody>
     </table>
 

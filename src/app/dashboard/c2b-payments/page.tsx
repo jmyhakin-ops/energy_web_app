@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Link from "next/link"
 import {
-  BarChart3,
   Building2,
   CheckCircle2,
   Clock,
@@ -12,14 +11,12 @@ import {
   FileText,
   Filter,
   Fuel,
-  GitBranch,
   Hash,
   Landmark,
   Link2Off,
   Moon,
   Printer,
   Radio,
-  Receipt,
   RefreshCw,
   RotateCcw,
   Search,
@@ -62,6 +59,10 @@ import {
   type C2BCreditCustomerMeta,
   type C2BCreditPaymentMeta,
   type C2BFuelTypeMeta,
+  type C2BGasMeta,
+  type C2BGasSaleMeta,
+  type C2BLubricantMeta,
+  type C2BLubricantSaleMeta,
   type C2BPumpMeta,
   type C2BSaleMeta,
   type C2BShiftDefMeta,
@@ -107,6 +108,10 @@ export default function C2BPaymentsPage() {
   const [shiftDefs, setShiftDefs] = useState<C2BShiftDefMeta[]>([])
   const [attendantAssignments, setAttendantAssignments] = useState<C2BAttendantAssignmentMeta[]>([])
   const [sales, setSales] = useState<C2BSaleMeta[]>([])
+  const [lubricants, setLubricants] = useState<C2BLubricantMeta[]>([])
+  const [gases, setGases] = useState<C2BGasMeta[]>([])
+  const [lubricantSales, setLubricantSales] = useState<C2BLubricantSaleMeta[]>([])
+  const [gasSales, setGasSales] = useState<C2BGasSaleMeta[]>([])
   const [users, setUsers] = useState<C2BUserMeta[]>([])
   const [creditors, setCreditors] = useState<C2BCreditCustomerMeta[]>([])
   const [creditPayments, setCreditPayments] = useState<C2BCreditPaymentMeta[]>([])
@@ -257,6 +262,10 @@ export default function C2BPaymentsPage() {
           credRes,
           credPayRes,
           shiftDefRes,
+          lubRes,
+          gasRes,
+          lubSalesRes,
+          gasSalesRes,
         ] = await Promise.all([
           isIsolatedTenant ? emptyPxRes : pxUnlinkedQ,
           isIsolatedTenant ? emptyPxRes : pxLinkedQ,
@@ -314,6 +323,26 @@ export default function C2BPaymentsPage() {
             .order("created_at", { ascending: false })
             .limit(1000),
           supabase.from("shifts").select("shift_id, shift_name").order("shift_id"),
+          supabase
+            .from("lubricants")
+            .select("lubricant_id, lubricant_name, lubricant_code, brand, selling_price, stock_quantity, color_code, is_active")
+            .eq("is_active", true)
+            .order("lubricant_name"),
+          supabase
+            .from("gases")
+            .select("gas_id, gas_name, gas_code, brand, weight_kg, sale_type, selling_price, stock_quantity, empty_cylinders, color_code, is_active")
+            .eq("is_active", true)
+            .order("gas_name"),
+          supabase
+            .from("lubricant_sales")
+            .select("sale_id, station_id, lubricant_id, attendant_id, quantity, unit_price, total_amount, payment_method, mpesa_receipt, sale_time, created_at")
+            .order("sale_id", { ascending: false })
+            .limit(800),
+          supabase
+            .from("gas_sales")
+            .select("sale_id, station_id, gas_id, attendant_id, quantity, unit_price, total_amount, payment_method, mpesa_receipt, sale_time, created_at")
+            .order("sale_id", { ascending: false })
+            .limit(800),
         ])
 
         const liveRows: C2BTransactionRaw[] = [
@@ -368,6 +397,10 @@ export default function C2BPaymentsPage() {
         setShiftDefs((shiftDefRes.data as C2BShiftDefMeta[]) || [])
         setAttendantAssignments((attAssignRes.data as C2BAttendantAssignmentMeta[]) || [])
         setSales((saleRes.data as C2BSaleMeta[]) || [])
+        setLubricants(!lubRes.error && lubRes.data ? (lubRes.data as C2BLubricantMeta[]) : [])
+        setGases(!gasRes.error && gasRes.data ? (gasRes.data as C2BGasMeta[]) : [])
+        setLubricantSales(!lubSalesRes.error && lubSalesRes.data ? (lubSalesRes.data as C2BLubricantSaleMeta[]) : [])
+        setGasSales(!gasSalesRes.error && gasSalesRes.data ? (gasSalesRes.data as C2BGasSaleMeta[]) : [])
         setUsers((usrRes.data as C2BUserMeta[]) || [])
         setCreditors((credRes.data as C2BCreditCustomerMeta[]) || [])
         setCreditPayments((credPayRes.data as C2BCreditPaymentMeta[]) || [])
@@ -402,7 +435,7 @@ export default function C2BPaymentsPage() {
     return () => clearInterval(interval)
   }, [livePoll, fetchData])
 
-  // Enrich callbacks with Station, Pump, Fuel, Shift, Attendant & Saved Creditor metadata
+  // Enrich callbacks with Station, Pump, Fuel, Lubes, Gases, Shift, Attendant & Saved Creditor metadata
   const enrichedAll = useMemo(
     () =>
       enrichC2BTransactions({
@@ -413,11 +446,30 @@ export default function C2BPaymentsPage() {
         shifts,
         shiftDefs,
         sales,
+        lubricants,
+        gases,
+        lubricantSales,
+        gasSales,
         users,
         creditors,
         creditPayments,
       }),
-    [rawTransactions, stations, pumps, fuelTypes, shifts, shiftDefs, sales, users, creditors, creditPayments]
+    [
+      rawTransactions,
+      stations,
+      pumps,
+      fuelTypes,
+      shifts,
+      shiftDefs,
+      sales,
+      lubricants,
+      gases,
+      lubricantSales,
+      gasSales,
+      users,
+      creditors,
+      creditPayments,
+    ]
   )
 
   // Keep open Inspector modal synced with live updates
@@ -434,8 +486,12 @@ export default function C2BPaymentsPage() {
       if (filterTill !== "" && t.stationId !== Number(filterTill) && t.raw.station_id !== Number(filterTill)) {
         return false
       }
-      if (filterAttendant !== "" && t.attendantId !== Number(filterAttendant)) {
-        return false
+      if (filterAttendant !== "") {
+        const targetAttId = Number(filterAttendant)
+        const matchesAtt =
+          t.attendantId === targetAttId ||
+          t.splitAllocations.some((sp) => sp.attendantId === targetAttId)
+        if (!matchesAtt) return false
       }
       if (filterShiftWindow !== "all" && t.shiftWindow !== filterShiftWindow) {
         return false
@@ -702,21 +758,170 @@ export default function C2BPaymentsPage() {
     return parseInt(latest.replace(/[^0-9]/g, ""), 10) || 0
   }
 
-  const handleCreateSaleAndLink = async (txn: EnrichedC2BTransaction, payload: CreateSaleLinkPayload) => {
-    const [{ shiftId, isClosed }, latestCount] = await Promise.all([
-      resolveOrOpenShift(payload),
-      getLatestReceiptCount(),
-    ])
-    const saved = await createPosSaleAndMarkLinked(txn, payload, shiftId, isClosed, latestCount + 1)
+  const insertLubricantSaleRow = async (
+    txn: EnrichedC2BTransaction,
+    payload: {
+      stationId: number
+      attendantId: number
+      lubricantId?: number | null
+      quantity?: number
+      unitPrice?: number
+    },
+    amountKes: number
+  ): Promise<{ saleId: number; saleIdNo: string; itemLabel: string }> => {
+    if (!supabase) throw new Error("Database not configured")
+    const lubId = Number(payload.lubricantId || 0)
+    if (!lubId) throw new Error("Select a valid lubricant product")
+    const qty = Math.max(1, Number(payload.quantity || 1))
 
+    const { data: liveLub, error: lubFetchErr } = await supabase
+      .from("lubricants")
+      .select("lubricant_id, lubricant_name, selling_price, stock_quantity")
+      .eq("lubricant_id", lubId)
+      .single()
+
+    if (lubFetchErr || !liveLub) throw lubFetchErr || new Error("Lubricant item not found")
+    if (Number(liveLub.stock_quantity || 0) < qty) {
+      throw new Error(
+        `Insufficient stock for ${liveLub.lubricant_name}: ${liveLub.stock_quantity} left (need ${qty})`
+      )
+    }
+
+    const unitPrice = Number(liveLub.selling_price || payload.unitPrice || amountKes / qty)
+    const nowIso = new Date().toISOString()
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from("lubricant_sales")
+      .insert({
+        station_id: payload.stationId || null,
+        lubricant_id: lubId,
+        attendant_id: payload.attendantId,
+        quantity: qty,
+        unit_price: unitPrice,
+        total_amount: amountKes,
+        payment_method: "mpesa",
+        mpesa_receipt: txn.receipt.slice(0, 60),
+        sale_time: nowIso,
+      })
+      .select("sale_id")
+      .single()
+
+    if (insertErr || !inserted) {
+      throw insertErr || new Error(`Failed to record lubricant sale for ${liveLub.lubricant_name}`)
+    }
+
+    const nextStock = Math.max(0, Number(liveLub.stock_quantity || 0) - qty)
+    await supabase
+      .from("lubricants")
+      .update({ stock_quantity: nextStock, updated_at: nowIso })
+      .eq("lubricant_id", lubId)
+
+    return {
+      saleId: Number(inserted.sale_id),
+      saleIdNo: `LUBE-#${inserted.sale_id}`,
+      itemLabel: `${qty}× ${liveLub.lubricant_name}`,
+    }
+  }
+
+  const insertGasSaleRow = async (
+    txn: EnrichedC2BTransaction,
+    payload: {
+      stationId: number
+      attendantId: number
+      gasId?: number | null
+      quantity?: number
+      unitPrice?: number
+    },
+    amountKes: number
+  ): Promise<{ saleId: number; saleIdNo: string; itemLabel: string }> => {
+    if (!supabase) throw new Error("Database not configured")
+    const gasId = Number(payload.gasId || 0)
+    if (!gasId) throw new Error("Select a valid LPG Gas product")
+    const qty = Math.max(1, Number(payload.quantity || 1))
+
+    const { data: liveGas, error: gasFetchErr } = await supabase
+      .from("gases")
+      .select("gas_id, gas_name, sale_type, selling_price, stock_quantity, empty_cylinders")
+      .eq("gas_id", gasId)
+      .single()
+
+    if (gasFetchErr || !liveGas) throw gasFetchErr || new Error("LPG Gas product not found")
+    if (Number(liveGas.stock_quantity || 0) < qty) {
+      throw new Error(
+        `Insufficient stock for ${liveGas.gas_name}: ${liveGas.stock_quantity} left (need ${qty})`
+      )
+    }
+
+    const unitPrice = Number(liveGas.selling_price || payload.unitPrice || amountKes / qty)
+    const nowIso = new Date().toISOString()
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from("gas_sales")
+      .insert({
+        station_id: payload.stationId || null,
+        gas_id: gasId,
+        attendant_id: payload.attendantId,
+        quantity: qty,
+        unit_price: unitPrice,
+        total_amount: amountKes,
+        payment_method: "mpesa",
+        mpesa_receipt: txn.receipt.slice(0, 60),
+        sale_time: nowIso,
+      })
+      .select("sale_id")
+      .single()
+
+    if (insertErr || !inserted) {
+      throw insertErr || new Error(`Failed to record LPG Gas sale for ${liveGas.gas_name}`)
+    }
+
+    const nextStock = Math.max(0, Number(liveGas.stock_quantity || 0) - qty)
+    const isRefill = String(liveGas.sale_type || "").toLowerCase() === "refill"
+    const nextEmpties = isRefill ? Number(liveGas.empty_cylinders || 0) + qty : Number(liveGas.empty_cylinders || 0)
+    await supabase
+      .from("gases")
+      .update({ stock_quantity: nextStock, empty_cylinders: nextEmpties, updated_at: nowIso })
+      .eq("gas_id", gasId)
+
+    return {
+      saleId: Number(inserted.sale_id),
+      saleIdNo: `GAS-#${inserted.sale_id}`,
+      itemLabel: `${qty}× ${liveGas.gas_name}`,
+    }
+  }
+
+  const handleCreateSaleAndLink = async (txn: EnrichedC2BTransaction, payload: CreateSaleLinkPayload) => {
+    const category = payload.category || "fuel"
     const stationLabel = stations.find((s) => s.station_id === payload.stationId)?.station_name || "Station"
-    const pumpLabel = pumps.find((p) => p.pump_id === payload.pumpId)?.pump_name || "Pump"
     const attLabel = users.find((u) => u.user_id === payload.attendantId)?.full_name || "Attendant"
 
-    toast.success(
-      "POS Sale Created & C2B Linked",
-      `${saved.saleIdNo} (${txn.receipt}) saved → ${stationLabel} · ${pumpLabel} · ${attLabel}`
-    )
+    if (category === "lubes") {
+      const saved = await insertLubricantSaleRow(txn, payload, txn.amountKes)
+      await markC2BReceiptLinked(txn, { linkedSaleId: null, linkedBy: payload.attendantId })
+      toast.success(
+        "Lubricant Sale & C2B Linked",
+        `${saved.saleIdNo} (${txn.receipt}) saved → ${stationLabel} · ${saved.itemLabel} · ${attLabel}`
+      )
+    } else if (category === "gases") {
+      const saved = await insertGasSaleRow(txn, payload, txn.amountKes)
+      await markC2BReceiptLinked(txn, { linkedSaleId: null, linkedBy: payload.attendantId })
+      toast.success(
+        "LPG Gas Sale & C2B Linked",
+        `${saved.saleIdNo} (${txn.receipt}) saved → ${stationLabel} · ${saved.itemLabel} · ${attLabel}`
+      )
+    } else {
+      const [{ shiftId, isClosed }, latestCount] = await Promise.all([
+        resolveOrOpenShift(payload),
+        getLatestReceiptCount(),
+      ])
+      const saved = await createPosSaleAndMarkLinked(txn, payload, shiftId, isClosed, latestCount + 1)
+      const pumpLabel = pumps.find((p) => p.pump_id === payload.pumpId)?.pump_name || "Pump"
+      toast.success(
+        "POS Sale Created & C2B Linked",
+        `${saved.saleIdNo} (${txn.receipt}) saved → ${stationLabel} · ${pumpLabel} · ${attLabel}`
+      )
+    }
+
     setRelinkHintsByReceipt((prev) => {
       const next = { ...prev }
       delete next[txn.receipt]
@@ -727,49 +932,59 @@ export default function C2BPaymentsPage() {
 
   const handleSplitCreateAndLink = async (txn: EnrichedC2BTransaction, splits: SplitAllocationInput[]) => {
     if (!supabase) throw new Error("Database not configured")
-    if (splits.length < 1) throw new Error("Add at least one pump allocation")
+    if (splits.length < 1) throw new Error("Add at least one split allocation (Fuel, Lubes, or Gas)")
 
     const latestCount = await getLatestReceiptCount()
     let nextNum = latestCount + 1
-    let firstSaleId: number | null = null
+    let firstFuelSaleId: number | null = null
     let firstAttendantId: number | null = null
     const openedShiftCache = new Map<string, { shiftId: number; isClosed: boolean }>()
     const summaryParts: string[] = []
 
     for (const row of splits) {
-      const cacheKey = `${row.pumpId}-${row.attendantId}-${row.shiftOption}`
-      let shiftInfo = openedShiftCache.get(cacheKey)
-      if (!shiftInfo) {
-        shiftInfo = await resolveOrOpenShift(row)
-        openedShiftCache.set(cacheKey, shiftInfo)
-      }
-
-      const saved = await insertPosSaleRow(
-        txn,
-        row,
-        row.amountKes,
-        shiftInfo.shiftId,
-        shiftInfo.isClosed,
-        nextNum
-      )
-      nextNum = saved.usedReceiptNum + 1
-      if (firstSaleId === null) firstSaleId = saved.saleId
-      if (firstAttendantId === null) firstAttendantId = row.attendantId
-
-      const pumpLabel = pumps.find((p) => p.pump_id === row.pumpId)?.pump_name || "Pump"
       const attLabel = users.find((u) => u.user_id === row.attendantId)?.full_name || "Attendant"
-      summaryParts.push(`${pumpLabel} (${attLabel}: ${formatCurrency(row.amountKes)})`)
+      if (firstAttendantId === null && row.attendantId > 0) firstAttendantId = row.attendantId
+
+      if (row.category === "lubes") {
+        const saved = await insertLubricantSaleRow(txn, row, row.amountKes)
+        summaryParts.push(`${saved.itemLabel} (${attLabel}: ${formatCurrency(row.amountKes)})`)
+      } else if (row.category === "gases") {
+        const saved = await insertGasSaleRow(txn, row, row.amountKes)
+        summaryParts.push(`${saved.itemLabel} (${attLabel}: ${formatCurrency(row.amountKes)})`)
+      } else {
+        const cacheKey = `${row.pumpId}-${row.attendantId}-${row.shiftOption}`
+        let shiftInfo = openedShiftCache.get(cacheKey)
+        if (!shiftInfo) {
+          shiftInfo = await resolveOrOpenShift(row)
+          openedShiftCache.set(cacheKey, shiftInfo)
+        }
+
+        const saved = await insertPosSaleRow(
+          txn,
+          row,
+          row.amountKes,
+          shiftInfo.shiftId,
+          shiftInfo.isClosed,
+          nextNum
+        )
+        nextNum = saved.usedReceiptNum + 1
+        if (firstFuelSaleId === null) firstFuelSaleId = saved.saleId
+
+        const pumpLabel = pumps.find((p) => p.pump_id === row.pumpId)?.pump_name || "Pump"
+        summaryParts.push(`${pumpLabel} (${attLabel}: ${formatCurrency(row.amountKes)})`)
+      }
     }
 
-    await markC2BReceiptLinked(txn, { linkedSaleId: firstSaleId, linkedBy: firstAttendantId })
+    await markC2BReceiptLinked(txn, { linkedSaleId: firstFuelSaleId, linkedBy: firstAttendantId })
     setRelinkHintsByReceipt((prev) => {
       const next = { ...prev }
       delete next[txn.receipt]
       return next
     })
 
+    const totalLineCount = (txn.splitAllocations?.length || 0) + splits.length
     toast.success(
-      `Split Payment Linked (${splits.length} Receipts)`,
+      `Split Payment Linked (${splits.length} New · ${totalLineCount} Total Sharing ${txn.receipt})`,
       `${txn.receipt} split across ${summaryParts.join(" · ")}`
     )
     await fetchData(true)
@@ -927,13 +1142,18 @@ export default function C2BPaymentsPage() {
 
   const handleReassignSameShift = async (
     txn: EnrichedC2BTransaction,
-    updates: { saleId: number; newAttendantId: number; shiftId: number | null }[]
+    updates: {
+      saleId: number
+      sourceTable: "sales" | "lubricant_sales" | "gas_sales"
+      newAttendantId: number
+      shiftId: number | null
+    }[]
   ) => {
     if (!supabase) throw new Error("Database not configured")
     for (const item of updates) {
       if (!item.saleId || !item.newAttendantId) continue
       const { error: updErr } = await supabase
-        .from("sales")
+        .from(item.sourceTable)
         .update({ attendant_id: item.newAttendantId })
         .eq("sale_id", item.saleId)
       if (updErr) throw updErr
@@ -949,8 +1169,8 @@ export default function C2BPaymentsPage() {
     const firstAttName =
       users.find((u) => u.user_id === updates[0]?.newAttendantId)?.full_name || "New Attendant"
     toast.success(
-      "Same-Shift Attendant Reassigned",
-      `${txn.receipt} reassigned on Shift #${updates[0]?.shiftId ?? "—"} → ${firstAttName}`
+      "Attendant Attribution Reassigned",
+      `${txn.receipt} (${updates.length} allocation${updates.length > 1 ? "s" : ""}) reassigned → ${firstAttName}`
     )
     await fetchData(true)
   }
@@ -983,7 +1203,7 @@ export default function C2BPaymentsPage() {
         }
       }
 
-      // 2. Capture Same-Shift Provision hint & reverse POS sales + any closed shift sums
+      // 2. Capture Same-Shift Provision hint & reverse Fuel + Lubricant + LPG Gas allocations
       const allocations = txn.splitAllocations || []
       const primaryShiftId = allocations.find((a) => a.shiftId)?.shiftId ?? txn.shiftId
       if (primaryShiftId) {
@@ -998,17 +1218,20 @@ export default function C2BPaymentsPage() {
         }))
       }
 
-      const saleIdsToDelete = Array.from(
+      const fuelSaleIdsToDelete = Array.from(
         new Set(
           [
-            ...allocations.map((a) => a.saleId),
+            ...allocations.filter((a) => a.sourceTable === "sales").map((a) => a.saleId),
             ...(txn.linkedSaleId ? [txn.linkedSaleId] : []),
           ].filter((id): id is number => Boolean(id && id > 0))
         )
       )
 
+      const lubAllocs = allocations.filter((a) => a.sourceTable === "lubricant_sales")
+      const gasAllocs = allocations.filter((a) => a.sourceTable === "gas_sales")
+
       for (const alloc of allocations) {
-        if (alloc.isShiftClosed && alloc.shiftId) {
+        if (alloc.sourceTable === "sales" && alloc.isShiftClosed && alloc.shiftId) {
           const { data: shiftNow } = await supabase
             .from("pump_shifts")
             .select("mpesa_sales, total_sales, total_liters")
@@ -1028,9 +1251,64 @@ export default function C2BPaymentsPage() {
         }
       }
 
-      if (saleIdsToDelete.length > 0) {
-        const { error: delSaleErr } = await supabase.from("sales").delete().in("sale_id", saleIdsToDelete)
+      if (fuelSaleIdsToDelete.length > 0) {
+        const { error: delSaleErr } = await supabase.from("sales").delete().in("sale_id", fuelSaleIdsToDelete)
         if (delSaleErr) throw delSaleErr
+      }
+
+      if (lubAllocs.length > 0) {
+        const lubIds = lubAllocs.map((a) => a.saleId)
+        const { error: delLubErr } = await supabase.from("lubricant_sales").delete().in("sale_id", lubIds)
+        if (delLubErr) throw delLubErr
+        // Restore stock_quantity cleanly
+        for (const a of lubAllocs) {
+          if (a.itemId && (a.quantityUnits || 0) > 0) {
+            const { data: liveLub } = await supabase
+              .from("lubricants")
+              .select("stock_quantity")
+              .eq("lubricant_id", a.itemId)
+              .single()
+            if (liveLub) {
+              await supabase
+                .from("lubricants")
+                .update({
+                  stock_quantity: Number(liveLub.stock_quantity || 0) + Number(a.quantityUnits || 0),
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("lubricant_id", a.itemId)
+            }
+          }
+        }
+      }
+
+      if (gasAllocs.length > 0) {
+        const gasIds = gasAllocs.map((a) => a.saleId)
+        const { error: delGasErr } = await supabase.from("gas_sales").delete().in("sale_id", gasIds)
+        if (delGasErr) throw delGasErr
+        // Restore stock_quantity & empty_cylinders cleanly
+        for (const a of gasAllocs) {
+          if (a.itemId && (a.quantityUnits || 0) > 0) {
+            const { data: liveGas } = await supabase
+              .from("gases")
+              .select("stock_quantity, empty_cylinders, sale_type")
+              .eq("gas_id", a.itemId)
+              .single()
+            if (liveGas) {
+              const qty = Number(a.quantityUnits || 0)
+              const isRefill = String(liveGas.sale_type || "").toLowerCase() === "refill"
+              await supabase
+                .from("gases")
+                .update({
+                  stock_quantity: Number(liveGas.stock_quantity || 0) + qty,
+                  empty_cylinders: isRefill
+                    ? Math.max(0, Number(liveGas.empty_cylinders || 0) - qty)
+                    : Number(liveGas.empty_cylinders || 0),
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("gas_id", a.itemId)
+            }
+          }
+        }
       }
 
       // 3. Reset C2B transaction flags (skip legacy pxcda host on isolated customer schemas)
@@ -1046,11 +1324,12 @@ export default function C2BPaymentsPage() {
         .update({ is_linked: false, linked_sale_id: null, linked_at: null, linked_by: null })
         .eq("mpesa_receipt", txn.receipt)
 
+      const reversedCount = fuelSaleIdsToDelete.length + lubAllocs.length + gasAllocs.length
       toast.success(
-        "C2B Link Undone · Same-Shift Ready",
+        "C2B Link Undone · Stock & Shifts Restored",
         primaryShiftId
-          ? `${txn.receipt} reversed (${saleIdsToDelete.length} POS sale(s)) — Shift #${primaryShiftId} preserved for reassignment`
-          : `${txn.receipt} returned to Unlinked Queue`
+          ? `${txn.receipt} reversed (${reversedCount} sale(s)) — Shift #${primaryShiftId} preserved for reassignment`
+          : `${txn.receipt} returned to Unlinked Queue (${reversedCount} allocation(s) reversed)`
       )
       await fetchData(true)
     } catch (err) {
@@ -1354,8 +1633,8 @@ export default function C2BPaymentsPage() {
                   onChange={(e) => setApkMinutesDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
-                      e.currentTarget.nextElementSibling?.nextElementSibling &&
-                        (e.currentTarget.nextElementSibling.nextElementSibling as HTMLButtonElement).click()
+                      const btn = e.currentTarget.nextElementSibling?.nextElementSibling
+                      if (btn instanceof HTMLButtonElement) btn.click()
                     }
                   }}
                   className="w-14 px-1.5 py-0.5 rounded-lg bg-white border border-blue-200 font-mono font-extrabold text-blue-900 text-center outline-none focus:border-blue-500"
@@ -1762,6 +2041,8 @@ export default function C2BPaymentsPage() {
         stations={stations}
         pumps={pumps}
         fuelTypes={fuelTypes}
+        lubricants={lubricants}
+        gases={gases}
         shifts={shifts}
         users={users}
         attendantAssignments={attendantAssignments}
