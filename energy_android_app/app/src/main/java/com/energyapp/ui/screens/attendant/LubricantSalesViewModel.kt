@@ -11,10 +11,16 @@ import com.energyapp.data.remote.LubricantResponse
 import com.energyapp.data.remote.LubricantSaleResponse
 import com.energyapp.data.remote.SupabaseApiService
 import com.energyapp.data.remote.models.StationResponse
+import com.energyapp.util.BluetoothPrinterDevice
 import com.energyapp.util.C2BNotificationTracker
 import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.PosSoundPlayer
 import com.energyapp.util.PreferencesManager
+import com.energyapp.util.PrinterUiState
+import com.energyapp.util.ReceiptTaxCategory
+import com.energyapp.util.ThermalPrinterManager
+import com.energyapp.util.ThermalReceiptData
+import com.energyapp.util.ThermalReceiptLine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -73,7 +79,9 @@ data class LubricantSalesUiState(
     val assignedStationId: Int = 1,
     val assignedStationName: String = "",
     val assignedMpesaTill: String = "",
-    val assignedMpesaShortcode: String = ""
+    val assignedMpesaShortcode: String = "",
+    val pendingPrintAfterReconcile: Boolean = false,
+    val printer: PrinterUiState = PrinterUiState()
 ) {
     val cartTotalAmount: Double get() = cartItems.sumOf { it.lineTotal }
     val cartTotalUnits: Int get() = cartItems.sumOf { it.quantity }
@@ -83,7 +91,8 @@ data class LubricantSalesUiState(
 class LubricantSalesViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val supabaseApiService: SupabaseApiService,
-    private val preferencesManager: PreferencesManager
+    private val preferencesManager: PreferencesManager,
+    private val thermalPrinterManager: ThermalPrinterManager
 ) : ViewModel() {
 
     private val TAG = "LubricantSalesVM"
@@ -127,7 +136,13 @@ class LubricantSalesViewModel @Inject constructor(
 
     fun loadInitialData() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    error = null,
+                    printer = it.printer.copy(savedPrinterName = thermalPrinterManager.getSavedPrinterName())
+                )
+            }
             try {
                 if (userId > 0) {
                     val assignment = supabaseApiService.getUserStationAssignment(userId).getOrNull()
@@ -348,25 +363,29 @@ class LubricantSalesViewModel @Inject constructor(
     /**
      * One-tap M-Pesa C2B linking for the active Lubricant Cart (supports 1 or multiple SKUs).
      */
-    fun selectC2BTransaction(tx: C2BTransactionResponse?) {
+    fun selectC2BTransaction(tx: C2BTransactionResponse?, print58mmAfter: Boolean = false) {
         if (tx == null) {
-            _uiState.update { it.copy(selectedC2BTransaction = null, pendingC2BReconciliation = null) }
+            _uiState.update { it.copy(selectedC2BTransaction = null, pendingC2BReconciliation = null, pendingPrintAfterReconcile = false) }
             return
         }
-        tryLinkOrPromptReconciliation(tx)
+        tryLinkOrPromptReconciliation(tx, print58mmAfter)
     }
 
-    fun linkC2BPaymentToCart() {
+    fun selectAndPrintC2BTransaction(tx: C2BTransactionResponse) {
+        tryLinkOrPromptReconciliation(tx, print58mmAfter = true)
+    }
+
+    fun linkC2BPaymentToCart(print58mmAfter: Boolean = false) {
         val c2b = _uiState.value.selectedC2BTransaction ?: run {
             _uiState.update {
                 it.copy(error = "M-Pesa C2B is default: tap LINK on an M-Pesa Till payment above to pay, or switch toggle to Cash Sale")
             }
             return
         }
-        tryLinkOrPromptReconciliation(c2b)
+        tryLinkOrPromptReconciliation(c2b, print58mmAfter)
     }
 
-    private fun tryLinkOrPromptReconciliation(c2b: C2BTransactionResponse) {
+    private fun tryLinkOrPromptReconciliation(c2b: C2BTransactionResponse, print58mmAfter: Boolean) {
         val state = _uiState.value
         if (state.cartItems.isEmpty()) {
             _uiState.update {
@@ -376,8 +395,20 @@ class LubricantSalesViewModel @Inject constructor(
         }
         val cartTotal = state.cartTotalAmount
         if (abs(c2b.amount - cartTotal) < 0.01) {
-            _uiState.update { it.copy(selectedC2BTransaction = c2b, pendingC2BReconciliation = null, error = null) }
-            submitCartSale(paymentMethod = "mpesa", c2b = c2b, includeCashSplitBalance = false)
+            _uiState.update {
+                it.copy(
+                    selectedC2BTransaction = c2b,
+                    pendingC2BReconciliation = null,
+                    pendingPrintAfterReconcile = false,
+                    error = null
+                )
+            }
+            submitCartSale(
+                paymentMethod = "mpesa",
+                c2b = c2b,
+                includeCashSplitBalance = false,
+                print58mmAfter = print58mmAfter
+            )
         } else {
             _uiState.update {
                 it.copy(
@@ -387,6 +418,7 @@ class LubricantSalesViewModel @Inject constructor(
                         cartTotal = cartTotal,
                         mpesaAmount = c2b.amount
                     ),
+                    pendingPrintAfterReconcile = print58mmAfter,
                     error = null
                 )
             }
@@ -395,15 +427,17 @@ class LubricantSalesViewModel @Inject constructor(
 
     fun confirmSplitMpesaPlusCash() {
         val pending = _uiState.value.pendingC2BReconciliation ?: return
+        val printAfter = _uiState.value.pendingPrintAfterReconcile
         if (!pending.isUnderpayment) {
             dismissPendingC2BReconciliation()
             return
         }
-        _uiState.update { it.copy(pendingC2BReconciliation = null) }
+        _uiState.update { it.copy(pendingC2BReconciliation = null, pendingPrintAfterReconcile = false) }
         submitCartSale(
             paymentMethod = "mpesa",
             c2b = pending.transaction,
-            includeCashSplitBalance = true
+            includeCashSplitBalance = true,
+            print58mmAfter = printAfter
         )
     }
 
@@ -411,12 +445,13 @@ class LubricantSalesViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 pendingC2BReconciliation = null,
-                selectedC2BTransaction = null
+                selectedC2BTransaction = null,
+                pendingPrintAfterReconcile = false
             )
         }
     }
 
-    fun recordCashCartSale() {
+    fun recordCashCartSale(print58mmAfter: Boolean = false) {
         val state = _uiState.value
         if (!state.isCashMode) {
             _uiState.update {
@@ -424,7 +459,12 @@ class LubricantSalesViewModel @Inject constructor(
             }
             return
         }
-        submitCartSale(paymentMethod = "cash", c2b = null, includeCashSplitBalance = false)
+        submitCartSale(
+            paymentMethod = "cash",
+            c2b = null,
+            includeCashSplitBalance = false,
+            print58mmAfter = print58mmAfter
+        )
     }
 
     private fun allocateCartLines(
@@ -497,7 +537,8 @@ class LubricantSalesViewModel @Inject constructor(
     private fun submitCartSale(
         paymentMethod: String,
         c2b: C2BTransactionResponse?,
-        includeCashSplitBalance: Boolean
+        includeCashSplitBalance: Boolean,
+        print58mmAfter: Boolean = false
     ) {
         val state = _uiState.value
         if (state.cartItems.isEmpty()) {
@@ -542,6 +583,39 @@ class LubricantSalesViewModel @Inject constructor(
                     "$code: $stock left"
                 }
                 val saleRef = "LUBE-${outcome.firstSaleId ?: System.currentTimeMillis().toString().takeLast(4)}"
+                val station = cachedStations.firstOrNull { it.stationId == state.assignedStationId }
+                val address = listOfNotNull(station?.physicalAddress?.takeIf { it.isNotBlank() }, station?.city?.takeIf { it.isNotBlank() })
+                    .joinToString(", ")
+                val receiptPayload = ThermalReceiptData(
+                    receiptNumber = saleRef,
+                    stationName = state.assignedStationName.ifBlank { station?.stationName ?: "ALPHA ENERGY STATION" },
+                    stationCode = station?.stationCode.orEmpty(),
+                    stationAddress = address,
+                    stationPhone = station?.stationPhone?.trim().orEmpty(),
+                    mpesaTill = state.assignedMpesaTill.ifBlank { state.assignedMpesaShortcode },
+                    attendantName = state.loggedInUserName.ifBlank { "Attendant #${state.loggedInUserId}" },
+                    pumpOrCounterLabel = "Lubricants Counter",
+                    paymentMethodLabel = when {
+                        c2b != null && includeCashSplitBalance -> "M-PESA + CASH"
+                        c2b != null -> "M-PESA (C2B)"
+                        else -> "CASH"
+                    },
+                    isMpesaSale = c2b != null,
+                    mpesaReceiptCode = c2b?.mpesaReceipt,
+                    customerName = c2b?.customerName?.takeIf { it.isNotBlank() } ?: c2b?.maskedPhone ?: "Walk-in Customer",
+                    items = state.cartItems.map { item ->
+                        ThermalReceiptLine(
+                            name = item.lubricant.lubricantName,
+                            quantityText = "${item.quantity}x",
+                            unitPrice = item.lubricant.sellingPrice,
+                            lineTotal = item.lineTotal
+                        )
+                    },
+                    totalAmount = totalSoldAmount,
+                    cashSupplementAmount = cashBalanceAmount,
+                    mpesaPaidAmount = c2b?.amount ?: 0.0,
+                    taxCategory = ReceiptTaxCategory.LUBES
+                )
                 val msg = when {
                     c2b != null && includeCashSplitBalance ->
                         "Split M-Pesa + Cash Recorded!\n$summaryNames\nM-Pesa: KES ${String.format(Locale.US, "%,.0f", c2b.amount)} (${c2b.mpesaReceipt})\nCash Balance: KES ${String.format(Locale.US, "%,.0f", cashBalanceAmount)}\nCart Total: KES ${String.format(Locale.US, "%,.0f", totalSoldAmount)}\n$stockSummary"
@@ -561,12 +635,17 @@ class LubricantSalesViewModel @Inject constructor(
                         cartItems = emptyList(),
                         selectedC2BTransaction = null,
                         pendingC2BReconciliation = null,
+                        pendingPrintAfterReconcile = false,
                         isCashMode = false, // Always revert to M-Pesa C2B default after checkout
                         successMessage = msg,
                         lastMpesaReceipt = c2b?.mpesaReceipt,
                         lastSaleRef = saleRef,
-                        lastPaymentMethod = pMethodEnum
+                        lastPaymentMethod = pMethodEnum,
+                        printer = prev.printer.copy(lastPrintableReceipt = receiptPayload)
                     )
+                }
+                if (print58mmAfter) {
+                    trigger58mmPrint(receiptPayload)
                 }
                 loadInitialData()
             } else {
@@ -582,5 +661,98 @@ class LubricantSalesViewModel @Inject constructor(
 
     fun clearMessages() {
         _uiState.update { it.copy(error = null, successMessage = null) }
+    }
+
+    // ==================== P58E 58mm PRINTING ====================
+
+    fun requiredBluetoothPermissions(): Array<String> = thermalPrinterManager.requiredBluetoothPermissions()
+
+    fun reprintLastReceipt58mm() {
+        val receipt = _uiState.value.printer.lastPrintableReceipt ?: return
+        trigger58mmPrint(receipt)
+    }
+
+    private fun trigger58mmPrint(receipt: ThermalReceiptData, overrideAddress: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(printer = it.printer.copy(isPrintingReceipt = true, statusMessage = "Printing 58mm on P58E...", statusIsError = false)) }
+            val nextPrinter = thermalPrinterManager.executePrint(_uiState.value.printer, receipt, overrideAddress)
+            _uiState.update { it.copy(printer = nextPrinter) }
+        }
+    }
+
+    fun openPrinterPicker() {
+        _uiState.update { it.copy(printer = thermalPrinterManager.openPickerState(it.printer)) }
+    }
+
+    fun refreshPairedPrinters() {
+        _uiState.update { it.copy(printer = thermalPrinterManager.refreshPickerState(it.printer)) }
+    }
+
+    fun closePrinterPicker() {
+        _uiState.update { it.copy(printer = it.printer.copy(showPickerDialog = false, pendingReceipt = null)) }
+    }
+
+    fun selectPrinterAndPrint(device: BluetoothPrinterDevice) {
+        thermalPrinterManager.savePrinter(device.address, device.name)
+        val pending = _uiState.value.printer.pendingReceipt
+        _uiState.update {
+            it.copy(
+                printer = it.printer.copy(
+                    savedPrinterName = device.name,
+                    pairedPrinters = thermalPrinterManager.getPairedPrinters().getOrElse { _uiState.value.printer.pairedPrinters }
+                )
+            )
+        }
+        if (pending != null) {
+            trigger58mmPrint(pending, device.address)
+        } else {
+            _uiState.update {
+                it.copy(printer = it.printer.copy(statusMessage = "Default P58E printer: ${device.name}", statusIsError = false, showPickerDialog = false))
+            }
+        }
+    }
+
+    fun testPrintP58E() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(printer = it.printer.copy(isPrintingReceipt = true)) }
+            val nextPrinter = thermalPrinterManager.executeTestPrint(_uiState.value.printer, _uiState.value.assignedStationName)
+            _uiState.update { it.copy(printer = nextPrinter) }
+        }
+    }
+
+    fun clearSavedPrinter() {
+        thermalPrinterManager.clearSavedPrinter()
+        _uiState.update {
+            it.copy(
+                printer = it.printer.copy(
+                    savedPrinterName = null,
+                    pairedPrinters = thermalPrinterManager.getPairedPrinters().getOrElse { emptyList() },
+                    statusMessage = "Saved printer cleared.",
+                    statusIsError = false
+                )
+            )
+        }
+    }
+
+    fun dismissPrinterStatus() {
+        _uiState.update { it.copy(printer = it.printer.copy(statusMessage = null, statusIsError = false)) }
+    }
+
+    fun onBluetoothPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(printer = it.printer.copy(needsBluetoothPermission = false)) }
+        if (granted) {
+            val pending = _uiState.value.printer.pendingReceipt
+            if (pending != null) trigger58mmPrint(pending) else openPrinterPicker()
+        } else {
+            _uiState.update {
+                it.copy(
+                    printer = it.printer.copy(
+                        pendingReceipt = null,
+                        statusMessage = "Bluetooth permission required for P58E 58mm printing.",
+                        statusIsError = true
+                    )
+                )
+            }
+        }
     }
 }

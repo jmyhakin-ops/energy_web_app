@@ -1,6 +1,9 @@
 package com.energyapp.ui.screens.attendant
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -80,6 +83,19 @@ fun SalesScreen(
     val coroutineScope = rememberCoroutineScope()
     var pumpExpandTrigger by remember { mutableIntStateOf(0) }
 
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.all { it }
+        viewModel.onBluetoothPermissionResult(allGranted)
+    }
+
+    LaunchedEffect(uiState.needsBluetoothPermission) {
+        if (uiState.needsBluetoothPermission) {
+            bluetoothPermissionLauncher.launch(viewModel.requiredBluetoothPermissions())
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -144,7 +160,7 @@ fun SalesScreen(
                         onPumpSelect = { viewModel.selectPump(it) }
                     )
 
-                    // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
+                    // 2. Live M-Pesa Till Header Strip + Direct LINK & 58mm Print Cards
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = uiState.selectedC2BTransaction,
@@ -152,9 +168,10 @@ fun SalesScreen(
                         error = uiState.c2bError,
                         onTransactionSelect = viewModel::selectC2BTransaction,
                         onRefresh = viewModel::refreshC2BTransactions,
-                        onLinkPayment = viewModel::linkC2BPayment,
+                        onLinkPayment = { viewModel.linkC2BPayment(print58mmAfter = false) },
                         isProcessing = uiState.isProcessing,
-                        tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode }
+                        tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
+                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) }
                     )
 
                     // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets + Cash Denominations (+5..+200)
@@ -184,25 +201,71 @@ fun SalesScreen(
                     )
                 }
 
-                // 5. Pinned Glossy Navy Capsule CTA: Record Sale
-                Spacer(modifier = Modifier.height(8.dp))
-                RecordSaleCapsuleButton(
-                    text = when {
-                        uiState.isProcessing -> "Processing Sale..."
-                        uiState.selectedC2BTransaction != null -> "Link M-Pesa (${uiState.selectedC2BTransaction?.displayAmount})"
-                        else -> "Record Sale"
-                    },
-                    isLoading = uiState.isProcessing,
-                    enabled = !uiState.isProcessing,
-                    onClick = {
-                        if (uiState.selectedC2BTransaction != null) {
-                            viewModel.linkC2BPayment()
-                        } else {
-                            viewModel.setPaymentMethod(PaymentMethod.CASH)
-                            viewModel.processPayment()
+                // 5. Pinned Glossy Navy Capsule CTA: Record Sale + 58mm P58E Print + Printer Setup
+                PrinterStatusBanner(
+                    message = uiState.printerStatusMessage,
+                    isError = uiState.printerStatusIsError,
+                    onDismiss = viewModel::dismissPrinterStatus,
+                    onOpenPrinterPicker = viewModel::openPrinterPicker
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RecordSaleCapsuleButton(
+                        text = when {
+                            uiState.isProcessing -> "Processing Sale..."
+                            uiState.selectedC2BTransaction != null -> "Link M-Pesa (${uiState.selectedC2BTransaction?.displayAmount})"
+                            else -> "Record Sale"
+                        },
+                        isLoading = uiState.isProcessing,
+                        enabled = !uiState.isProcessing,
+                        onClick = {
+                            if (uiState.selectedC2BTransaction != null) {
+                                viewModel.linkC2BPayment(print58mmAfter = false)
+                            } else {
+                                viewModel.setPaymentMethod(PaymentMethod.CASH)
+                                viewModel.processPayment(print58mmAfter = false)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Print58mmCompanionButton(
+                        enabled = !uiState.isProcessing,
+                        isPrinting = uiState.isPrintingReceipt,
+                        label = "58mm",
+                        onClick = {
+                            if (uiState.selectedC2BTransaction != null) {
+                                viewModel.linkC2BPayment(print58mmAfter = true)
+                            } else {
+                                viewModel.setPaymentMethod(PaymentMethod.CASH)
+                                viewModel.processPayment(print58mmAfter = true)
+                            }
+                        }
+                    )
+                    Surface(
+                        onClick = viewModel::openPrinterPicker,
+                        modifier = Modifier.size(52.dp),
+                        shape = CircleShape,
+                        color = if (!uiState.savedPrinterName.isNullOrBlank()) Color(0xFFECFDF5) else Color.White,
+                        border = BorderStroke(
+                            1.2.dp,
+                            if (!uiState.savedPrinterName.isNullOrBlank()) Color(0xFF10B981) else Color(0xFFCBD5E1)
+                        ),
+                        shadowElevation = 4.dp
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bluetooth,
+                                contentDescription = "P58E Printer Settings",
+                                tint = if (!uiState.savedPrinterName.isNullOrBlank()) Color(0xFF047857) else Color(0xFF1D4ED8),
+                                modifier = Modifier.size(21.dp)
+                            )
                         }
                     }
-                )
+                }
             }
         }
     }
@@ -235,13 +298,14 @@ fun SalesScreen(
         )
     }
 
-    // Success Dialog — auto-dismiss after 1.5s for fast C2B linking
+    // Success Dialog — pause auto-dismiss while P58E print is running
     uiState.successMessage?.let { message ->
-        // Auto-dismiss for speed
-        LaunchedEffect(message) {
-            kotlinx.coroutines.delay(1500L)
-            viewModel.clearMessages()
-            viewModel.clearForm()
+        LaunchedEffect(message, uiState.isPrintingReceipt) {
+            if (!uiState.isPrintingReceipt) {
+                kotlinx.coroutines.delay(1800L)
+                viewModel.clearMessages()
+                viewModel.clearForm()
+            }
         }
         SuccessDialog(
             message = message,
@@ -251,7 +315,25 @@ fun SalesScreen(
             onDismiss = {
                 viewModel.clearMessages()
                 viewModel.clearForm()
-            }
+            },
+            onPrintReceipt58mm = if (uiState.lastPrintableReceipt != null) {
+                { viewModel.reprintLastReceipt58mm() }
+            } else null,
+            isPrintingReceipt = uiState.isPrintingReceipt
+        )
+    }
+
+    if (uiState.showPrinterPickerDialog) {
+        P58EPrinterPickerDialog(
+            printers = uiState.pairedPrinters,
+            savedPrinterName = uiState.savedPrinterName,
+            statusMessage = uiState.printerStatusMessage,
+            isPrinting = uiState.isPrintingReceipt,
+            onSelectPrinter = viewModel::selectPrinterAndPrint,
+            onRefresh = viewModel::refreshPairedPrinters,
+            onTestPrint = viewModel::testPrintP58E,
+            onClearSaved = viewModel::clearSavedPrinter,
+            onDismiss = viewModel::closePrinterPicker
         )
     }
 
@@ -613,11 +695,12 @@ fun RecordSaleCapsuleButton(
     text: String,
     isLoading: Boolean,
     enabled: Boolean,
-    icon: ImageVector = Icons.Rounded.Print,
+    icon: ImageVector = Icons.Rounded.CheckCircle,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
             .shadow(8.dp, RoundedCornerShape(28.dp), spotColor = Color(0xFF071B45).copy(alpha = 0.35f))
@@ -1550,7 +1633,9 @@ fun SuccessDialog(
     receipt: String?,
     receiptNumber: String,
     paymentMethod: PaymentMethod,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onPrintReceipt58mm: (() -> Unit)? = null,
+    isPrintingReceipt: Boolean = false
 ) {
     val isMpesa = paymentMethod == PaymentMethod.MPESA
     val themeGrad = if (isMpesa) listOf(AuroraNavyDark, Color(0xFF047857), AuroraMint) else listOf(AuroraNavyDark, AuroraAmber, AuroraAmberBright)
@@ -1562,13 +1647,37 @@ fun SuccessDialog(
         headerColors = themeGrad,
         badgeText = receiptNumber,
         footer = {
-            AuroraPillButton(
-                text = "Done • New Sale",
-                onClick = onDismiss,
-                icon = Icons.Rounded.DoneAll,
-                modifier = Modifier.fillMaxWidth(),
-                gradientColors = if (isMpesa) listOf(AuroraEmerald, AuroraMint) else listOf(AuroraAmber, AuroraAmberBright)
-            )
+            if (onPrintReceipt58mm != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AuroraPillButton(
+                        text = if (isPrintingReceipt) "Printing..." else "Print 58mm",
+                        onClick = onPrintReceipt58mm,
+                        icon = Icons.Rounded.Print,
+                        enabled = !isPrintingReceipt,
+                        isLoading = isPrintingReceipt,
+                        modifier = Modifier.weight(1f),
+                        gradientColors = listOf(Color(0xFF0F766E), Color(0xFF0D9488))
+                    )
+                    AuroraPillButton(
+                        text = "Done",
+                        onClick = onDismiss,
+                        icon = Icons.Rounded.DoneAll,
+                        modifier = Modifier.weight(0.95f),
+                        gradientColors = if (isMpesa) listOf(AuroraEmerald, AuroraMint) else listOf(AuroraAmber, AuroraAmberBright)
+                    )
+                }
+            } else {
+                AuroraPillButton(
+                    text = "Done • New Sale",
+                    onClick = onDismiss,
+                    icon = Icons.Rounded.DoneAll,
+                    modifier = Modifier.fillMaxWidth(),
+                    gradientColors = if (isMpesa) listOf(AuroraEmerald, AuroraMint) else listOf(AuroraAmber, AuroraAmberBright)
+                )
+            }
         }
     ) {
         Column(
@@ -2139,7 +2248,8 @@ fun C2BTransactionGrid(
     onRefresh: () -> Unit,
     onLinkPayment: () -> Unit,
     isProcessing: Boolean,
-    tillNumber: String = ""
+    tillNumber: String = "",
+    onLinkAndPrintPayment: ((com.energyapp.data.remote.C2BTransactionResponse) -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
@@ -2410,7 +2520,14 @@ fun C2BTransactionGrid(
                             if (!isProcessing) {
                                 onTransactionSelect(transaction)
                             }
-                        }
+                        },
+                        onPrintClick = if (onLinkAndPrintPayment != null) {
+                            {
+                                if (!isProcessing) {
+                                    onLinkAndPrintPayment(transaction)
+                                }
+                            }
+                        } else null
                     )
                 }
             }
@@ -2424,7 +2541,8 @@ fun C2BTransactionCard(
     isSelected: Boolean,
     onClick: () -> Unit,
     index: Int = 1,
-    alternate: Boolean = false
+    alternate: Boolean = false,
+    onPrintClick: (() -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier
@@ -2482,11 +2600,11 @@ fun C2BTransactionCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = "KES ${String.format(java.util.Locale.US, "%,.0f", transaction.amount)}",
-                        fontSize = 15.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color(0xFF0F172A),
                         maxLines = 1
@@ -2510,23 +2628,62 @@ fun C2BTransactionCard(
                             .clickable { onClick() }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.Link,
-                                contentDescription = "Link Payment",
+                                contentDescription = "Link & Save Only",
                                 tint = Color.White,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             Text(
                                 text = if (isSelected) "LINKED" else "LINK",
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
-                                letterSpacing = 0.4.sp
+                                letterSpacing = 0.3.sp
                             )
+                        }
+                    }
+
+                    if (onPrintClick != null) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.Transparent,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color(0xFF14B8A6),
+                                            Color(0xFF0D9488),
+                                            Color(0xFF0F766E)
+                                        )
+                                    )
+                                )
+                                .clickable { onPrintClick() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Print,
+                                    contentDescription = "Save & Print 58mm Receipt",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "58",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }

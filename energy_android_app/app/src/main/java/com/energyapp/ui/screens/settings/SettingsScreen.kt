@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.energyapp.ui.components.P58EPrinterDialogHost
+import com.energyapp.ui.components.PrinterStatusBanner
 import com.energyapp.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,6 +64,38 @@ fun SettingsScreen(
                 )
             }
 
+            // 58mm P58E Printer & 16% VAT Receipts Section
+            item {
+                SettingsSectionHeader(title = "P58E Thermal Printer & 16% VAT Receipts")
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrinterStatusBanner(
+                        message = uiState.printer.statusMessage,
+                        isError = uiState.printer.statusIsError,
+                        onDismiss = viewModel::dismissPrinterStatus,
+                        onOpenPrinterPicker = viewModel::openPrinterPicker
+                    )
+                    SettingsActionCard(
+                        icon = Icons.Rounded.Print,
+                        title = "P58E 58mm Bluetooth Printer",
+                        subtitle = uiState.printer.savedPrinterName?.let { "Connected: $it • Tap to select or test" }
+                            ?: "Tap to pair/select P58E thermal printer",
+                        iconColor = Color(0xFF0D9488),
+                        onClick = viewModel::openPrinterPicker
+                    )
+                    VatReceiptConfigCard(
+                        vatFuel = uiState.vatFuelEnabled,
+                        vatLubes = uiState.vatLubesEnabled,
+                        vatGases = uiState.vatGasesEnabled,
+                        kraPin = uiState.kraPin,
+                        companyHeader = uiState.companyHeader,
+                        onUpdate = viewModel::updateTaxSettings
+                    )
+                }
+            }
+
             // User Management Section
             item {
                 SettingsSectionHeader(title = "User Management")
@@ -92,6 +126,81 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+        }
+    }
+
+    P58EPrinterDialogHost(
+        printerState = uiState.printer,
+        requiredPermissions = viewModel.requiredBluetoothPermissions(),
+        onPermissionResult = viewModel::onBluetoothPermissionResult,
+        onSelectPrinter = viewModel::selectPrinter,
+        onRefresh = viewModel::refreshPairedPrinters,
+        onTestPrint = viewModel::testPrintP58E,
+        onClearSaved = viewModel::clearSavedPrinter,
+        onDismiss = viewModel::closePrinterPicker
+    )
+}
+
+@Composable
+fun VatReceiptConfigCard(
+    vatFuel: Boolean,
+    vatLubes: Boolean,
+    vatGases: Boolean,
+    kraPin: String,
+    companyHeader: String,
+    onUpdate: (vatFuel: Boolean, vatLubes: Boolean, vatGases: Boolean, kraPin: String, companyHeader: String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "16% VAT Inclusive on 58mm Thermal Receipts",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = OnSurface
+            )
+            OutlinedTextField(
+                value = companyHeader,
+                onValueChange = { onUpdate(vatFuel, vatLubes, vatGases, kraPin, it) },
+                label = { Text("Company Header (Optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = kraPin,
+                onValueChange = { onUpdate(vatFuel, vatLubes, vatGases, it, companyHeader) },
+                label = { Text("Station KRA PIN (Printed on 58mm Receipt)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = vatFuel,
+                    onClick = { onUpdate(!vatFuel, vatLubes, vatGases, kraPin, companyHeader) },
+                    label = { Text("Fuel 16%") }
+                )
+                FilterChip(
+                    selected = vatLubes,
+                    onClick = { onUpdate(vatFuel, !vatLubes, vatGases, kraPin, companyHeader) },
+                    label = { Text("Lubes 16%") }
+                )
+                FilterChip(
+                    selected = vatGases,
+                    onClick = { onUpdate(vatFuel, vatLubes, !vatGases, kraPin, companyHeader) },
+                    label = { Text("Gases 16%") }
+                )
+            }
         }
     }
 }

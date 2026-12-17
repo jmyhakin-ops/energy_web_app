@@ -38,6 +38,9 @@ import com.energyapp.data.remote.LubricantSaleResponse
 import com.energyapp.ui.components.AuroraModalShell
 import com.energyapp.ui.components.AuroraPillButton
 import com.energyapp.ui.components.ErrorDialog
+import com.energyapp.ui.components.P58EPrinterDialogHost
+import com.energyapp.ui.components.Print58mmCompanionButton
+import com.energyapp.ui.components.PrinterStatusBanner
 import com.energyapp.ui.theme.*
 import java.util.Locale
 
@@ -111,17 +114,18 @@ fun LubricantSalesScreen(
                         .verticalScroll(scrollState),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 1. Live M-Pesa Till Bar & 1-Tap C2B LINK Cards (links entire active Cart)
+                    // 1. Live M-Pesa Till Bar & 1-Tap C2B LINK + 58mm Print Cards (links entire active Cart)
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = c2bSelected,
                         isLoading = uiState.isLoadingC2B,
                         error = uiState.c2bError,
-                        onTransactionSelect = viewModel::selectC2BTransaction,
+                        onTransactionSelect = { tx -> viewModel.selectC2BTransaction(tx, print58mmAfter = false) },
                         onRefresh = { viewModel.loadC2BTransactions(silent = false) },
-                        onLinkPayment = viewModel::linkC2BPaymentToCart,
+                        onLinkPayment = { viewModel.linkC2BPaymentToCart(print58mmAfter = false) },
                         isProcessing = uiState.isProcessing,
-                        tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode }
+                        tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
+                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) }
                     )
 
                     // 2. Compact Lubricants Catalog Header Banner + History & Search Actions
@@ -275,30 +279,75 @@ fun LubricantSalesScreen(
                     }
                 }
 
+                PrinterStatusBanner(
+                    message = uiState.printer.statusMessage,
+                    isError = uiState.printer.statusIsError,
+                    onDismiss = viewModel::dismissPrinterStatus,
+                    onOpenPrinterPicker = viewModel::openPrinterPicker
+                )
                 Spacer(modifier = Modifier.height(6.dp))
                 val hasCart = uiState.cartItems.isNotEmpty()
                 val displayTotal = uiState.cartTotalAmount
-                RecordSaleCapsuleButton(
-                    text = when {
-                        uiState.isProcessing -> "Saving Lubricant Cart..."
-                        !hasCart -> "Tap Lubricants Above to Add"
-                        c2bSelected != null ->
-                            "Link C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
-                        uiState.isCashMode ->
-                            "Record Cash Sale (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
-                        else ->
-                            "Link M-Pesa C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
-                    },
-                    isLoading = uiState.isProcessing,
-                    enabled = !uiState.isProcessing && hasCart,
-                    onClick = {
-                        if (c2bSelected != null) {
-                            viewModel.linkC2BPaymentToCart()
-                        } else {
-                            viewModel.recordCashCartSale()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RecordSaleCapsuleButton(
+                        text = when {
+                            uiState.isProcessing -> "Saving Lubricant Cart..."
+                            !hasCart -> "Tap Lubricants Above to Add"
+                            c2bSelected != null ->
+                                "Link C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
+                            uiState.isCashMode ->
+                                "Record Cash Sale (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
+                            else ->
+                                "Link M-Pesa C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
+                        },
+                        isLoading = uiState.isProcessing,
+                        enabled = !uiState.isProcessing && hasCart,
+                        onClick = {
+                            if (c2bSelected != null) {
+                                viewModel.linkC2BPaymentToCart(print58mmAfter = false)
+                            } else {
+                                viewModel.recordCashCartSale(print58mmAfter = false)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Print58mmCompanionButton(
+                        enabled = !uiState.isProcessing && hasCart,
+                        isPrinting = uiState.printer.isPrintingReceipt,
+                        label = "58mm",
+                        onClick = {
+                            if (c2bSelected != null) {
+                                viewModel.linkC2BPaymentToCart(print58mmAfter = true)
+                            } else {
+                                viewModel.recordCashCartSale(print58mmAfter = true)
+                            }
+                        }
+                    )
+                    Surface(
+                        onClick = viewModel::openPrinterPicker,
+                        modifier = Modifier.size(52.dp),
+                        shape = CircleShape,
+                        color = if (!uiState.printer.savedPrinterName.isNullOrBlank()) Color(0xFFECFDF5) else Color.White,
+                        border = BorderStroke(
+                            1.2.dp,
+                            if (!uiState.printer.savedPrinterName.isNullOrBlank()) Color(0xFF10B981) else Color(0xFFCBD5E1)
+                        ),
+                        shadowElevation = 4.dp
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bluetooth,
+                                contentDescription = "P58E Printer Settings",
+                                tint = if (!uiState.printer.savedPrinterName.isNullOrBlank()) Color(0xFF047857) else Color(0xFF1D4ED8),
+                                modifier = Modifier.size(21.dp)
+                            )
                         }
                     }
-                )
+                }
             }
         }
     }
@@ -329,18 +378,35 @@ fun LubricantSalesScreen(
     }
 
     uiState.successMessage?.let { msg ->
-        LaunchedEffect(msg) {
-            kotlinx.coroutines.delay(1800L)
-            viewModel.clearMessages()
+        LaunchedEffect(msg, uiState.printer.isPrintingReceipt) {
+            if (!uiState.printer.isPrintingReceipt) {
+                kotlinx.coroutines.delay(1800L)
+                viewModel.clearMessages()
+            }
         }
         SuccessDialog(
             message = msg,
             receipt = uiState.lastMpesaReceipt,
             receiptNumber = uiState.lastSaleRef,
             paymentMethod = uiState.lastPaymentMethod,
-            onDismiss = viewModel::clearMessages
+            onDismiss = viewModel::clearMessages,
+            onPrintReceipt58mm = if (uiState.printer.lastPrintableReceipt != null) {
+                { viewModel.reprintLastReceipt58mm() }
+            } else null,
+            isPrintingReceipt = uiState.printer.isPrintingReceipt
         )
     }
+
+    P58EPrinterDialogHost(
+        printerState = uiState.printer,
+        requiredPermissions = viewModel.requiredBluetoothPermissions(),
+        onPermissionResult = viewModel::onBluetoothPermissionResult,
+        onSelectPrinter = viewModel::selectPrinterAndPrint,
+        onRefresh = viewModel::refreshPairedPrinters,
+        onTestPrint = viewModel::testPrintP58E,
+        onClearSaved = viewModel::clearSavedPrinter,
+        onDismiss = viewModel::closePrinterPicker
+    )
 }
 
 @Composable

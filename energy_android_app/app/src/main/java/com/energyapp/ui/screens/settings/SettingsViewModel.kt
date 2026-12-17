@@ -3,7 +3,11 @@ package com.energyapp.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.energyapp.ui.theme.ThemeMode
+import com.energyapp.util.BluetoothPrinterDevice
 import com.energyapp.util.PreferencesManager
+import com.energyapp.util.PrinterUiState
+import com.energyapp.util.ReceiptTaxCategory
+import com.energyapp.util.ThermalPrinterManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -12,15 +16,31 @@ import javax.inject.Inject
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appVersion: String = "1.0.0",
-    val isLoading: Boolean = false
+    val isLoading: Boolean = false,
+    val printer: PrinterUiState = PrinterUiState(),
+    val vatFuelEnabled: Boolean = true,
+    val vatLubesEnabled: Boolean = true,
+    val vatGasesEnabled: Boolean = true,
+    val kraPin: String = "",
+    val companyHeader: String = ""
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    private val preferencesManager: PreferencesManager
+    private val preferencesManager: PreferencesManager,
+    private val thermalPrinterManager: ThermalPrinterManager
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SettingsUiState())
+    private val _uiState = MutableStateFlow(
+        SettingsUiState(
+            printer = PrinterUiState(savedPrinterName = thermalPrinterManager.getSavedPrinterName()),
+            vatFuelEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.FUEL),
+            vatLubesEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.LUBES),
+            vatGasesEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.GASES),
+            kraPin = thermalPrinterManager.getKraPin(),
+            companyHeader = thermalPrinterManager.getCompanyHeader()
+        )
+    )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     init {
@@ -50,6 +70,96 @@ class SettingsViewModel @Inject constructor(
             }
             preferencesManager.setThemeMode(modeString)
             _uiState.update { it.copy(themeMode = mode) }
+        }
+    }
+
+    fun updateTaxSettings(
+        vatFuel: Boolean = _uiState.value.vatFuelEnabled,
+        vatLubes: Boolean = _uiState.value.vatLubesEnabled,
+        vatGases: Boolean = _uiState.value.vatGasesEnabled,
+        kraPin: String = _uiState.value.kraPin,
+        companyHeader: String = _uiState.value.companyHeader
+    ) {
+        thermalPrinterManager.saveTaxPreferencesState(vatFuel, vatLubes, vatGases, kraPin, companyHeader)
+        _uiState.update {
+            it.copy(
+                vatFuelEnabled = vatFuel,
+                vatLubesEnabled = vatLubes,
+                vatGasesEnabled = vatGases,
+                kraPin = kraPin.uppercase(),
+                companyHeader = companyHeader
+            )
+        }
+    }
+
+    fun requiredBluetoothPermissions(): Array<String> = thermalPrinterManager.requiredBluetoothPermissions()
+
+    fun openPrinterPicker() {
+        _uiState.update { it.copy(printer = thermalPrinterManager.openPickerState(it.printer)) }
+    }
+
+    fun refreshPairedPrinters() {
+        _uiState.update { it.copy(printer = thermalPrinterManager.refreshPickerState(it.printer)) }
+    }
+
+    fun closePrinterPicker() {
+        _uiState.update { it.copy(printer = it.printer.copy(showPickerDialog = false)) }
+    }
+
+    fun selectPrinter(device: BluetoothPrinterDevice) {
+        thermalPrinterManager.savePrinter(device.address, device.name)
+        _uiState.update {
+            it.copy(
+                printer = it.printer.copy(
+                    savedPrinterName = device.name,
+                    pairedPrinters = thermalPrinterManager.getPairedPrinters().getOrElse { _uiState.value.printer.pairedPrinters },
+                    statusMessage = "P58E default printer set: ${device.name}",
+                    statusIsError = false,
+                    showPickerDialog = false
+                )
+            )
+        }
+    }
+
+    fun testPrintP58E() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(printer = it.printer.copy(isPrintingReceipt = true)) }
+            val nextPrinter = thermalPrinterManager.executeTestPrint(_uiState.value.printer, _uiState.value.companyHeader.ifBlank { "ALPHA ENERGY STATION" })
+            _uiState.update { it.copy(printer = nextPrinter) }
+        }
+    }
+
+    fun clearSavedPrinter() {
+        thermalPrinterManager.clearSavedPrinter()
+        _uiState.update {
+            it.copy(
+                printer = it.printer.copy(
+                    savedPrinterName = null,
+                    pairedPrinters = thermalPrinterManager.getPairedPrinters().getOrElse { emptyList() },
+                    statusMessage = "Saved P58E printer cleared.",
+                    statusIsError = false
+                )
+            )
+        }
+    }
+
+    fun dismissPrinterStatus() {
+        _uiState.update { it.copy(printer = it.printer.copy(statusMessage = null, statusIsError = false)) }
+    }
+
+    fun onBluetoothPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(printer = it.printer.copy(needsBluetoothPermission = false)) }
+        if (granted) {
+            openPrinterPicker()
+        } else {
+            _uiState.update {
+                it.copy(
+                    printer = it.printer.copy(
+                        statusMessage = "Bluetooth permission is required to connect to your P58E thermal printer.",
+                        statusIsError = true
+                    )
+                )
+            }
         }
     }
 }

@@ -14,12 +14,17 @@ import com.energyapp.data.remote.models.FuelTypeResponse
 import com.energyapp.data.remote.models.PumpShiftResponse
 import com.energyapp.data.remote.models.CreateSaleRequest
 import com.energyapp.data.remote.models.StartShiftBaseline
+import com.energyapp.util.BluetoothPrinterDevice
 import com.energyapp.util.C2BNotificationTracker
 import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.MpesaConfig
 import com.energyapp.util.NotificationHelper
 import com.energyapp.util.PosSoundPlayer
 import com.energyapp.util.PreferencesManager
+import com.energyapp.util.ReceiptTaxCategory
+import com.energyapp.util.ThermalPrinterManager
+import com.energyapp.util.ThermalReceiptData
+import com.energyapp.util.ThermalReceiptLine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -143,7 +148,17 @@ data class SalesUiState(
     val tankStockByFuelType: Map<Int, StartShiftBaseline> = emptyMap(),
     // Lock attendant to their assigned pump in Record Sale
     val isPumpLocked: Boolean = false,
-    val isAssignedPumpFiltered: Boolean = false
+    val isAssignedPumpFiltered: Boolean = false,
+    // P58E 58mm Bluetooth Thermal Printer State
+    val isPrintingReceipt: Boolean = false,
+    val lastPrintableReceipt: ThermalReceiptData? = null,
+    val printerStatusMessage: String? = null,
+    val printerStatusIsError: Boolean = false,
+    val showPrinterPickerDialog: Boolean = false,
+    val pairedPrinters: List<BluetoothPrinterDevice> = emptyList(),
+    val savedPrinterName: String? = null,
+    val pendingPrintAfterSelection: ThermalReceiptData? = null,
+    val needsBluetoothPermission: Boolean = false
 )
 
 /**
@@ -157,7 +172,8 @@ class SalesViewModel @Inject constructor(
     private val mpesaBackendService: MpesaBackendService,
     private val mpesaWebhookSupabaseService: MpesaWebhookSupabaseService,
     private val supabaseRealtimeService: SupabaseRealtimeService,
-    private val preferencesManager: PreferencesManager
+    private val preferencesManager: PreferencesManager,
+    private val thermalPrinterManager: ThermalPrinterManager
 ) : ViewModel() {
 
     private val TAG = "SalesViewModel"
@@ -196,6 +212,9 @@ class SalesViewModel @Inject constructor(
     }
 
     init {
+        _uiState.value = _uiState.value.copy(
+            savedPrinterName = thermalPrinterManager.getSavedPrinterName()
+        )
         startBackgroundPolling()
         loadC2BTransactions() // Load unlinked M-Pesa payments
         loadCreditCustomers() // Load credit customers for dropdown
@@ -565,7 +584,7 @@ fun switchToFuelType(fuelTypeId: Int) {
     /**
      * Process Credit Sale - Save with customer/company name
      */
-    fun processCreditPayment() {
+    fun processCreditPayment(print58mmAfter: Boolean = false) {
         Log.d(TAG, "🏢 Processing credit sale...")
 
         val currentState = _uiState.value
@@ -675,22 +694,40 @@ fun switchToFuelType(fuelTypeId: Int) {
                     )
                     loadCreditCustomers()
 
-                    val debtSummaryLine = if (debtResult.isSuccess) {
-                        val updatedBal = debtResult.getOrNull() ?: amount
-                        "\nUpdated Debt: KES ${String.format("%,.2f", updatedBal)}"
+                    val updatedTotalDebt = if (debtResult.isSuccess) debtResult.getOrNull() else null
+                    val debtSummaryLine = if (updatedTotalDebt != null) {
+                        "\nUpdated Debt: KES ${String.format("%,.2f", updatedTotalDebt)}"
                     } else {
                         "\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update balance"}"
                     }
+
+                    val receiptPayload = buildFuelReceipt(
+                        receiptNo = usedReceipt,
+                        pump = pump,
+                        amount = amount,
+                        litersSold = litersSold,
+                        pricePerLiter = pricePerLiter,
+                        paymentMethodLabel = "CREDIT SALE",
+                        isCreditSale = true,
+                        customerName = creditCustomer,
+                        creditPaidAmount = 0.0,
+                        todayDebtAmount = amount,
+                        totalOutstandingDebt = updatedTotalDebt
+                    )
 
                     Log.d(TAG, "✅ Credit sale recorded successfully: $usedReceipt for $creditCustomer")
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
                         successMessage = "🏢 Credit Sale Recorded!\nCustomer: $creditCustomer\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L$debtSummaryLine",
                         mpesaReceipt = usedReceipt,
-                        salesCount = newSalesCount
+                        salesCount = newSalesCount,
+                        lastPrintableReceipt = receiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
                     refreshTankStockForPump(pump, _uiState.value.assignedStationId)
+                    if (print58mmAfter) {
+                        trigger58mmPrint(receiptPayload)
+                    }
                 } else {
                     throw Exception(result.exceptionOrNull()?.message ?: "Failed to record credit sale")
                 }
@@ -755,19 +792,19 @@ fun switchToFuelType(fuelTypeId: Int) {
     /**
      * Process payment - M-Pesa STK Push or Cash
      */
-    fun processPayment() {
+    fun processPayment(print58mmAfter: Boolean = false) {
         val paymentMethod = _uiState.value.paymentMethod
         if (paymentMethod == PaymentMethod.MPESA) {
             initiateMpesaPayment()
         } else {
-            processCashPayment()
+            processCashPayment(print58mmAfter = print58mmAfter)
         }
     }
 
     /**
      * Process Cash Payment - Direct save without M-Pesa
      */
-    private fun processCashPayment() {
+    private fun processCashPayment(print58mmAfter: Boolean = false) {
         Log.d(TAG, "💵 Processing cash payment...")
 
         _uiState.value = _uiState.value.copy(
@@ -859,15 +896,29 @@ fun switchToFuelType(fuelTypeId: Int) {
                 if (result.isSuccess) {
                     val newSalesCount = _uiState.value.salesCount + 1
                     val usedReceipt = _uiState.value.receiptNumber
+                    val receiptPayload = buildFuelReceipt(
+                        receiptNo = usedReceipt,
+                        pump = pump,
+                        amount = amount,
+                        litersSold = litersSold,
+                        pricePerLiter = pricePerLiter,
+                        paymentMethodLabel = "CASH",
+                        isCreditSale = false,
+                        customerName = _uiState.value.customerMobile.ifBlank { "Walk-in Customer" }
+                    )
                     Log.d(TAG, "✅ Cash sale recorded successfully: $usedReceipt")
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
                         successMessage = "💵 Cash Payment Recorded!\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L",
                         mpesaReceipt = usedReceipt,
-                        salesCount = newSalesCount
+                        salesCount = newSalesCount,
+                        lastPrintableReceipt = receiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
                     refreshTankStockForPump(pump, _uiState.value.assignedStationId)
+                    if (print58mmAfter) {
+                        trigger58mmPrint(receiptPayload)
+                    }
                 } else {
                     throw Exception(result.exceptionOrNull()?.message ?: "Failed to record sale")
                 }
@@ -1071,12 +1122,28 @@ fun switchToFuelType(fuelTypeId: Int) {
                                 val amount = _uiState.value.amount.toDoubleOrNull() ?: 0.0
                                 val elapsedSeconds = (System.currentTimeMillis() - paymentStartTime) / 1000.0
                                 val receiptDisplay = receipt ?: "Processing..."
+                                val activePump = _uiState.value.selectedPump
+                                val activeMobile = _uiState.value.customerMobile.trim()
+                                val stkReceiptPayload = activePump?.let { p ->
+                                    buildFuelReceipt(
+                                        receiptNo = _uiState.value.receiptNumber,
+                                        pump = p,
+                                        amount = amount,
+                                        litersSold = _uiState.value.litersSold,
+                                        pricePerLiter = _uiState.value.pricePerLiter,
+                                        paymentMethodLabel = "M-PESA (STK)",
+                                        isMpesaSale = true,
+                                        mpesaReceiptCode = receipt,
+                                        customerName = if (activeMobile.isNotBlank()) MpesaConfig.formatPhoneNumber(activeMobile) else "M-Pesa Customer"
+                                    )
+                                }
                                 _uiState.value = _uiState.value.copy(
                                     isProcessing = false,
                                     successMessage = "✅ M-Pesa Payment Successful!\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", _uiState.value.litersSold)} L\nReceipt: $receiptDisplay\n⚡ Completed in ${String.format("%.1f", elapsedSeconds)} seconds",
                                     mpesaReceipt = receipt,
                                     error = null,
-                                    salesCount = _uiState.value.salesCount + 1
+                                    salesCount = _uiState.value.salesCount + 1,
+                                    lastPrintableReceipt = stkReceiptPayload ?: _uiState.value.lastPrintableReceipt
                                 )
                                 return@launch
                             }
@@ -1724,23 +1791,35 @@ fun switchToFuelType(fuelTypeId: Int) {
             _uiState.value = _uiState.value.copy(selectedC2BTransaction = null)
             return
         }
-        
+
         // Set the transaction and auto-populate amount
         _uiState.value = _uiState.value.copy(
             selectedC2BTransaction = transaction,
             amount = transaction.amount.toString()
         )
         calculateLiters(transaction.amount.toString())
-        
-        // Auto-link immediately for speed — no need to click "Link" button!
-        linkC2BPayment()
+
+        // Auto-link immediately (saves only — does NOT print 58mm)
+        linkC2BPayment(print58mmAfter = false)
     }
-    
+
+    /**
+     * Save / link C2B payment AND immediately print 58mm thermal receipt on P58E.
+     */
+    fun selectAndPrintC2BTransaction(transaction: com.energyapp.data.remote.C2BTransactionResponse) {
+        _uiState.value = _uiState.value.copy(
+            selectedC2BTransaction = transaction,
+            amount = transaction.amount.toString()
+        )
+        calculateLiters(transaction.amount.toString())
+        linkC2BPayment(print58mmAfter = true)
+    }
+
     /**
      * Link a single selected C2B transaction to a sale on the current pump
      * Uses 409 retry pattern to prevent duplicate key errors
      */
-    fun linkC2BPayment() {
+    fun linkC2BPayment(print58mmAfter: Boolean = false) {
         val c2bTransaction = _uiState.value.selectedC2BTransaction ?: return
         val pump = _uiState.value.selectedPump
         if (pump == null) {
@@ -1824,6 +1903,19 @@ fun switchToFuelType(fuelTypeId: Int) {
                     PosSoundPlayer.playPaymentLinkedSuccessChime()
                     val newSalesCount = _uiState.value.salesCount + 1
                     val usedReceipt = _uiState.value.receiptNumber
+                    val c2bCustomer = c2bTransaction.customerName?.takeIf { it.isNotBlank() }
+                        ?: c2bTransaction.maskedPhone
+                    val c2bReceiptPayload = buildFuelReceipt(
+                        receiptNo = usedReceipt,
+                        pump = pump,
+                        amount = c2bTransaction.amount,
+                        litersSold = litersSold,
+                        pricePerLiter = pricePerLiter,
+                        paymentMethodLabel = "M-PESA (C2B)",
+                        isMpesaSale = true,
+                        mpesaReceiptCode = c2bTransaction.mpesaReceipt,
+                        customerName = c2bCustomer
+                    )
                     Log.d(TAG, "C2B payment linked: $usedReceipt")
                     val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
                     knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
@@ -1835,11 +1927,15 @@ fun switchToFuelType(fuelTypeId: Int) {
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
                         selectedC2BTransaction = null,
-                        c2bTransactions = remaining
+                        c2bTransactions = remaining,
+                        lastPrintableReceipt = c2bReceiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
                     refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                     loadC2BTransactions()
+                    if (print58mmAfter) {
+                        trigger58mmPrint(c2bReceiptPayload)
+                    }
                 } else {
                     throw Exception(result.exceptionOrNull()?.message ?: "Failed to link C2B payment")
                 }
@@ -2129,4 +2225,222 @@ fun switchToFuelType(fuelTypeId: Int) {
             }
         }
     }
+
+    // ==================== P58E 58mm BLUETOOTH THERMAL PRINTING ====================
+
+    private fun buildFuelReceipt(
+        receiptNo: String,
+        pump: Pump,
+        amount: Double,
+        litersSold: Double,
+        pricePerLiter: Double,
+        paymentMethodLabel: String,
+        isCreditSale: Boolean = false,
+        isMpesaSale: Boolean = false,
+        mpesaReceiptCode: String? = null,
+        customerName: String = "Walk-in Customer",
+        creditPaidAmount: Double = 0.0,
+        todayDebtAmount: Double = 0.0,
+        totalOutstandingDebt: Double? = null
+    ): ThermalReceiptData {
+        val state = _uiState.value
+        val station = cachedStations.firstOrNull { it.stationId == state.assignedStationId }
+        val address = listOfNotNull(station?.physicalAddress?.takeIf { it.isNotBlank() }, station?.city?.takeIf { it.isNotBlank() })
+            .joinToString(", ")
+        val fuelTitle = pump.fuelTypeName.ifBlank { "Fuel" }
+        return ThermalReceiptData(
+            receiptNumber = receiptNo,
+            stationName = state.assignedStationName.ifBlank { station?.stationName ?: "ALPHA ENERGY STATION" },
+            stationCode = state.assignedStationCode.ifBlank { station?.stationCode ?: "" },
+            stationAddress = address,
+            stationPhone = station?.stationPhone?.trim().orEmpty(),
+            mpesaTill = state.assignedMpesaTill.ifBlank { state.assignedMpesaShortcode },
+            attendantName = state.loggedInUserName.ifBlank { "Attendant #$userId" },
+            pumpOrCounterLabel = "${pump.pumpName} ($fuelTitle)",
+            paymentMethodLabel = paymentMethodLabel,
+            isCreditSale = isCreditSale,
+            isMpesaSale = isMpesaSale,
+            mpesaReceiptCode = mpesaReceiptCode,
+            customerName = customerName,
+            items = listOf(
+                ThermalReceiptLine(
+                    name = fuelTitle,
+                    quantityText = "${String.format(java.util.Locale.US, "%.2f", litersSold)} L",
+                    unitPrice = pricePerLiter,
+                    lineTotal = amount
+                )
+            ),
+            totalAmount = amount,
+            creditPaidAmount = creditPaidAmount,
+            todayDebtAmount = todayDebtAmount,
+            totalOutstandingDebt = totalOutstandingDebt,
+            taxCategory = ReceiptTaxCategory.FUEL
+        )
+    }
+
+    fun reprintLastReceipt58mm() {
+        val receipt = _uiState.value.lastPrintableReceipt ?: run {
+            _uiState.value = _uiState.value.copy(
+                printerStatusMessage = "Record or link a sale first, or run Test Print in P58E setup.",
+                printerStatusIsError = true
+            )
+            return
+        }
+        trigger58mmPrint(receipt)
+    }
+
+    private fun trigger58mmPrint(receipt: ThermalReceiptData, overrideAddress: String? = null) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                isPrintingReceipt = true,
+                printerStatusMessage = "Printing 58mm receipt on P58E...",
+                printerStatusIsError = false
+            )
+            val result = thermalPrinterManager.printReceipt58mm(receipt, overrideAddress)
+            if (result.success) {
+                _uiState.value = _uiState.value.copy(
+                    isPrintingReceipt = false,
+                    printerStatusMessage = result.message,
+                    printerStatusIsError = false,
+                    savedPrinterName = result.printerName ?: thermalPrinterManager.getSavedPrinterName(),
+                    pendingPrintAfterSelection = null,
+                    showPrinterPickerDialog = false
+                )
+            } else if (result.needsPermission) {
+                _uiState.value = _uiState.value.copy(
+                    isPrintingReceipt = false,
+                    needsBluetoothPermission = true,
+                    pendingPrintAfterSelection = receipt,
+                    printerStatusMessage = result.message,
+                    printerStatusIsError = true
+                )
+            } else if (result.needsPrinterSelection) {
+                val printers = thermalPrinterManager.getPairedPrinters().getOrElse { emptyList() }
+                _uiState.value = _uiState.value.copy(
+                    isPrintingReceipt = false,
+                    showPrinterPickerDialog = true,
+                    pairedPrinters = printers,
+                    savedPrinterName = thermalPrinterManager.getSavedPrinterName(),
+                    pendingPrintAfterSelection = receipt,
+                    printerStatusMessage = result.message,
+                    printerStatusIsError = true
+                )
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    isPrintingReceipt = false,
+                    printerStatusMessage = result.message,
+                    printerStatusIsError = true,
+                    savedPrinterName = thermalPrinterManager.getSavedPrinterName()
+                )
+            }
+        }
+    }
+
+    fun openPrinterPicker() {
+        if (!thermalPrinterManager.hasBluetoothPermissions()) {
+            _uiState.value = _uiState.value.copy(needsBluetoothPermission = true)
+            return
+        }
+        val printers = thermalPrinterManager.getPairedPrinters().getOrElse { err ->
+            _uiState.value = _uiState.value.copy(
+                printerStatusMessage = err.message ?: "Unable to read paired printers",
+                printerStatusIsError = true,
+                pairedPrinters = emptyList(),
+                showPrinterPickerDialog = true,
+                savedPrinterName = thermalPrinterManager.getSavedPrinterName()
+            )
+            return
+        }
+        _uiState.value = _uiState.value.copy(
+            showPrinterPickerDialog = true,
+            pairedPrinters = printers,
+            savedPrinterName = thermalPrinterManager.getSavedPrinterName()
+        )
+    }
+
+    fun refreshPairedPrinters() {
+        if (!thermalPrinterManager.hasBluetoothPermissions()) {
+            _uiState.value = _uiState.value.copy(needsBluetoothPermission = true)
+            return
+        }
+        val printers = thermalPrinterManager.getPairedPrinters().getOrElse { emptyList() }
+        _uiState.value = _uiState.value.copy(
+            pairedPrinters = printers,
+            savedPrinterName = thermalPrinterManager.getSavedPrinterName()
+        )
+    }
+
+    fun closePrinterPicker() {
+        _uiState.value = _uiState.value.copy(
+            showPrinterPickerDialog = false,
+            pendingPrintAfterSelection = null
+        )
+    }
+
+    fun selectPrinterAndPrint(device: BluetoothPrinterDevice) {
+        thermalPrinterManager.savePrinter(device.address, device.name)
+        val pending = _uiState.value.pendingPrintAfterSelection
+        val refreshed = thermalPrinterManager.getPairedPrinters().getOrElse { _uiState.value.pairedPrinters }
+        _uiState.value = _uiState.value.copy(
+            savedPrinterName = device.name,
+            pairedPrinters = refreshed
+        )
+        if (pending != null) {
+            trigger58mmPrint(pending, device.address)
+        } else {
+            _uiState.value = _uiState.value.copy(
+                printerStatusMessage = "Default P58E printer set: ${device.name}",
+                printerStatusIsError = false,
+                showPrinterPickerDialog = false
+            )
+        }
+    }
+
+    fun testPrintP58E() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isPrintingReceipt = true)
+            val result = thermalPrinterManager.printTest58mm(_uiState.value.assignedStationName)
+            _uiState.value = _uiState.value.copy(
+                isPrintingReceipt = false,
+                printerStatusMessage = result.message,
+                printerStatusIsError = !result.success,
+                savedPrinterName = result.printerName ?: thermalPrinterManager.getSavedPrinterName()
+            )
+        }
+    }
+
+    fun clearSavedPrinter() {
+        thermalPrinterManager.clearSavedPrinter()
+        val refreshed = thermalPrinterManager.getPairedPrinters().getOrElse { emptyList() }
+        _uiState.value = _uiState.value.copy(
+            savedPrinterName = null,
+            pairedPrinters = refreshed,
+            printerStatusMessage = "Saved printer cleared.",
+            printerStatusIsError = false
+        )
+    }
+
+    fun dismissPrinterStatus() {
+        _uiState.value = _uiState.value.copy(printerStatusMessage = null, printerStatusIsError = false)
+    }
+
+    fun onBluetoothPermissionResult(granted: Boolean) {
+        _uiState.value = _uiState.value.copy(needsBluetoothPermission = false)
+        if (granted) {
+            val pending = _uiState.value.pendingPrintAfterSelection
+            if (pending != null) {
+                trigger58mmPrint(pending)
+            } else {
+                openPrinterPicker()
+            }
+        } else {
+            _uiState.value = _uiState.value.copy(
+                pendingPrintAfterSelection = null,
+                printerStatusMessage = "Bluetooth permission is required to connect to the P58E 58mm printer.",
+                printerStatusIsError = true
+            )
+        }
+    }
+
+    fun requiredBluetoothPermissions(): Array<String> = thermalPrinterManager.requiredBluetoothPermissions()
 }
