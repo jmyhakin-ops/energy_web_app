@@ -37,6 +37,8 @@ data class ShiftManagementUiState(
     val selectedPump: Pump? = null,
     val selectedShift: Shift? = null,
     val openingMeterReading: String = "",
+    val openingNozzle1Reading: String = "",
+    val openingNozzle2Reading: String = "",
     val openingDipReading: String = "",
     val openingCashFloat: String = "0",
     val openingSalesDisplay: String = "0",
@@ -47,6 +49,8 @@ data class ShiftManagementUiState(
     val closeBaseline: CloseShiftBaseline? = null,
     val isLoadingCloseBaseline: Boolean = false,
     val closingMeterReading: String = "",
+    val closingNozzle1Reading: String = "",
+    val closingNozzle2Reading: String = "",
     val closingDipReading: String = "",
     val closingCashFloat: String = "0",
     val closingTotalSales: String = "",
@@ -130,6 +134,8 @@ class ShiftManagementViewModel @Inject constructor(
                         _uiState.value = _uiState.value.copy(
                             baseline = b,
                             isLoadingBaseline = false,
+                            openingNozzle1Reading = plainDec(b.autoOpeningNozzle1),
+                            openingNozzle2Reading = plainDec(b.autoOpeningNozzle2),
                             openingMeterReading = plainDec(b.autoOpeningMeter),
                             openingDipReading = plainDec(b.autoOpeningDipLiters),
                             openingCashFloat = plainDec(b.autoCashFloat),
@@ -151,6 +157,28 @@ class ShiftManagementViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(openingMeterReading = reading, error = null)
     }
 
+    fun onOpeningNozzle1ReadingChange(reading: String) {
+        val cur = _uiState.value
+        val n1 = reading.toDoubleOrNull() ?: 0.0
+        val n2 = cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+        _uiState.value = cur.copy(
+            openingNozzle1Reading = reading,
+            openingMeterReading = plainDec(n1 + n2),
+            error = null
+        )
+    }
+
+    fun onOpeningNozzle2ReadingChange(reading: String) {
+        val cur = _uiState.value
+        val n1 = cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0
+        val n2 = reading.toDoubleOrNull() ?: 0.0
+        _uiState.value = cur.copy(
+            openingNozzle2Reading = reading,
+            openingMeterReading = plainDec(n1 + n2),
+            error = null
+        )
+    }
+
     fun onOpeningDipReadingChange(reading: String) {
         _uiState.value = _uiState.value.copy(openingDipReading = reading, error = null)
     }
@@ -162,11 +190,56 @@ class ShiftManagementViewModel @Inject constructor(
     fun syncPhysicalToAuto() {
         val b = _uiState.value.baseline ?: return
         _uiState.value = _uiState.value.copy(
+            openingNozzle1Reading = plainDec(b.autoOpeningNozzle1),
+            openingNozzle2Reading = plainDec(b.autoOpeningNozzle2),
             openingMeterReading = plainDec(b.autoOpeningMeter),
             openingDipReading = plainDec(b.autoOpeningDipLiters),
             openingCashFloat = plainDec(b.autoCashFloat),
             openingSalesDisplay = plainDec(b.autoSalesDisplay)
         )
+    }
+
+    private fun extractNozzlePairFromNotes(
+        notes: String?,
+        tag: String,
+        preferredKeys: List<String>,
+        fallbackTotal: Double
+    ): Pair<Double, Double> {
+        if (notes.isNullOrBlank()) return Pair(fallbackTotal, 0.0)
+        return try {
+            val startTag = "[$tag]"
+            val endTag = "[/$tag]"
+            val sIdx = notes.indexOf(startTag)
+            val eIdx = notes.indexOf(endTag)
+            if (sIdx < 0 || eIdx <= sIdx) return Pair(fallbackTotal, 0.0)
+            val rawJson = notes.substring(sIdx + startTag.length, eIdx).trim()
+            val root = org.json.JSONObject(rawJson)
+            val arr = root.optJSONArray("nozzles") ?: return Pair(fallbackTotal, 0.0)
+            var n1: Double? = null
+            var n2: Double? = null
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val num = obj.optInt("nozzleNumber", i + 1)
+                var valFound: Double? = null
+                for (k in preferredKeys) {
+                    if (obj.has(k) && !obj.isNull(k)) {
+                        val d = obj.optDouble(k, Double.NaN)
+                        if (!d.isNaN()) {
+                            valFound = d
+                            break
+                        }
+                    }
+                }
+                if (valFound != null) {
+                    if (num == 1 && n1 == null) n1 = valFound
+                    else if (num == 2 && n2 == null) n2 = valFound
+                }
+            }
+            if (n1 != null || n2 != null) Pair(n1 ?: 0.0, n2 ?: 0.0)
+            else Pair(fallbackTotal, 0.0)
+        } catch (_: Exception) {
+            Pair(fallbackTotal, 0.0)
+        }
     }
 
     private fun plainDec(v: Double): String {
@@ -176,11 +249,21 @@ class ShiftManagementViewModel @Inject constructor(
 
     fun prepareCloseShift(pump: Pump) {
         val shift = _uiState.value.openShiftsByPumpId[pump.pumpId]
+        val openPair = if (shift != null) {
+            extractNozzlePairFromNotes(
+                notes = shift.handoverNotes,
+                tag = "OPEN_AUDIT",
+                preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
+                fallbackTotal = shift.openingReading
+            )
+        } else Pair(0.0, 0.0)
         _uiState.value = _uiState.value.copy(
             activeClosePump = pump,
             activeCloseShift = shift,
             closeBaseline = null,
             isLoadingCloseBaseline = shift != null,
+            closingNozzle1Reading = if (shift != null) plainDec(openPair.first) else "",
+            closingNozzle2Reading = if (shift != null) plainDec(openPair.second) else "",
             closingMeterReading = shift?.let { plainDec(it.openingReading) } ?: "",
             closingDipReading = shift?.openingDipstickReading?.let { plainDec(it) } ?: "",
             closingCashFloat = shift?.openingCashFloat?.let { plainDec(it) } ?: "0",
@@ -198,6 +281,8 @@ class ShiftManagementViewModel @Inject constructor(
                         _uiState.value = _uiState.value.copy(
                             closeBaseline = cb,
                             isLoadingCloseBaseline = false,
+                            closingNozzle1Reading = plainDec(cb.autoClosingNozzle1),
+                            closingNozzle2Reading = plainDec(cb.autoClosingNozzle2),
                             closingMeterReading = plainDec(cb.autoClosingMeter),
                             closingDipReading = plainDec(cb.expectedClosingDipLiters),
                             closingCashFloat = plainDec(shift.openingCashFloat ?: 0.0),
@@ -224,6 +309,28 @@ class ShiftManagementViewModel @Inject constructor(
 
     fun onClosingMeterReadingChange(reading: String) {
         _uiState.value = _uiState.value.copy(closingMeterReading = reading, error = null)
+    }
+
+    fun onClosingNozzle1ReadingChange(reading: String) {
+        val cur = _uiState.value
+        val n1 = reading.toDoubleOrNull() ?: 0.0
+        val n2 = cur.closingNozzle2Reading.toDoubleOrNull() ?: 0.0
+        _uiState.value = cur.copy(
+            closingNozzle1Reading = reading,
+            closingMeterReading = plainDec(n1 + n2),
+            error = null
+        )
+    }
+
+    fun onClosingNozzle2ReadingChange(reading: String) {
+        val cur = _uiState.value
+        val n1 = cur.closingNozzle1Reading.toDoubleOrNull() ?: 0.0
+        val n2 = reading.toDoubleOrNull() ?: 0.0
+        _uiState.value = cur.copy(
+            closingNozzle2Reading = reading,
+            closingMeterReading = plainDec(n1 + n2),
+            error = null
+        )
     }
 
     fun onClosingDipReadingChange(value: String) {
@@ -254,6 +361,8 @@ class ShiftManagementViewModel @Inject constructor(
         val cb = _uiState.value.closeBaseline ?: return
         val shift = _uiState.value.activeCloseShift
         _uiState.value = _uiState.value.copy(
+            closingNozzle1Reading = plainDec(cb.autoClosingNozzle1),
+            closingNozzle2Reading = plainDec(cb.autoClosingNozzle2),
             closingMeterReading = plainDec(cb.autoClosingMeter),
             closingDipReading = plainDec(cb.expectedClosingDipLiters),
             closingCashFloat = plainDec(shift?.openingCashFloat ?: 0.0),
@@ -316,6 +425,28 @@ class ShiftManagementViewModel @Inject constructor(
             try {
                 // Use API 24+ compatible date formatting
                 val currentTime = dateFormatter.format(Date())
+                val autoN1 = state.baseline?.autoOpeningNozzle1 ?: autoMeter
+                val autoN2 = state.baseline?.autoOpeningNozzle2 ?: 0.0
+                val physN1 = state.openingNozzle1Reading.toDoubleOrNull() ?: reading
+                val physN2 = state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val nozzlesJson = org.json.JSONArray().apply {
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 1)
+                        put("nozzleLabel", "Nozzle 1")
+                        put("pricePerLiter", exactRate)
+                        put("autoMeter", autoN1)
+                        put("physicalMeter", physN1)
+                        put("meterDiff", physN1 - autoN1)
+                    })
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 2)
+                        put("nozzleLabel", "Nozzle 2")
+                        put("pricePerLiter", exactRate)
+                        put("autoMeter", autoN2)
+                        put("physicalMeter", physN2)
+                        put("meterDiff", physN2 - autoN2)
+                    })
+                }
                 val auditJson = org.json.JSONObject().apply {
                     put("version", 1)
                     put("autoMeter", autoMeter)
@@ -331,6 +462,7 @@ class ShiftManagementViewModel @Inject constructor(
                     put("physicalSalesDisplay", physicalSalesDisp)
                     put("salesDisplayDiff", physicalSalesDisp - autoSalesDisp)
                     put("exactFuelPrice", exactRate)
+                    put("nozzles", nozzlesJson)
                     put("baselineSource", state.baseline?.let { "${it.dipAnchorLabel} (${it.dipAnchorLiters} L) + Refills (${it.refillsSinceAnchor} L) - Sales (${it.salesSinceAnchor} L)" } ?: "Admin Start")
                     if (!state.baseline?.latestRefillCode.isNullOrBlank()) put("latestRefillCode", state.baseline?.latestRefillCode)
                     put("recordedAt", currentTime)
@@ -371,10 +503,12 @@ class ShiftManagementViewModel @Inject constructor(
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         successMessage = "Shift opened successfully for ${pump.pumpName}",
-                        selectedPump = null,
-                        selectedShift = null,
-                        openingMeterReading = "",
-                        openingDipReading = "",
+                         selectedPump = null,
+                         selectedShift = null,
+                         openingMeterReading = "",
+                         openingNozzle1Reading = "",
+                         openingNozzle2Reading = "",
+                         openingDipReading = "",
                         openingCashFloat = "0",
                         openingSalesDisplay = "0",
                         baseline = null
@@ -447,6 +581,36 @@ class ShiftManagementViewModel @Inject constructor(
             try {
                 // Use API 24+ compatible date formatting
                 val currentTime = dateFormatter.format(Date())
+                val (openN1, openN2) = extractNozzlePairFromNotes(
+                    notes = shift?.handoverNotes,
+                    tag = "OPEN_AUDIT",
+                    preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
+                    fallbackTotal = openingMeter
+                )
+                val stopN1 = state.closingNozzle1Reading.toDoubleOrNull() ?: reading
+                val stopN2 = state.closingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val n1Sold = maxOf(0.0, stopN1 - openN1)
+                val n2Sold = maxOf(0.0, stopN2 - openN2)
+                val closeNozzlesJson = org.json.JSONArray().apply {
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 1)
+                        put("nozzleLabel", "Nozzle 1")
+                        put("startMeter", openN1)
+                        put("stopMeter", stopN1)
+                        put("soldLiters", n1Sold)
+                        put("pricePerLiter", exactRate)
+                        put("totalAmount", n1Sold * exactRate)
+                    })
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 2)
+                        put("nozzleLabel", "Nozzle 2")
+                        put("startMeter", openN2)
+                        put("stopMeter", stopN2)
+                        put("soldLiters", n2Sold)
+                        put("pricePerLiter", exactRate)
+                        put("totalAmount", n2Sold * exactRate)
+                    })
+                }
                 val closeAuditJson = org.json.JSONObject().apply {
                     put("version", 1)
                     put("autoClosingMeter", cb?.autoClosingMeter ?: (openingMeter + totalLiters))
@@ -465,6 +629,7 @@ class ShiftManagementViewModel @Inject constructor(
                     put("physicalCashCollected", amountReceivedVal)
                     put("cashVariance", cashVariance)
                     put("exactFuelPrice", exactRate)
+                    put("nozzles", closeNozzlesJson)
                     put("recordedAt", currentTime)
                 }
 
@@ -532,9 +697,11 @@ class ShiftManagementViewModel @Inject constructor(
                         successMessage = "Shift closed & reconciled${pump?.let { " for ${it.pumpName}" } ?: ""}",
                         activeClosePump = null,
                         activeCloseShift = null,
-                        closeBaseline = null,
-                        closingMeterReading = "",
-                        closingDipReading = "",
+                         closeBaseline = null,
+                         closingMeterReading = "",
+                         closingNozzle1Reading = "",
+                         closingNozzle2Reading = "",
+                         closingDipReading = "",
                         closingCashFloat = "0",
                         closingTotalSales = "",
                         closingAmountReceived = "",

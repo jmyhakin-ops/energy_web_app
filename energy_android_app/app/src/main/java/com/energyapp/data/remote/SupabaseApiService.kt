@@ -1399,6 +1399,49 @@ class SupabaseApiService @Inject constructor(
         return 0L
     }
 
+    private fun extractNozzlePairFromNotes(
+        notes: String?,
+        tag: String,
+        preferredKeys: List<String>,
+        fallbackTotal: Double
+    ): Pair<Double, Double> {
+        if (notes.isNullOrBlank()) return Pair(fallbackTotal, 0.0)
+        return try {
+            val startTag = "[$tag]"
+            val endTag = "[/$tag]"
+            val sIdx = notes.indexOf(startTag)
+            val eIdx = notes.indexOf(endTag)
+            if (sIdx < 0 || eIdx <= sIdx) return Pair(fallbackTotal, 0.0)
+            val rawJson = notes.substring(sIdx + startTag.length, eIdx).trim()
+            val root = org.json.JSONObject(rawJson)
+            val arr = root.optJSONArray("nozzles") ?: return Pair(fallbackTotal, 0.0)
+            var n1: Double? = null
+            var n2: Double? = null
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val num = obj.optInt("nozzleNumber", i + 1)
+                var valFound: Double? = null
+                for (k in preferredKeys) {
+                    if (obj.has(k) && !obj.isNull(k)) {
+                        val d = obj.optDouble(k, Double.NaN)
+                        if (!d.isNaN()) {
+                            valFound = d
+                            break
+                        }
+                    }
+                }
+                if (valFound != null) {
+                    if (num == 1 && n1 == null) n1 = valFound
+                    else if (num == 2 && n2 == null) n2 = valFound
+                }
+            }
+            if (n1 != null || n2 != null) Pair(n1 ?: 0.0, n2 ?: 0.0)
+            else Pair(fallbackTotal, 0.0)
+        } catch (_: Exception) {
+            Pair(fallbackTotal, 0.0)
+        }
+    }
+
     /**
      * Auto-compute Start Shift opening meter, underground tank stock (last dip/shift close + refills - sales),
      * cash float, cumulative sales display, and unrounded retail rate for a selected pump.
@@ -1434,7 +1477,14 @@ class SupabaseApiService @Inject constructor(
             val exactFuelPrice = matchedFuel?.pricePerLiter ?: 0.0
 
             val lastPumpShift = pumpClosed.firstOrNull()
-            val autoOpeningMeter = lastPumpShift?.closingReading?.takeIf { it > 0.0 } ?: 0.0
+            val rawOpeningMeter = lastPumpShift?.closingReading?.takeIf { it > 0.0 } ?: 0.0
+            val (autoOpeningNozzle1, autoOpeningNozzle2) = extractNozzlePairFromNotes(
+                notes = lastPumpShift?.handoverNotes,
+                tag = "CLOSE_AUDIT",
+                preferredKeys = listOf("stopMeter", "physicalMeter", "closingMeter", "closingReading", "autoMeter"),
+                fallbackTotal = rawOpeningMeter
+            )
+            val autoOpeningMeter = if (rawOpeningMeter > 0.0) rawOpeningMeter else (autoOpeningNozzle1 + autoOpeningNozzle2)
             val meterSourceLabel = if (lastPumpShift != null) {
                 "Prev Shift #${lastPumpShift.pumpShiftId} Close"
             } else {
@@ -1520,6 +1570,8 @@ class SupabaseApiService @Inject constructor(
             Result.success(
                 StartShiftBaseline(
                     autoOpeningMeter = autoOpeningMeter,
+                    autoOpeningNozzle1 = kotlin.math.round(autoOpeningNozzle1 * 100.0) / 100.0,
+                    autoOpeningNozzle2 = kotlin.math.round(autoOpeningNozzle2 * 100.0) / 100.0,
                     meterSourceLabel = meterSourceLabel,
                     autoOpeningDipLiters = roundedExpected,
                     dipAnchorLiters = anchorLiters,
@@ -1600,7 +1652,15 @@ class SupabaseApiService @Inject constructor(
             val latestRefillCode = refills.firstOrNull()?.refillCode
 
             val cleanPosLiters = kotlin.math.round(posLiters * 100.0) / 100.0
+            val (openNozzle1, openNozzle2) = extractNozzlePairFromNotes(
+                notes = shift.handoverNotes,
+                tag = "OPEN_AUDIT",
+                preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
+                fallbackTotal = shift.openingReading
+            )
             val autoCloseMeter = kotlin.math.round((shift.openingReading + cleanPosLiters) * 100.0) / 100.0
+            val autoCloseNozzle1 = kotlin.math.round((openNozzle1 + cleanPosLiters) * 100.0) / 100.0
+            val autoCloseNozzle2 = kotlin.math.round(openNozzle2 * 100.0) / 100.0
             val openDip = shift.openingDipstickReading ?: 0.0
             val expectedCloseDip = if (openDip > 0.0 || midShiftRefillSum > 0.0) {
                 maxOf(0.0, kotlin.math.round((openDip + midShiftRefillSum - cleanPosLiters) * 100.0) / 100.0)
@@ -1614,7 +1674,11 @@ class SupabaseApiService @Inject constructor(
                     mpesaSales = kotlin.math.round(mpesa * 100.0) / 100.0,
                     creditSales = kotlin.math.round(credit * 100.0) / 100.0,
                     cashSales = kotlin.math.round(cash * 100.0) / 100.0,
+                    openingNozzle1 = kotlin.math.round(openNozzle1 * 100.0) / 100.0,
+                    openingNozzle2 = kotlin.math.round(openNozzle2 * 100.0) / 100.0,
                     autoClosingMeter = autoCloseMeter,
+                    autoClosingNozzle1 = autoCloseNozzle1,
+                    autoClosingNozzle2 = autoCloseNozzle2,
                     expectedClosingDipLiters = expectedCloseDip,
                     midShiftRefillsLiters = kotlin.math.round(midShiftRefillSum * 100.0) / 100.0,
                     latestMidShiftRefillCode = latestRefillCode,

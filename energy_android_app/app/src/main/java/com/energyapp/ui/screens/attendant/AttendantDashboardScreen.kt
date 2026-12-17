@@ -1112,6 +1112,8 @@ fun ExecutiveStartShiftScreenContent(
     selectedPumpId: Int,
     selectedShiftId: Int,
     openingReading: String,
+    openingNozzle1Reading: String = "",
+    openingNozzle2Reading: String = "",
     openingSalesReading: String = "",
     openingDipReading: String = "",
     openingCashFloat: String = "0",
@@ -1126,6 +1128,8 @@ fun ExecutiveStartShiftScreenContent(
     onPumpSelected: (Int) -> Unit,
     onShiftSelected: (Int) -> Unit,
     onReadingChanged: (String) -> Unit,
+    onNozzle1ReadingChanged: ((String) -> Unit)? = null,
+    onNozzle2ReadingChanged: ((String) -> Unit)? = null,
     onSalesReadingChanged: (String) -> Unit = {},
     onDipReadingChanged: (String) -> Unit = {},
     onCashFloatChanged: (String) -> Unit = {},
@@ -1509,28 +1513,71 @@ fun ExecutiveStartShiftScreenContent(
                             }
                             if (baseline != null) {
                                 Text(
-                                    text = "Auto Close Reading: ${String.format("%,.2f", autoMeter)} L (${baseline.meterSourceLabel})",
+                                    text = "Auto Close Reading: ${String.format("%,.2f", autoMeter)} L • N1 ${String.format("%,.2f", baseline.autoOpeningNozzle1)} + N2 ${String.format("%,.2f", baseline.autoOpeningNozzle2)} (${baseline.meterSourceLabel})",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextSecondary
                                 )
                             }
-                            OutlinedTextField(
-                                value = openingReading,
-                                onValueChange = onReadingChanged,
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Physical Meter Totalizer Reading *", fontSize = 11.5.sp) },
-                                placeholder = { Text("0.00", fontSize = 12.sp) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                shape = RoundedCornerShape(12.dp),
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = AuroraEmerald,
-                                    unfocusedBorderColor = AuroraBorderBlue,
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White
+                            if (onNozzle1ReadingChanged != null && onNozzle2ReadingChanged != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = openingNozzle1Reading,
+                                        onValueChange = onNozzle1ReadingChanged,
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("Nozzle 1 Start (L) *", fontSize = 11.sp) },
+                                        placeholder = { Text("0.00", fontSize = 12.sp) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = RoundedCornerShape(12.dp),
+                                        singleLine = true,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = AuroraEmerald,
+                                            unfocusedBorderColor = AuroraBorderBlue,
+                                            focusedContainerColor = Color.White,
+                                            unfocusedContainerColor = Color.White
+                                        )
+                                    )
+                                    OutlinedTextField(
+                                        value = openingNozzle2Reading,
+                                        onValueChange = onNozzle2ReadingChanged,
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("Nozzle 2 Start (L)", fontSize = 11.sp) },
+                                        placeholder = { Text("0.00", fontSize = 12.sp) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = RoundedCornerShape(12.dp),
+                                        singleLine = true,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = AuroraEmerald,
+                                            unfocusedBorderColor = AuroraBorderBlue,
+                                            focusedContainerColor = Color.White,
+                                            unfocusedContainerColor = Color.White
+                                        )
+                                    )
+                                }
+                                Text(
+                                    text = "Combined Pump Meter Total (N1 + N2): ${openingReading.ifBlank { "0.00" }} L",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AuroraNavy
                                 )
-                            )
+                            } else {
+                                OutlinedTextField(
+                                    value = openingReading,
+                                    onValueChange = onReadingChanged,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Physical Meter Totalizer Reading *", fontSize = 11.5.sp) },
+                                    placeholder = { Text("0.00", fontSize = 12.sp) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = AuroraEmerald,
+                                        unfocusedBorderColor = AuroraBorderBlue,
+                                        focusedContainerColor = Color.White,
+                                        unfocusedContainerColor = Color.White
+                                    )
+                                )
+                            }
                         }
                     }
 
@@ -1774,6 +1821,8 @@ fun ExecutiveCloseShiftScreenContent(
     activeShift: PumpShiftResponse,
     pumpName: String = "Pump",
     closingReading: String,
+    closingNozzle1Reading: String = "",
+    closingNozzle2Reading: String = "",
     closingSalesReading: String = "",
     closingDipReading: String = "",
     closingCashFloat: String = "0",
@@ -1791,6 +1840,8 @@ fun ExecutiveCloseShiftScreenContent(
     isLoading: Boolean,
     errorMessage: String? = null,
     onClosingReadingChanged: (String) -> Unit,
+    onClosingNozzle1Changed: ((String) -> Unit)? = null,
+    onClosingNozzle2Changed: ((String) -> Unit)? = null,
     onClosingSalesReadingChanged: (String) -> Unit = {},
     onClosingDipReadingChanged: (String) -> Unit = {},
     onClosingCashFloatChanged: (String) -> Unit = {},
@@ -1969,25 +2020,61 @@ fun ExecutiveCloseShiftScreenContent(
                         fontWeight = FontWeight.SemiBold
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = closingReading,
-                            onValueChange = onClosingReadingChanged,
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Physical Close Meter *", fontSize = 11.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = RoundedCornerShape(12.dp),
-                            singleLine = true
-                        )
+                    if (onClosingNozzle1Changed != null && onClosingNozzle2Changed != null) {
+                        val openN1 = closeBaseline?.openingNozzle1 ?: activeShift.openingReading
+                        val openN2 = closeBaseline?.openingNozzle2 ?: 0.0
+                        val n1Sold = maxOf(0.0, (closingNozzle1Reading.toDoubleOrNull() ?: openN1) - openN1)
+                        val n2Sold = maxOf(0.0, (closingNozzle2Reading.toDoubleOrNull() ?: openN2) - openN2)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = closingNozzle1Reading,
+                                onValueChange = onClosingNozzle1Changed,
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Nozzle 1 Close (${String.format("%.1f", n1Sold)} L)", fontSize = 10.5.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = closingNozzle2Reading,
+                                onValueChange = onClosingNozzle2Changed,
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Nozzle 2 Close (${String.format("%.1f", n2Sold)} L)", fontSize = 10.5.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true
+                            )
+                        }
                         OutlinedTextField(
                             value = closingSalesReading,
                             onValueChange = onClosingSalesReadingChanged,
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Display Sales (KES)", fontSize = 11.sp) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Display Sales (KES) • Combined Close: ${closingReading.ifBlank { "0.00" }} L", fontSize = 11.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = RoundedCornerShape(12.dp),
                             singleLine = true
                         )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = closingReading,
+                                onValueChange = onClosingReadingChanged,
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Physical Close Meter *", fontSize = 11.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = closingSalesReading,
+                                onValueChange = onClosingSalesReadingChanged,
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Display Sales (KES)", fontSize = 11.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true
+                            )
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -47,7 +47,9 @@ data class AttendantDashboardUiState(
     // Start shift form — dual Automatic System Baseline vs Physical Readings
     val selectedPumpId: Int = 0,
     val selectedShiftId: Int = 0,
-    val openingReading: String = "",          // Physical Litres meter reading at shift start
+    val openingReading: String = "",          // Combined physical Litres meter reading at shift start (N1 + N2)
+    val openingNozzle1Reading: String = "",   // Nozzle 1 physical meter reading at shift start
+    val openingNozzle2Reading: String = "",   // Nozzle 2 physical meter reading at shift start
     val openingSalesReading: String = "",     // Physical Sales (KES) meter reading at shift start
     val openingDipReading: String = "",       // Physical Dip/tank level reading at shift start
     val openingCashFloat: String = "0",       // Physical Cash Float at shift start
@@ -57,7 +59,9 @@ data class AttendantDashboardUiState(
     val isLoadingBaseline: Boolean = false,
     // Close shift form — per pump
     val selectedPumpShiftToClose: PumpShiftResponse? = null,
-    val closingReading: String = "",
+    val closingReading: String = "",          // Combined physical closing meter reading (N1 + N2)
+    val closingNozzle1Reading: String = "",   // Nozzle 1 physical closing meter reading
+    val closingNozzle2Reading: String = "",   // Nozzle 2 physical closing meter reading
     val closingSalesReading: String = "",     // Sales (KES) meter reading at shift end
     val closingDipReading: String = "",       // Dip/tank level reading at shift end
     val closingCashFloat: String = "0",
@@ -237,6 +241,8 @@ class AttendantDashboardViewModel @Inject constructor(
             selectedPumpId = 0,
             selectedShiftId = 0,
             openingReading = "",
+            openingNozzle1Reading = "",
+            openingNozzle2Reading = "",
             openingSalesReading = "",
             openingDipReading = "",
             openingCashFloat = "0",
@@ -254,11 +260,19 @@ class AttendantDashboardViewModel @Inject constructor(
      */
     fun showCloseShiftDialogForPump(pumpShift: PumpShiftResponse) {
         val cal = java.util.Calendar.getInstance()
+        val (openN1, openN2) = extractNozzlePairFromNotes(
+            notes = pumpShift.handoverNotes,
+            tag = "OPEN_AUDIT",
+            preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
+            fallbackTotal = pumpShift.openingReading
+        )
         _uiState.update { it.copy(
             showCloseShiftDialog = true,
             selectedPumpShiftToClose = pumpShift,
             error = null, successMessage = null,
-            closingReading = formatPlainDecimal(pumpShift.openingReading),
+            closingNozzle1Reading = formatPlainDecimal(openN1),
+            closingNozzle2Reading = formatPlainDecimal(openN2),
+            closingReading = formatPlainDecimal(openN1 + openN2),
             closingSalesReading = "",
             closingDipReading = "",
             closingCashFloat = formatPlainDecimal(pumpShift.openingCashFloat ?: 0.0),
@@ -284,6 +298,8 @@ class AttendantDashboardViewModel @Inject constructor(
             showCloseShiftDialog = false,
             selectedPumpShiftToClose = null,
             closingReading = "",
+            closingNozzle1Reading = "",
+            closingNozzle2Reading = "",
             closingSalesReading = "",
             closingDipReading = "",
             closingCashFloat = "0",
@@ -311,6 +327,8 @@ class AttendantDashboardViewModel @Inject constructor(
                         baseline = b,
                         isLoadingBaseline = false,
                         fuelPricePerLiter = b.exactFuelPrice,
+                        openingNozzle1Reading = formatPlainDecimal(b.autoOpeningNozzle1),
+                        openingNozzle2Reading = formatPlainDecimal(b.autoOpeningNozzle2),
                         openingReading = formatPlainDecimal(b.autoOpeningMeter),
                         openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
                         openingCashFloat = formatPlainDecimal(b.autoCashFloat),
@@ -327,6 +345,8 @@ class AttendantDashboardViewModel @Inject constructor(
         val b = _uiState.value.baseline ?: return
         _uiState.update {
             it.copy(
+                openingNozzle1Reading = formatPlainDecimal(b.autoOpeningNozzle1),
+                openingNozzle2Reading = formatPlainDecimal(b.autoOpeningNozzle2),
                 openingReading = formatPlainDecimal(b.autoOpeningMeter),
                 openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
                 openingCashFloat = formatPlainDecimal(b.autoCashFloat),
@@ -343,6 +363,49 @@ class AttendantDashboardViewModel @Inject constructor(
         _uiState.update { it.copy(openingAuditNote = value) }
     }
 
+    private fun extractNozzlePairFromNotes(
+        notes: String?,
+        tag: String,
+        preferredKeys: List<String>,
+        fallbackTotal: Double
+    ): Pair<Double, Double> {
+        if (notes.isNullOrBlank()) return Pair(fallbackTotal, 0.0)
+        return try {
+            val startTag = "[$tag]"
+            val endTag = "[/$tag]"
+            val sIdx = notes.indexOf(startTag)
+            val eIdx = notes.indexOf(endTag)
+            if (sIdx < 0 || eIdx <= sIdx) return Pair(fallbackTotal, 0.0)
+            val rawJson = notes.substring(sIdx + startTag.length, eIdx).trim()
+            val root = org.json.JSONObject(rawJson)
+            val arr = root.optJSONArray("nozzles") ?: return Pair(fallbackTotal, 0.0)
+            var n1: Double? = null
+            var n2: Double? = null
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val num = obj.optInt("nozzleNumber", i + 1)
+                var valFound: Double? = null
+                for (k in preferredKeys) {
+                    if (obj.has(k) && !obj.isNull(k)) {
+                        val d = obj.optDouble(k, Double.NaN)
+                        if (!d.isNaN()) {
+                            valFound = d
+                            break
+                        }
+                    }
+                }
+                if (valFound != null) {
+                    if (num == 1 && n1 == null) n1 = valFound
+                    else if (num == 2 && n2 == null) n2 = valFound
+                }
+            }
+            if (n1 != null || n2 != null) Pair(n1 ?: 0.0, n2 ?: 0.0)
+            else Pair(fallbackTotal, 0.0)
+        } catch (_: Exception) {
+            Pair(fallbackTotal, 0.0)
+        }
+    }
+
     private fun formatPlainDecimal(v: Double): String {
         if (v == 0.0) return "0"
         return java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
@@ -356,6 +419,28 @@ class AttendantDashboardViewModel @Inject constructor(
         _uiState.update { it.copy(openingReading = value) }
     }
 
+    fun updateOpeningNozzle1Reading(value: String) {
+        _uiState.update { cur ->
+            val n1 = value.toDoubleOrNull() ?: 0.0
+            val n2 = cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+            cur.copy(
+                openingNozzle1Reading = value,
+                openingReading = formatPlainDecimal(n1 + n2)
+            )
+        }
+    }
+
+    fun updateOpeningNozzle2Reading(value: String) {
+        _uiState.update { cur ->
+            val n1 = cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0
+            val n2 = value.toDoubleOrNull() ?: 0.0
+            cur.copy(
+                openingNozzle2Reading = value,
+                openingReading = formatPlainDecimal(n1 + n2)
+            )
+        }
+    }
+
     fun updateOpeningSalesReading(value: String) {
         _uiState.update { it.copy(openingSalesReading = value) }
     }
@@ -366,6 +451,28 @@ class AttendantDashboardViewModel @Inject constructor(
 
     fun updateClosingReading(value: String) {
         _uiState.update { it.copy(closingReading = value) }
+    }
+
+    fun updateClosingNozzle1Reading(value: String) {
+        _uiState.update { cur ->
+            val n1 = value.toDoubleOrNull() ?: 0.0
+            val n2 = cur.closingNozzle2Reading.toDoubleOrNull() ?: 0.0
+            cur.copy(
+                closingNozzle1Reading = value,
+                closingReading = formatPlainDecimal(n1 + n2)
+            )
+        }
+    }
+
+    fun updateClosingNozzle2Reading(value: String) {
+        _uiState.update { cur ->
+            val n1 = cur.closingNozzle1Reading.toDoubleOrNull() ?: 0.0
+            val n2 = value.toDoubleOrNull() ?: 0.0
+            cur.copy(
+                closingNozzle2Reading = value,
+                closingReading = formatPlainDecimal(n1 + n2)
+            )
+        }
     }
 
     fun updateClosingSalesReading(value: String) {
@@ -399,8 +506,12 @@ class AttendantDashboardViewModel @Inject constructor(
     fun syncClosePhysicalToExpected() {
         val shift = _uiState.value.selectedPumpShiftToClose ?: _uiState.value.activeShift ?: return
         val b = _uiState.value.closeBaseline ?: return
+        val n1 = if (b.posRecordedLiters > 0.0) b.autoClosingNozzle1 else b.openingNozzle1
+        val n2 = if (b.posRecordedLiters > 0.0) b.autoClosingNozzle2 else b.openingNozzle2
         _uiState.update {
             it.copy(
+                closingNozzle1Reading = formatPlainDecimal(n1),
+                closingNozzle2Reading = formatPlainDecimal(n2),
                 closingReading = formatPlainDecimal(if (b.posRecordedLiters > 0.0) b.autoClosingMeter else shift.openingReading),
                 closingDipReading = if (b.expectedClosingDipLiters > 0.0) formatPlainDecimal(b.expectedClosingDipLiters) else it.closingDipReading,
                 closingCashFloat = formatPlainDecimal(shift.openingCashFloat ?: 0.0),
@@ -437,6 +548,10 @@ class AttendantDashboardViewModel @Inject constructor(
                     _uiState.update { state ->
                         val suggestedMeter = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingMeter)
                         else state.closingReading.ifEmpty { formatPlainDecimal(shift.openingReading) }
+                        val suggestedN1 = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingNozzle1)
+                        else state.closingNozzle1Reading.ifEmpty { formatPlainDecimal(b.openingNozzle1) }
+                        val suggestedN2 = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingNozzle2)
+                        else state.closingNozzle2Reading.ifEmpty { formatPlainDecimal(b.openingNozzle2) }
                         val suggestedDip = if (state.closingDipReading.isEmpty() && b.expectedClosingDipLiters > 0.0)
                             formatPlainDecimal(b.expectedClosingDipLiters)
                         else state.closingDipReading
@@ -451,6 +566,8 @@ class AttendantDashboardViewModel @Inject constructor(
                             shiftCashSales = b.cashSales,
                             shiftTotalSales = b.posTotalAmount,
                             shiftLitersSold = b.posRecordedLiters,
+                            closingNozzle1Reading = suggestedN1,
+                            closingNozzle2Reading = suggestedN2,
                             closingReading = suggestedMeter,
                             closingDipReading = suggestedDip,
                             totalSalesAmount = suggestedTotal,
@@ -511,6 +628,28 @@ class AttendantDashboardViewModel @Inject constructor(
                 val exactRate = state.fuelPricePerLiter.takeIf { it > 0.0 } ?: (state.baseline?.exactFuelPrice ?: 0.0)
                 val b = state.baseline
                 val autoMeter = b?.autoOpeningMeter ?: 0.0
+                val autoN1 = b?.autoOpeningNozzle1 ?: autoMeter
+                val autoN2 = b?.autoOpeningNozzle2 ?: 0.0
+                val physN1 = state.openingNozzle1Reading.toDoubleOrNull() ?: reading
+                val physN2 = state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val nozzlesJson = org.json.JSONArray().apply {
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 1)
+                        put("nozzleLabel", "Nozzle 1")
+                        put("pricePerLiter", exactRate)
+                        put("autoMeter", autoN1)
+                        put("physicalMeter", physN1)
+                        put("meterDiff", physN1 - autoN1)
+                    })
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 2)
+                        put("nozzleLabel", "Nozzle 2")
+                        put("pricePerLiter", exactRate)
+                        put("autoMeter", autoN2)
+                        put("physicalMeter", physN2)
+                        put("meterDiff", physN2 - autoN2)
+                    })
+                }
                 val autoDip = b?.autoOpeningDipLiters ?: 0.0
                 val autoFloat = b?.autoCashFloat ?: 0.0
                 val autoSalesDisp = b?.autoSalesDisplay ?: 0.0
@@ -530,6 +669,7 @@ class AttendantDashboardViewModel @Inject constructor(
                     put("physicalSalesDisplay", physicalSalesDisp)
                     put("salesDisplayDiff", physicalSalesDisp - autoSalesDisp)
                     put("exactFuelPrice", exactRate)
+                    put("nozzles", nozzlesJson)
                     put("baselineSource", b?.let { "${it.dipAnchorLabel} (${it.dipAnchorLiters} L) + Refills (${it.refillsSinceAnchor} L) - Sales (${it.salesSinceAnchor} L)" } ?: "Mobile Start")
                     if (!b?.latestRefillCode.isNullOrBlank()) put("latestRefillCode", b?.latestRefillCode)
                     put("recordedAt", openTimeStr)
@@ -574,10 +714,12 @@ class AttendantDashboardViewModel @Inject constructor(
                         isShiftLoading = false,
                         showStartShiftDialog = false,
                         successMessage = "✅ Shift started on $pumpName!",
-                        selectedPumpId = 0,
-                        selectedShiftId = 0,
-                        openingReading = "",
-                        openingSalesReading = "",
+                         selectedPumpId = 0,
+                         selectedShiftId = 0,
+                         openingReading = "",
+                         openingNozzle1Reading = "",
+                         openingNozzle2Reading = "",
+                         openingSalesReading = "",
                         openingDipReading = "",
                         openingCashFloat = "0",
                         fuelPricePerLiter = 0.0,
@@ -648,6 +790,38 @@ class AttendantDashboardViewModel @Inject constructor(
                     closingDipVal - expectedCloseDip
                 } else 0.0
 
+                val exactRate = b?.exactFuelPrice ?: (shift.fuelPricePerLiter ?: 0.0)
+                val (openN1, openN2) = extractNozzlePairFromNotes(
+                    notes = shift.handoverNotes,
+                    tag = "OPEN_AUDIT",
+                    preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
+                    fallbackTotal = shift.openingReading
+                )
+                val stopN1 = state.closingNozzle1Reading.toDoubleOrNull() ?: closingReadingVal
+                val stopN2 = state.closingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val n1Sold = maxOf(0.0, stopN1 - openN1)
+                val n2Sold = maxOf(0.0, stopN2 - openN2)
+                val closeNozzlesJson = org.json.JSONArray().apply {
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 1)
+                        put("nozzleLabel", "Nozzle 1")
+                        put("startMeter", openN1)
+                        put("stopMeter", stopN1)
+                        put("soldLiters", n1Sold)
+                        put("pricePerLiter", exactRate)
+                        put("totalAmount", n1Sold * exactRate)
+                    })
+                    put(org.json.JSONObject().apply {
+                        put("nozzleNumber", 2)
+                        put("nozzleLabel", "Nozzle 2")
+                        put("startMeter", openN2)
+                        put("stopMeter", stopN2)
+                        put("soldLiters", n2Sold)
+                        put("pricePerLiter", exactRate)
+                        put("totalAmount", n2Sold * exactRate)
+                    })
+                }
+
                 val closeAuditJson = org.json.JSONObject().apply {
                     put("version", 1)
                     put("autoClosingMeter", b?.autoClosingMeter ?: (shift.openingReading + state.shiftLitersSold))
@@ -665,7 +839,8 @@ class AttendantDashboardViewModel @Inject constructor(
                     put("expectedCashSales", cashSales)
                     put("physicalCashCollected", amountReceivedVal)
                     put("cashVariance", cashVariance)
-                    put("exactFuelPrice", b?.exactFuelPrice ?: (shift.fuelPricePerLiter ?: 0.0))
+                    put("exactFuelPrice", exactRate)
+                    put("nozzles", closeNozzlesJson)
                     put("recordedAt", closeTimeStr)
                 }
 
@@ -719,6 +894,8 @@ class AttendantDashboardViewModel @Inject constructor(
                         selectedPumpShiftToClose = null,
                         successMessage = "✅ $pumpName closed! Expected Cash: KES ${String.format("%,.0f", cashSales)}",
                         closingReading = "",
+                        closingNozzle1Reading = "",
+                        closingNozzle2Reading = "",
                         closingSalesReading = "",
                         closingDipReading = "",
                         closingCashFloat = "0",

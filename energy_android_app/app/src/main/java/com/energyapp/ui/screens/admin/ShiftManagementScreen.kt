@@ -300,7 +300,7 @@ fun ShiftManagementScreen(
                                                 color = Color.White
                                             )
                                             Text(
-                                                text = "Auto Meter: ${String.format("%,.2f", autoMeter)} L • Rate: ${formatExactPriceKes(b.exactFuelPrice)}/L${b.latestRefillCode?.let { " • Refill $it" } ?: ""}",
+                                                text = "Auto Meter: ${String.format("%,.2f", autoMeter)} L (N1 ${String.format("%,.1f", b.autoOpeningNozzle1)} + N2 ${String.format("%,.1f", b.autoOpeningNozzle2)}) • Rate: ${formatExactPriceKes(b.exactFuelPrice)}/L${b.latestRefillCode?.let { " • Refill $it" } ?: ""}",
                                                 fontSize = 10.5.sp,
                                                 color = Color(0xFFA7F3D0)
                                             )
@@ -313,7 +313,7 @@ fun ShiftManagementScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Physical Meter Reading", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    Text("Physical Dual-Nozzle Meters (Combined ${uiState.openingMeterReading.ifBlank { "0" }} L)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                                     if (b != null) {
                                         Text(
                                             text = "Diff: ${if (meterDiff >= 0) "+" else ""}${String.format("%.2f", meterDiff)} L",
@@ -324,24 +324,46 @@ fun ShiftManagementScreen(
                                     }
                                 }
 
-                                OutlinedTextField(
-                                    value = uiState.openingMeterReading,
-                                    onValueChange = viewModel::onOpeningMeterReadingChange,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    placeholder = { Text("Enter physical meter reading", color = TextSecondary) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = TextPrimary,
-                                        unfocusedTextColor = TextPrimary,
-                                        focusedContainerColor = DarkSurface,
-                                        unfocusedContainerColor = DarkSurface,
-                                        focusedBorderColor = PrimaryBlue,
-                                        unfocusedBorderColor = Color.Transparent
-                                    ),
-                                    enabled = !uiState.isLoading
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = uiState.openingNozzle1Reading,
+                                        onValueChange = viewModel::onOpeningNozzle1ReadingChange,
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("Nozzle 1 Start (L)", fontSize = 10.5.sp) },
+                                        placeholder = { Text("Nozzle 1 (L)", fontSize = 11.sp, color = TextSecondary) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = TextPrimary,
+                                            unfocusedTextColor = TextPrimary,
+                                            focusedContainerColor = DarkSurface,
+                                            unfocusedContainerColor = DarkSurface,
+                                            focusedBorderColor = PrimaryBlue,
+                                            unfocusedBorderColor = Color.Transparent
+                                        ),
+                                        enabled = !uiState.isLoading
+                                    )
+                                    OutlinedTextField(
+                                        value = uiState.openingNozzle2Reading,
+                                        onValueChange = viewModel::onOpeningNozzle2ReadingChange,
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("Nozzle 2 Start (L)", fontSize = 10.5.sp) },
+                                        placeholder = { Text("Nozzle 2 (L)", fontSize = 11.sp, color = TextSecondary) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = TextPrimary,
+                                            unfocusedTextColor = TextPrimary,
+                                            focusedContainerColor = DarkSurface,
+                                            unfocusedContainerColor = DarkSurface,
+                                            focusedBorderColor = PrimaryBlue,
+                                            unfocusedBorderColor = Color.Transparent
+                                        ),
+                                        enabled = !uiState.isLoading
+                                    )
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -735,22 +757,47 @@ private fun AdminCloseShiftPanel(
             }
         }
 
-        // Physical Closing Meter + Auto vs Physical Diff
+        // Physical Dual-Nozzle Closing Meters + Auto vs Physical Diff
+        val openN1 = cb?.openingNozzle1 ?: openMeter
+        val openN2 = cb?.openingNozzle2 ?: 0.0
+        val n1Sold = maxOf(0.0, (uiState.closingNozzle1Reading.toDoubleOrNull() ?: openN1) - openN1)
+        val n2Sold = maxOf(0.0, (uiState.closingNozzle2Reading.toDoubleOrNull() ?: openN2) - openN2)
         ShiftCloseDiffHeader(
-            label = "Physical Close Meter (Sold ${String.format("%,.2f", meterSold)} L)",
+            label = "Dual-Nozzle Close Meters (Sold ${String.format("%,.2f", meterSold)} L)",
             diffLabel = "Meter Diff: ${if (meterDiffFromAuto >= 0) "+" else ""}${String.format("%.2f", meterDiffFromAuto)} L • vs POS: ${if (meterVsPos >= 0) "+" else ""}${String.format("%.2f", meterVsPos)} L",
             isHealthy = kotlin.math.abs(meterDiffFromAuto) < 0.01 && kotlin.math.abs(meterVsPos) < 0.5
         )
-        OutlinedTextField(
-            value = uiState.closingMeterReading,
-            onValueChange = viewModel::onClosingMeterReadingChange,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Enter physical closing meter", fontSize = 12.sp, color = TextSecondary) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = fieldColors,
-            enabled = !uiState.isLoading
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = uiState.closingNozzle1Reading,
+                onValueChange = viewModel::onClosingNozzle1ReadingChange,
+                modifier = Modifier.weight(1f),
+                label = { Text("Nozzle 1 (${String.format("%.1f", n1Sold)} L)", fontSize = 10.5.sp) },
+                placeholder = { Text("Nozzle 1 Close", fontSize = 11.sp, color = TextSecondary) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                enabled = !uiState.isLoading
+            )
+            OutlinedTextField(
+                value = uiState.closingNozzle2Reading,
+                onValueChange = viewModel::onClosingNozzle2ReadingChange,
+                modifier = Modifier.weight(1f),
+                label = { Text("Nozzle 2 (${String.format("%.1f", n2Sold)} L)", fontSize = 10.5.sp) },
+                placeholder = { Text("Nozzle 2 Close", fontSize = 11.sp, color = TextSecondary) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                enabled = !uiState.isLoading
+            )
+        }
+        Text(
+            text = "Combined Close Meter (N1 + N2): ${uiState.closingMeterReading.ifBlank { "0" }} L",
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextSecondary
         )
 
         // Physical Closing Dipstick + Float Diffs

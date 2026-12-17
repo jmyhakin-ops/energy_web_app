@@ -566,6 +566,8 @@ data class FuelRefillResponse(
 
 data class StartShiftBaseline(
     val autoOpeningMeter: Double = 0.0,
+    val autoOpeningNozzle1: Double = 0.0,
+    val autoOpeningNozzle2: Double = 0.0,
     val meterSourceLabel: String = "Initial meter",
     val autoOpeningDipLiters: Double = 0.0,
     val dipAnchorLiters: Double = 0.0,
@@ -586,7 +588,11 @@ data class CloseShiftBaseline(
     val mpesaSales: Double = 0.0,
     val creditSales: Double = 0.0,
     val cashSales: Double = 0.0,
+    val openingNozzle1: Double = 0.0,
+    val openingNozzle2: Double = 0.0,
     val autoClosingMeter: Double = 0.0,
+    val autoClosingNozzle1: Double = 0.0,
+    val autoClosingNozzle2: Double = 0.0,
     val expectedClosingDipLiters: Double = 0.0,
     val midShiftRefillsLiters: Double = 0.0,
     val latestMidShiftRefillCode: String? = null,

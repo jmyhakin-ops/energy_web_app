@@ -273,6 +273,19 @@ fun PumpCard(
                                 color = if (pump.isActive) Success else Error
                             )
                         }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(GradientPurple.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "2 Nozzles",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GradientPurple
+                            )
+                        }
                     }
                 }
             }
