@@ -107,8 +107,76 @@ type StatusFilter = "all" | "active" | "inactive" | "on_shift"
 type ViewMode = "both" | "cards" | "grid"
 type SortKey = "pump_name" | "station" | "fuel" | "shift" | "liters" | "revenue" | "status"
 
-function generatePumpName(stationPumpCount: number): string {
-  return `Pump ${stationPumpCount + 1}`
+type PumpNameStyle = "fuel_short" | "fuel_pump"
+
+function getFuelShortLabel(fuel: FuelType | null | undefined, allFuelTypes: FuelType[]): string {
+  const raw = (fuel?.fuel_name || "").trim()
+  if (!raw) return "Pump"
+  const lower = raw.toLowerCase()
+
+  if (lower.includes("diesel") || lower === "ago") {
+    const dieselVariants = allFuelTypes.filter((f) => f.fuel_name.toLowerCase().includes("diesel"))
+    return dieselVariants.length > 1 ? raw : "Diesel"
+  }
+  if (lower.includes("petrol") || lower.includes("super") || lower.includes("unleaded") || lower === "pms") {
+    const petrolVariants = allFuelTypes.filter((f) => {
+      const n = f.fuel_name.toLowerCase()
+      return n.includes("petrol") || n.includes("super") || n.includes("unleaded")
+    })
+    return petrolVariants.length > 1 ? raw : "Petrol"
+  }
+  if (lower.includes("kerosene") || lower.includes("paraffin") || lower === "dpk") {
+    return "Kerosene"
+  }
+  if (lower.includes("lpg") || lower.includes("gas")) {
+    return "LPG"
+  }
+  return raw
+}
+
+function formatFuelPumpName(label: string, num: number, style: PumpNameStyle = "fuel_short"): string {
+  const safeLabel = (label || "Pump").trim()
+  if (safeLabel === "Pump") return `Pump ${num}`
+  return style === "fuel_pump" ? `${safeLabel} Pump ${num}` : `${safeLabel} ${num}`
+}
+
+function getNextFuelPumpNumber(
+  allPumps: Pump[],
+  stationId: number,
+  fuelTypeId: number | null,
+  fuelLabel: string,
+  excludePumpId?: number
+): number {
+  const stationFuelPumps = allPumps.filter(
+    (p) =>
+      p.station_id === stationId &&
+      (fuelTypeId ? p.fuel_type_id === fuelTypeId : true) &&
+      p.pump_id !== excludePumpId
+  )
+  const escapedLabel = fuelLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const fuelNumberRegex = new RegExp(`^${escapedLabel}(?:\\s+Pump)?\\s+(\\d+)$`, "i")
+
+  const maxNamedNum = stationFuelPumps.reduce((max, p) => {
+    const name = (p.pump_name || "").trim()
+    const fuelMatch = name.match(fuelNumberRegex)
+    if (fuelMatch) return Math.max(max, parseInt(fuelMatch[1], 10))
+    return max
+  }, 0)
+
+  const usedStationNames = new Set(
+    allPumps
+      .filter((p) => p.station_id === stationId && p.pump_id !== excludePumpId)
+      .map((p) => (p.pump_name || "").trim().toLowerCase())
+  )
+
+  let candidate = Math.max(stationFuelPumps.length, maxNamedNum) + 1
+  while (
+    usedStationNames.has(formatFuelPumpName(fuelLabel, candidate, "fuel_short").toLowerCase()) ||
+    usedStationNames.has(formatFuelPumpName(fuelLabel, candidate, "fuel_pump").toLowerCase())
+  ) {
+    candidate += 1
+  }
+  return candidate
 }
 
 function fmtCompact(n: number): string {
@@ -137,42 +205,143 @@ function PumpFormModal({
   const isEditing = !!pump
   const [loading, setLoading] = useState(false)
   const defaultStationId = pump?.station_id || stations[0]?.station_id || 0
+  const defaultFuelTypeId = pump?.fuel_type_id || fuelTypes[0]?.fuel_type_id || null
 
-  const getNextStationPumpIndex = (stationId: number) => {
-    const stationPumps = allPumps.filter((p) => p.station_id === stationId)
-    const maxNum = stationPumps.reduce((max, p) => {
-      const m = p.pump_name?.match(/^Pump\s+(\d+)$/i)
-      return m ? Math.max(max, parseInt(m[1], 10)) : max
-    }, 0)
-    return Math.max(stationPumps.length, maxNum)
-  }
+  const initialFuel = fuelTypes.find((f) => f.fuel_type_id === defaultFuelTypeId)
+  const initialLabel = getFuelShortLabel(initialFuel, fuelTypes)
+  const initialStyle: PumpNameStyle =
+    pump?.pump_name && /\bpump\s+\d+$/i.test(pump.pump_name) ? "fuel_pump" : "fuel_short"
 
+  const initialNextNum = getNextFuelPumpNumber(
+    allPumps,
+    defaultStationId,
+    defaultFuelTypeId,
+    initialLabel,
+    pump?.pump_id
+  )
   const initialPumpName = isEditing
     ? pump.pump_name
-    : generatePumpName(getNextStationPumpIndex(defaultStationId))
+    : formatFuelPumpName(initialLabel, initialNextNum, initialStyle)
 
+  const [nameStyle, setNameStyle] = useState<PumpNameStyle>(initialStyle)
+  const [hasCustomName, setHasCustomName] = useState<boolean>(isEditing)
   const [formData, setFormData] = useState({
     pump_name: initialPumpName,
     station_id: defaultStationId,
-    fuel_type_id: pump?.fuel_type_id || fuelTypes[0]?.fuel_type_id || null,
+    fuel_type_id: defaultFuelTypeId,
     is_active: pump?.is_active ?? true,
   })
 
-  const handleStationChange = (newStationId: number) => {
-    const count = getNextStationPumpIndex(newStationId)
-    const newName = isEditing ? formData.pump_name : generatePumpName(count)
-    setFormData({ ...formData, station_id: newStationId, pump_name: newName })
+  const buildSuggestedFor = (
+    stationId: number,
+    fuelTypeId: number | null,
+    style: PumpNameStyle
+  ) => {
+    const fuelObj = fuelTypes.find((f) => f.fuel_type_id === fuelTypeId)
+    const label = getFuelShortLabel(fuelObj, fuelTypes)
+    const nextNum = getNextFuelPumpNumber(allPumps, stationId, fuelTypeId, label, pump?.pump_id)
+    return {
+      label,
+      nextNum,
+      suggestedName: formatFuelPumpName(label, nextNum, style),
+    }
   }
+
+  const { label: currentFuelLabel, nextNum: suggestedNextNum, suggestedName } = buildSuggestedFor(
+    formData.station_id,
+    formData.fuel_type_id,
+    nameStyle
+  )
+
+  const handleStationChange = (newStationId: number) => {
+    if (!hasCustomName) {
+      const { suggestedName: nextAuto } = buildSuggestedFor(
+        newStationId,
+        formData.fuel_type_id,
+        nameStyle
+      )
+      setFormData({ ...formData, station_id: newStationId, pump_name: nextAuto })
+    } else {
+      setFormData({ ...formData, station_id: newStationId })
+    }
+  }
+
+  const handleFuelChange = (newFuelTypeId: number | null) => {
+    if (!hasCustomName) {
+      const { suggestedName: nextAuto } = buildSuggestedFor(
+        formData.station_id,
+        newFuelTypeId,
+        nameStyle
+      )
+      setFormData({ ...formData, fuel_type_id: newFuelTypeId, pump_name: nextAuto })
+    } else {
+      setFormData({ ...formData, fuel_type_id: newFuelTypeId })
+    }
+  }
+
+  const handleStyleChange = (nextStyle: PumpNameStyle) => {
+    setNameStyle(nextStyle)
+    if (!hasCustomName) {
+      const { suggestedName: nextAuto } = buildSuggestedFor(
+        formData.station_id,
+        formData.fuel_type_id,
+        nextStyle
+      )
+      setFormData((prev) => ({ ...prev, pump_name: nextAuto }))
+    } else {
+      // Preserve number currently typed if any, otherwise use suggested nextNum
+      const match = formData.pump_name.trim().match(/(\d+)$/)
+      const num = match ? parseInt(match[1], 10) : suggestedNextNum
+      setFormData((prev) => ({
+        ...prev,
+        pump_name: formatFuelPumpName(currentFuelLabel, num, nextStyle),
+      }))
+    }
+  }
+
+  const applyNumberedFuelName = (num: number) => {
+    setHasCustomName(false)
+    setFormData((prev) => ({
+      ...prev,
+      pump_name: formatFuelPumpName(currentFuelLabel, num, nameStyle),
+    }))
+  }
+
+  const sameStationPumps = allPumps.filter(
+    (p) => p.station_id === formData.station_id && p.pump_id !== pump?.pump_id
+  )
+  const sameFuelPumps = sameStationPumps.filter((p) =>
+    formData.fuel_type_id ? p.fuel_type_id === formData.fuel_type_id : true
+  )
+  const takenNumbersForFuel = new Set<number>(
+    sameFuelPumps
+      .map((p) => {
+        const m = (p.pump_name || "").trim().match(/(\d+)\s*$/)
+        return m ? parseInt(m[1], 10) : null
+      })
+      .filter((n): n is number => n !== null)
+  )
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!formData.pump_name || !formData.station_id) {
-      toast.error("Validation Error", "Pump name and station are required")
+    const cleanName = formData.pump_name.trim()
+    if (!cleanName || !formData.station_id || !formData.fuel_type_id) {
+      toast.error("Validation Error", "Pump name, station, and fuel grade are required")
+      return
+    }
+    const duplicate = sameStationPumps.find(
+      (p) => (p.pump_name || "").trim().toLowerCase() === cleanName.toLowerCase()
+    )
+    if (duplicate) {
+      toast.error(
+        "Duplicate Pump Name",
+        `"${cleanName}" already exists at this station. Choose another number (e.g. ${suggestedName}).`
+      )
       return
     }
     setLoading(true)
     try {
-      await onSave(formData)
+      await onSave({ ...formData, pump_name: cleanName })
       onClose()
     } catch (error: unknown) {
       toast.error("Error", getErrorMessage(error, "Failed to save pump"))
@@ -197,18 +366,18 @@ function PumpFormModal({
       title={isEditing ? `Configure ${pump.pump_name}` : "Provision New Dispenser Pump"}
       subtitle={
         isEditing
-          ? "Update fuel grade allocation, station binding & active status"
-          : "Add a calibrated nozzle & meter line to a forecourt station"
+          ? "Rename nozzle label, update fuel grade allocation & station binding"
+          : "Independent numbering per fuel grade (e.g. Diesel 1, 2 · Petrol 1, 2, 3, 4)"
       }
       badge={
         <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[11px] font-bold">
-          {formData.pump_name}
+          {formData.pump_name || "New Pump"}
         </span>
       }
       footer={
         <>
           <span className="text-xs text-slate-500 font-medium hidden sm:inline">
-            Auto-indexed per station
+            Numbered per fuel grade (Diesel 1..N, Petrol 1..N)
           </span>
           <div className="flex items-center gap-2 ml-auto">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
@@ -225,30 +394,12 @@ function PumpFormModal({
       <form id="pump-form" onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-4 shadow-sm">
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-              Dispenser Identifier (Auto per Station)
-            </label>
-            <div className="relative">
-              <Gauge className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={formData.pump_name}
-                readOnly
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-sm font-bold text-slate-600 cursor-not-allowed"
-              />
-            </div>
-            <p className="text-[11px] text-slate-400 mt-1">
-              Sequentially numbered within the selected station branch.
-            </p>
-          </div>
-
-          <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Branch *</label>
             <div className="relative">
               <Building2 className="w-4 h-4 text-blue-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <select
                 value={formData.station_id}
-                onChange={(e) => handleStationChange(parseInt(e.target.value))}
+                onChange={(e) => handleStationChange(parseInt(e.target.value) || 0)}
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-semibold text-slate-800 focus:bg-white focus:border-blue-500 outline-none"
                 required
               >
@@ -271,9 +422,7 @@ function PumpFormModal({
               />
               <select
                 value={formData.fuel_type_id || ""}
-                onChange={(e) =>
-                  setFormData({ ...formData, fuel_type_id: parseInt(e.target.value) || null })
-                }
+                onChange={(e) => handleFuelChange(parseInt(e.target.value) || null)}
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-semibold text-slate-800 focus:bg-white focus:border-blue-500 outline-none"
                 required
               >
@@ -286,6 +435,116 @@ function PumpFormModal({
                 ))}
               </select>
             </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="text-xs font-semibold text-slate-600">
+                Dispenser Name (Per Fuel Grade) *
+              </label>
+              <button
+                type="button"
+                onClick={() => applyNumberedFuelName(suggestedNextNum)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition"
+                title="Apply next sequential number for this fuel type"
+              >
+                <Sparkles className="w-3 h-3" />
+                Auto: {suggestedName}
+              </button>
+            </div>
+
+            <div className="relative">
+              <Gauge className="w-4 h-4 text-blue-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={formData.pump_name}
+                onChange={(e) => {
+                  setHasCustomName(true)
+                  setFormData({ ...formData, pump_name: e.target.value })
+                }}
+                placeholder={`e.g. ${suggestedName}`}
+                className="w-full pl-10 pr-24 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-bold text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
+                required
+              />
+              <span
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md text-[10px] font-bold border"
+                style={{
+                  backgroundColor: `${selectedFuel?.color_code || "#10B981"}14`,
+                  borderColor: `${selectedFuel?.color_code || "#10B981"}40`,
+                  color: selectedFuel?.color_code || "#047857",
+                }}
+              >
+                {currentFuelLabel}
+              </span>
+            </div>
+
+            {/* Naming format & quick number selector */}
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => handleStyleChange("fuel_short")}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                    nameStyle === "fuel_short"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  {currentFuelLabel} {suggestedNextNum}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStyleChange("fuel_pump")}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                    nameStyle === "fuel_pump"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  {currentFuelLabel} Pump {suggestedNextNum}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 flex-wrap">
+                {[1, 2, 3, 4, 5, 6].map((n) => {
+                  const candidate = formatFuelPumpName(currentFuelLabel, n, nameStyle)
+                  const isSelected =
+                    formData.pump_name.trim().toLowerCase() === candidate.toLowerCase()
+                  const isTaken = takenNumbersForFuel.has(n)
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => applyNumberedFuelName(n)}
+                      title={isTaken ? `${candidate} already exists for ${currentFuelLabel}` : `Use ${candidate}`}
+                      className={`w-7 h-7 rounded-lg text-[11px] font-extrabold border transition ${
+                        isSelected
+                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                          : isTaken
+                          ? "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-400 hover:bg-blue-50"
+                      }`}
+                    >
+                      #{n}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {sameFuelPumps.length > 0 ? (
+              <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+                Existing <span className="font-semibold text-slate-700">{currentFuelLabel}</span> pumps at
+                this station:{" "}
+                <span className="font-semibold text-slate-700">
+                  {sameFuelPumps.map((p) => p.pump_name).join(", ")}
+                </span>
+              </p>
+            ) : (
+              <p className="text-[11px] text-emerald-600 font-medium mt-2">
+                First {currentFuelLabel} pump at this station — starts cleanly at #1 ({suggestedName}).
+              </p>
+            )}
           </div>
         </div>
 
