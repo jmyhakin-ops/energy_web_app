@@ -63,6 +63,7 @@ fun AttendantDashboardScreen(
     onNavigateToLubes: () -> Unit = {},
     onNavigateToGases: () -> Unit = {},
     onNavigateToShiftDetails: () -> Unit,
+    onNavigateToCashDrops: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -283,6 +284,84 @@ fun AttendantDashboardScreen(
                             waveColors = listOf(Color(0xFFF3E8FF), Color(0xFFC084FC), Color(0xFF7C3AED)),
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    // Cash Drops & Close-Shift Helper Card (separate page for drops + remaining cash totals)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onNavigateToCashDrops() },
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                        shadowElevation = 1.5.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFECFDF5),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Savings,
+                                        contentDescription = null,
+                                        tint = Color(0xFF059669),
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Cash Drops & Close Helper",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF0A224E)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFFD1FAE5)
+                                    ) {
+                                        Text(
+                                            text = "${uiState.cashDropsToday.size} DROPS",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color(0xFF065F46),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Dropped KES %,.0f • Left w/ You KES %,.0f",
+                                        uiState.totalCashDroppedToday,
+                                        uiState.remainingCashWithAttendant
+                                    ),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF047857),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = Color(0xFF059669)
+                            )
+                        }
                     }
 
                     // 4. Station & Audit Controls

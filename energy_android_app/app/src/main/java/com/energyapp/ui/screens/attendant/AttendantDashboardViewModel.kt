@@ -83,10 +83,22 @@ data class AttendantDashboardUiState(
     val customOpeningHour: Int = -1,
     val customOpeningMinute: Int = -1,
     val customClosingHour: Int = -1,
-    val customClosingMinute: Int = -1
+    val customClosingMinute: Int = -1,
+    // Individual Cash Drops (Attendant -> Office)
+    val cashDropsToday: List<CashDropResponse> = emptyList(),
+    val totalCashDroppedToday: Double = 0.0,
+    val showCashDropDialog: Boolean = false,
+    val dropAmountInput: String = "",
+    val dropReceivedByInput: String = "Station Office",
+    val dropNotesInput: String = "",
+    val isSubmittingDrop: Boolean = false
 ) {
     /** Backward-compat: first active shift (for the ShiftStatusCard display) */
     val activeShift: PumpShiftResponse? get() = activeShifts.firstOrNull()
+
+    /** Remaining physical cash with the attendant after deducting office drops */
+    val remainingCashWithAttendant: Double
+        get() = maxOf(0.0, totalCashSales - totalCashDroppedToday)
 
     /** Pumps that do NOT have an active (open) shift yet */
     val availablePumpsForNewShift: List<PumpResponse>
@@ -156,6 +168,151 @@ class AttendantDashboardViewModel @Inject constructor(
         loadStationAndPumps()
         loadActiveShifts()
         loadSalesData()
+        loadCashDrops()
+    }
+
+    private fun loadCashDrops() {
+        val userId = currentUserId ?: return
+        viewModelScope.launch {
+            try {
+                val res = apiService.getCashDropsForAttendant(userId)
+                val allDrops = res.getOrNull() ?: emptyList()
+                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(Date())
+                val todayDrops = allDrops.filter { d ->
+                    val raw = d.dropTime ?: d.createdAt
+                    val key = toEatDateKey(raw)
+                    key == eatToday || raw?.take(10) == eatToday
+                }
+                _uiState.update {
+                    it.copy(
+                        cashDropsToday = todayDrops,
+                        totalCashDroppedToday = todayDrops.sumOf { drop -> drop.dropAmount }
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Cash drops load skipped: ${e.message}")
+            }
+        }
+    }
+
+    fun showCashDropDialog() {
+        _uiState.update {
+            it.copy(
+                showCashDropDialog = true,
+                dropAmountInput = "",
+                dropNotesInput = "",
+                error = null,
+                successMessage = null
+            )
+        }
+    }
+
+    fun hideCashDropDialog() {
+        _uiState.update {
+            it.copy(
+                showCashDropDialog = false,
+                dropAmountInput = "",
+                dropNotesInput = ""
+            )
+        }
+    }
+
+    fun updateDropAmountInput(value: String) {
+        if (value.isEmpty() || Regex("^\\d*\\.?\\d*$").matches(value)) {
+            _uiState.update { it.copy(dropAmountInput = value) }
+        }
+    }
+
+    fun updateDropReceivedByInput(value: String) {
+        _uiState.update { it.copy(dropReceivedByInput = value) }
+    }
+
+    fun updateDropNotesInput(value: String) {
+        _uiState.update { it.copy(dropNotesInput = value) }
+    }
+
+    fun applyLeaveCashPreset(leaveInHandAmount: Double) {
+        val cashAvailable = _uiState.value.remainingCashWithAttendant
+        val dropVal = maxOf(0.0, cashAvailable - leaveInHandAmount)
+        _uiState.update {
+            it.copy(dropAmountInput = if (dropVal > 0.0) formatPlainDecimal(dropVal) else "")
+        }
+    }
+
+    fun submitCashDrop() {
+        val state = _uiState.value
+        val dropAmount = state.dropAmountInput.toDoubleOrNull()
+        if (dropAmount == null || dropAmount <= 0.0) {
+            _uiState.update { it.copy(error = "Enter a valid drop amount greater than KES 0") }
+            return
+        }
+
+        viewModelScope.launch {
+            var userId = currentUserId
+            if (userId == null || userId <= 0) {
+                userId = preferencesManager.userId.firstOrNull()
+                if (userId != null && userId > 0) currentUserId = userId
+            }
+            if (userId == null || userId <= 0) {
+                _uiState.update { it.copy(error = "Session expired — please login again") }
+                return@launch
+            }
+
+            _uiState.update { it.copy(isSubmittingDrop = true, error = null) }
+            try {
+                val nowFmt = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                val rand = (1000..9999).random()
+                val dropCode = "DRP-$nowFmt-$rand"
+                val cashSoldAtDrop = state.totalCashSales
+                val totalDroppedAfter = state.totalCashDroppedToday + dropAmount
+                val remainingAfter = maxOf(0.0, cashSoldAtDrop - totalDroppedAfter)
+                val shiftId = state.activeShifts.firstOrNull()?.pumpShiftId
+                val stationId = if (state.assignedStationId > 0) state.assignedStationId else state.activeShifts.firstOrNull()?.stationId
+
+                val request = CashDropRequest(
+                    dropCode = dropCode,
+                    stationId = stationId,
+                    pumpShiftId = shiftId,
+                    attendantId = userId,
+                    receivedByName = state.dropReceivedByInput.trim().ifBlank { "Station Office" },
+                    dropAmount = dropAmount,
+                    cashSalesAtDrop = cashSoldAtDrop,
+                    remainingCashInHand = remainingAfter,
+                    notesBreakdown = state.dropNotesInput.trim().ifBlank { null },
+                    status = "confirmed",
+                    dropTime = dateFormatter.format(Date())
+                )
+                val result = apiService.recordCashDrop(request)
+                if (result.isSuccess) {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingDrop = false,
+                            showCashDropDialog = false,
+                            dropAmountInput = "",
+                            dropNotesInput = "",
+                            successMessage = "✅ Dropped KES ${String.format("%,.0f", dropAmount)} (${dropCode}) • Cash Left With You: KES ${String.format("%,.0f", remainingAfter)}"
+                        )
+                    }
+                    loadCashDrops()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingDrop = false,
+                            error = result.exceptionOrNull()?.message ?: "Failed to record cash drop"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSubmittingDrop = false,
+                        error = e.message ?: "Error saving cash drop"
+                    )
+                }
+            }
+        }
     }
 
     // ==================== STATION & PUMPS ====================
@@ -1041,9 +1198,25 @@ class AttendantDashboardViewModel @Inject constructor(
                 val gasesVisa = todayGases.filter { isVisaOrCardPayment(it.paymentMethod) }
                 val lubesCredit = todayLubes.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
                 val gasesCredit = todayGases.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
+                val lubesMpesa = todayLubes.filter {
+                    it.paymentMethod.equals("mpesa", ignoreCase = true) ||
+                        it.paymentMethod.equals("c2b", ignoreCase = true)
+                }
+                val gasesMpesa = todayGases.filter {
+                    it.paymentMethod.equals("mpesa", ignoreCase = true) ||
+                        it.paymentMethod.equals("c2b", ignoreCase = true)
+                }
+                val lubesCash = todayLubes.filter {
+                    it !in lubesVisa && it !in lubesCredit && it !in lubesMpesa
+                }
+                val gasesCash = todayGases.filter {
+                    it !in gasesVisa && it !in gasesCredit && it !in gasesMpesa
+                }
 
                 val mpesaSales = mpesaFuelRows.sumOf { it.amount }
-                val cashSales = cashFuelRows.sumOf { it.amount }
+                val cashSales = cashFuelRows.sumOf { it.amount } +
+                    lubesCash.sumOf { it.totalAmount } +
+                    gasesCash.sumOf { it.totalAmount }
                 val creditSales = creditFuelRows.sumOf { it.amount } +
                     lubesCredit.sumOf { it.totalAmount } +
                     gasesCredit.sumOf { it.totalAmount }

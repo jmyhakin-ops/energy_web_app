@@ -495,6 +495,24 @@ interface SupabaseApi {
     suspend fun createGasSale(
         @Body sale: Map<String, @JvmSuppressWildcards Any>
     ): List<GasSaleResponse>
+
+    // ==================== Individual Cash Drops ====================
+    @POST("cash_drops")
+    suspend fun createCashDrop(@Body request: CashDropRequest): List<CashDropResponse>
+
+    @GET("cash_drops")
+    suspend fun getCashDropsByAttendant(
+        @Query("attendant_id") attendantId: String,
+        @Query("order") order: String = "drop_time.desc",
+        @Query("limit") limit: Int = 100
+    ): List<CashDropResponse>
+
+    @GET("cash_drops")
+    suspend fun getCashDropsByStation(
+        @Query("station_id") stationId: String,
+        @Query("order") order: String = "drop_time.desc",
+        @Query("limit") limit: Int = 200
+    ): List<CashDropResponse>
 }
 
 // ==================== Data Models ====================
@@ -1378,6 +1396,52 @@ class SupabaseApiService @Inject constructor(
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error saving dip reading: ${e.message}")
             Result.failure(e)
+        }
+    }
+
+    // ==================== Individual Cash Drops (Attendant -> Office) ====================
+    suspend fun recordCashDrop(request: CashDropRequest): Result<CashDropResponse> = withContext(Dispatchers.IO) {
+        try {
+            val res = api.createCashDrop(request)
+            val created = res.firstOrNull()
+                ?: CashDropResponse(
+                    dropCode = request.dropCode,
+                    stationId = request.stationId,
+                    pumpShiftId = request.pumpShiftId,
+                    attendantId = request.attendantId,
+                    receivedByName = request.receivedByName,
+                    dropAmount = request.dropAmount,
+                    cashSalesAtDrop = request.cashSalesAtDrop,
+                    remainingCashInHand = request.remainingCashInHand,
+                    notesBreakdown = request.notesBreakdown,
+                    status = request.status,
+                    dropTime = request.dropTime
+                )
+            Result.success(created)
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            Log.e(TAG, "❌ Error recording cash drop: $msg")
+            if (msg.contains("404") || msg.contains("PGRST205") || msg.contains("cash_drops", ignoreCase = true)) {
+                Result.failure(Exception("cash_drops table missing in DB — run 1-Click SQL in Web Dashboard -> Banking & Drops"))
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
+
+    suspend fun getCashDropsForAttendant(attendantId: Int): Result<List<CashDropResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val list = api.getCashDropsByAttendant("eq.$attendantId")
+            Result.success(list)
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("404") || msg.contains("PGRST205")) {
+                Log.w(TAG, "⚠️ cash_drops table not yet provisioned; returning empty list")
+                Result.success(emptyList())
+            } else {
+                Log.e(TAG, "❌ Error loading cash drops: $msg")
+                Result.failure(e)
+            }
         }
     }
 

@@ -599,6 +599,63 @@ data class CloseShiftBaseline(
     val exactFuelPrice: Double = 0.0
 )
 
+// ==================== Individual Cash Drops (Attendant -> Office) ====================
+data class CashDropRequest(
+    @SerializedName("drop_code")
+    val dropCode: String,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("pump_shift_id")
+    val pumpShiftId: Int? = null,
+    @SerializedName("attendant_id")
+    val attendantId: Int,
+    @SerializedName("received_by_name")
+    val receivedByName: String? = "Station Office",
+    @SerializedName("drop_amount")
+    val dropAmount: Double,
+    @SerializedName("cash_sales_at_drop")
+    val cashSalesAtDrop: Double = 0.0,
+    @SerializedName("remaining_cash_in_hand")
+    val remainingCashInHand: Double = 0.0,
+    @SerializedName("notes_breakdown")
+    val notesBreakdown: String? = null,
+    @SerializedName("status")
+    val status: String = "confirmed",
+    @SerializedName("drop_time")
+    val dropTime: String? = null
+)
+
+data class CashDropResponse(
+    @SerializedName("drop_id")
+    val dropId: Int = 0,
+    @SerializedName("drop_code")
+    val dropCode: String? = null,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("pump_shift_id")
+    val pumpShiftId: Int? = null,
+    @SerializedName("attendant_id")
+    val attendantId: Int = 0,
+    @SerializedName("received_by_name")
+    val receivedByName: String? = null,
+    @SerializedName("drop_amount")
+    val dropAmount: Double = 0.0,
+    @SerializedName("cash_sales_at_drop")
+    val cashSalesAtDrop: Double = 0.0,
+    @SerializedName("remaining_cash_in_hand")
+    val remainingCashInHand: Double = 0.0,
+    @SerializedName("notes_breakdown")
+    val notesBreakdown: String? = null,
+    @SerializedName("status")
+    val status: String? = "confirmed",
+    @SerializedName("bank_deposit_id")
+    val bankDepositId: Int? = null,
+    @SerializedName("drop_time")
+    val dropTime: String? = null,
+    @SerializedName("created_at")
+    val createdAt: String? = null
+)
+
 /** Format exact unrounded rate strings (e.g., 227.97 stays KES 227.97, 227.975 stays KES 227.975). */
 fun formatExactPriceKes(price: Double, minDecimals: Int = 2): String {
     if (!price.isFinite() || price <= 0.0) return "KES 0.${"0".repeat(minDecimals)}"

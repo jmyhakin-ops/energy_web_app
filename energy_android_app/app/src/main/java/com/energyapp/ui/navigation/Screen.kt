@@ -21,6 +21,7 @@ sealed class Screen(val route: String) {
     object AttendantManagement : Screen("attendant_management")
     object UserLoginManagement : Screen("user_login_management")
     object AttendantShiftDetails : Screen("attendant_shift_details")
+    object CashDrops : Screen("cash_drops")
     object StationManagement : Screen("station_management")
     object FuelTypes : Screen("fuel_types")
     object Expenses : Screen("expenses")
