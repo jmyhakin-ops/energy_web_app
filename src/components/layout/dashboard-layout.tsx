@@ -45,6 +45,7 @@ import {
   LayoutDashboard,
   Zap,
   Flame,
+  Database,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
@@ -85,6 +86,7 @@ const MENU_GROUPS: NavGroup[] = [
       { label: "Stations", icon: Building2, href: "/dashboard/stations", keywords: "branches sites" },
       { label: "Station & Pumps", icon: GaugeCircle, href: "/dashboard/station-pumps", keywords: "forecourt assignment" },
       { label: "Pumps", icon: Fuel, href: "/dashboard/pumps", keywords: "nozzles dispensers" },
+      { label: "Underground Tanks", icon: Database, href: "/dashboard/tanks", keywords: "tanks underground pms ago linking" },
       { label: "Fuel Types", icon: Droplet, href: "/dashboard/fuel-types", keywords: "petrol diesel super kerosene" },
       { label: "Prices", icon: DollarSign, href: "/dashboard/prices", keywords: "pricing rates per liter" },
     ],
@@ -196,24 +198,26 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
   // Hydrate user profile and persisted sidebar preference
   useEffect(() => {
-    try {
-      if (localStorage.getItem("energy_sidebar_collapsed") === "1") {
-        setSidebarCollapsed(true)
-      }
-      const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
-      if (raw) {
-        const parsed: StoredUser = JSON.parse(raw)
-        if (!parsed.roleName && parsed.roleId) {
-          parsed.roleName = ROLE_MAP[parsed.roleId] || "User"
+    const hydrateTimer = setTimeout(() => {
+      try {
+        if (localStorage.getItem("energy_sidebar_collapsed") === "1") {
+          setSidebarCollapsed(true)
         }
-        setUser(parsed)
-      } else {
+        const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
+        if (raw) {
+          const parsed: StoredUser = JSON.parse(raw)
+          if (!parsed.roleName && parsed.roleId) {
+            parsed.roleName = ROLE_MAP[parsed.roleId] || "User"
+          }
+          setUser(parsed)
+        } else {
+          router.replace("/login")
+        }
+      } catch (e) {
+        console.error("Failed to load user/sidebar state:", e)
         router.replace("/login")
       }
-    } catch (e) {
-      console.error("Failed to load user/sidebar state:", e)
-      router.replace("/login")
-    }
+    }, 0)
 
     // Verify HttpOnly server session cookie on mount and sync authoritative role/username
     fetch("/api/session", { cache: "no-store" })
@@ -263,11 +267,12 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     document.addEventListener("mousedown", onDocClick)
     window.addEventListener("keydown", onKey)
     return () => {
+      clearTimeout(hydrateTimer)
       document.removeEventListener("fullscreenchange", onFs)
       document.removeEventListener("mousedown", onDocClick)
       window.removeEventListener("keydown", onKey)
     }
-  }, [])
+  }, [router])
 
   const isActive = (href: string) => {
     if (href === "/dashboard") return pathname === "/dashboard"
@@ -311,29 +316,35 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
   // Ensure the group containing the active route is expanded
   useEffect(() => {
-    setExpandedGroups((prev) => {
-      const next = { ...prev }
-      let changed = false
-      MENU_GROUPS.forEach((g) => {
-        const hit = g.items.some((it) =>
-          it.href === "/dashboard" ? pathname === "/dashboard" : pathname === it.href || pathname.startsWith(it.href + "/")
-        )
-        if (hit && !next[g.name]) {
-          next[g.name] = true
-          changed = true
-        }
+    const syncTimer = setTimeout(() => {
+      setExpandedGroups((prev) => {
+        const next = { ...prev }
+        let changed = false
+        MENU_GROUPS.forEach((g) => {
+          const hit = g.items.some((it) =>
+            it.href === "/dashboard" ? pathname === "/dashboard" : pathname === it.href || pathname.startsWith(it.href + "/")
+          )
+          if (hit && !next[g.name]) {
+            next[g.name] = true
+            changed = true
+          }
+        })
+        return changed ? next : prev
       })
-      return changed ? next : prev
-    })
+    }, 0)
+    return () => clearTimeout(syncTimer)
   }, [pathname])
 
   // Subtle top Aurora bar feedback on route switches
   useEffect(() => {
     if (prevPathRef.current !== pathname) {
-      setPageLoading(true)
       prevPathRef.current = pathname
-      const t = setTimeout(() => setPageLoading(false), 550)
-      return () => clearTimeout(t)
+      const tStart = setTimeout(() => setPageLoading(true), 0)
+      const tEnd = setTimeout(() => setPageLoading(false), 550)
+      return () => {
+        clearTimeout(tStart)
+        clearTimeout(tEnd)
+      }
     }
   }, [pathname])
 

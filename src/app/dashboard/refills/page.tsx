@@ -33,6 +33,8 @@ import {
   FileText,
   Gauge,
   CheckCircle2,
+  Database,
+  GitBranch,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Button } from "@/components/ui/button"
@@ -41,6 +43,15 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatExactPrice, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { computeStartShiftBaseline, DipReadingRow, TankSaleRow } from "@/lib/shift-intelligence"
+import {
+  UndergroundTank,
+  loadUndergroundTanks,
+  resolveTankForPump,
+  resolveTankForRefill,
+  appendTankTagToNotes,
+  stripTankTagFromNotes,
+} from "@/lib/underground-tanks"
+import { getNozzlesForPump } from "@/lib/pump-nozzles"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -71,6 +82,10 @@ interface EnrichedRefill extends Refill {
   actualProfit: number
   availPct: number
   pumpName: string | null
+  tankId: number | null
+  tankCode: string | null
+  tankName: string | null
+  linkedPumpNames: string[]
 }
 
 interface Station {
@@ -125,6 +140,7 @@ function AddRefillModal({
   stations,
   pumps,
   fuelTypes,
+  tanks,
   refillCode,
   getSellingPrice,
   getTankBeforeLiters,
@@ -134,18 +150,26 @@ function AddRefillModal({
   stations: Station[]
   pumps: Pump[]
   fuelTypes: FuelType[]
+  tanks: UndergroundTank[]
   refillCode: string
   getSellingPrice: (fuelTypeId: number) => number
-  getTankBeforeLiters: (stationId: number, fuelTypeId: number) => number
-  onSave: (data: Record<string, unknown>, physicalAfterDip?: number | null) => Promise<void>
+  getTankBeforeLiters: (stationId: number, fuelTypeId: number, tank?: UndergroundTank | null) => number
+  onSave: (
+    data: Record<string, unknown>,
+    physicalAfterDip?: number | null,
+    selectedTank?: UndergroundTank | null
+  ) => Promise<void>
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(false)
+  const initialStationId = stations[0]?.station_id || 0
+  const initialTanks = tanks.filter((t) => t.stationId === initialStationId && t.isActive)
+  const [selectedTankId, setSelectedTankId] = useState<number>(initialTanks[0]?.tankId || 0)
   const [formData, setFormData] = useState({
     refill_code: refillCode,
-    station_id: stations[0]?.station_id || 0,
-    pump_id: null as number | null,
-    fuel_type_id: fuelTypes[0]?.fuel_type_id || 0,
+    station_id: initialStationId,
+    pump_id: (initialTanks[0]?.linkedPumpIds[0] || null) as number | null,
+    fuel_type_id: initialTanks[0]?.fuelTypeId || fuelTypes[0]?.fuel_type_id || 0,
     supplier_name: "",
     delivery_note_no: "",
     quantity_liters: 0,
@@ -155,16 +179,36 @@ function AddRefillModal({
   const [syncPostDip, setSyncPostDip] = useState(false)
   const [physicalPostDipText, setPhysicalPostDipText] = useState("")
 
-  const filteredPumps = pumps.filter((p) => p.station_id === formData.station_id)
+  const stationTanks = tanks.filter((t) => t.stationId === formData.station_id && t.isActive)
+  const activeTank = stationTanks.find((t) => t.tankId === selectedTankId) || null
+  const tankLinkedPumps = activeTank
+    ? pumps.filter((p) => activeTank.linkedPumpIds.includes(p.pump_id))
+    : []
+  const filteredPumps =
+    tankLinkedPumps.length > 0
+      ? tankLinkedPumps
+      : pumps.filter((p) => p.station_id === formData.station_id)
   const totalCost = formData.quantity_liters * formData.cost_per_liter
   const liveSellPrice = getSellingPrice(formData.fuel_type_id)
   const marginPerLiter = formData.cost_per_liter > 0 ? liveSellPrice - formData.cost_per_liter : 0
   const expectedProfit = formData.quantity_liters * marginPerLiter
   const tankBeforeLiters =
     formData.station_id && formData.fuel_type_id
-      ? getTankBeforeLiters(formData.station_id, formData.fuel_type_id)
+      ? getTankBeforeLiters(formData.station_id, formData.fuel_type_id, activeTank)
       : 0
   const projectedTankAfter = tankBeforeLiters + (formData.quantity_liters || 0)
+
+  const handleSelectTank = (nextTankId: number) => {
+    setSelectedTankId(nextTankId)
+    const found = stationTanks.find((t) => t.tankId === nextTankId)
+    if (found) {
+      setFormData((prev) => ({
+        ...prev,
+        fuel_type_id: found.fuelTypeId || prev.fuel_type_id,
+        pump_id: found.linkedPumpIds[0] || null,
+      }))
+    }
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -182,6 +226,9 @@ function AddRefillModal({
     }
 
     const physicalDipVal = syncPostDip && physicalPostDipText ? parseFloat(physicalPostDipText) : null
+    const taggedNotes = activeTank
+      ? appendTankTagToNotes(formData.notes.trim(), activeTank)
+      : formData.notes.trim() || null
 
     setLoading(true)
     try {
@@ -189,7 +236,7 @@ function AddRefillModal({
         {
           refill_code: formData.refill_code,
           station_id: formData.station_id,
-          pump_id: formData.pump_id || null,
+          pump_id: formData.pump_id || activeTank?.linkedPumpIds[0] || null,
           fuel_type_id: formData.fuel_type_id,
           supplier_name: formData.supplier_name.trim() || null,
           delivery_note_no: formData.delivery_note_no.trim() || null,
@@ -198,10 +245,11 @@ function AddRefillModal({
           total_cost: totalCost || 0,
           meter_reading_before: tankBeforeLiters,
           meter_reading_after: projectedTankAfter,
-          notes: formData.notes.trim() || null,
+          notes: taggedNotes,
           delivery_date: new Date().toISOString(),
         },
-        physicalDipVal
+        physicalDipVal,
+        activeTank
       )
       onClose()
     } catch (error: unknown) {
@@ -247,18 +295,32 @@ function AddRefillModal({
       <form id="refill-form" onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5">
         {/* Destination & Grade */}
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-4 shadow-sm">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-700">
-            <Sparkles className="w-3.5 h-3.5 text-emerald-500" /> Destination Tank &amp; Fuel Grade
+          <div className="flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-blue-700">
+            <span className="inline-flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-emerald-500" /> Destination Underground Tank &amp; Linked Pumps
+            </span>
+            <Link href="/dashboard/tanks" className="text-[11px] font-bold text-emerald-700 hover:underline normal-case">
+              Configure Tanks &rarr;
+            </Link>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Branch *</label>
               <select
                 value={formData.station_id}
-                onChange={(e) =>
-                  setFormData({ ...formData, station_id: parseInt(e.target.value, 10), pump_id: null })
-                }
+                onChange={(e) => {
+                  const nextSt = parseInt(e.target.value, 10)
+                  const stTanks = tanks.filter((t) => t.stationId === nextSt && t.isActive)
+                  const firstTank = stTanks[0] || null
+                  setSelectedTankId(firstTank?.tankId || 0)
+                  setFormData({
+                    ...formData,
+                    station_id: nextSt,
+                    fuel_type_id: firstTank?.fuelTypeId || formData.fuel_type_id,
+                    pump_id: firstTank?.linkedPumpIds[0] || null,
+                  })
+                }}
                 className={inputCls}
                 required
               >
@@ -272,7 +334,66 @@ function AddRefillModal({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Pump Line (Optional)</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                Target Underground Tank *
+              </label>
+              <select
+                value={selectedTankId || ""}
+                onChange={(e) => handleSelectTank(Number(e.target.value || 0))}
+                className={inputCls}
+              >
+                {stationTanks.length === 0 ? (
+                  <option value="">No configured tanks — select fuel grade below</option>
+                ) : (
+                  stationTanks.map((tk) => {
+                    const pNames = pumps
+                      .filter((px) => tk.linkedPumpIds.includes(px.pump_id))
+                      .map((px) => px.pump_name)
+                      .join(", ")
+                    return (
+                      <option key={tk.tankId} value={tk.tankId}>
+                        {tk.tankName} ({tk.tankCode}){pNames ? ` · ${pNames}` : ""}
+                      </option>
+                    )
+                  })
+                )}
+              </select>
+            </div>
+          </div>
+
+          {activeTank && (
+            <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200/90 text-xs space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-emerald-900 inline-flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-emerald-700" />
+                  {activeTank.tankName} ({activeTank.fuelName || "Fuel"}) · Cap {activeTank.capacityLiters.toLocaleString()} L
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-[10px] font-bold text-emerald-800">
+                  {tankLinkedPumps.length} Linked Pump(s) · {tankLinkedPumps.length * 2} Nozzles
+                </span>
+              </div>
+              {tankLinkedPumps.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {tankLinkedPumps.map((p) => {
+                    const nz = getNozzlesForPump(p.pump_id, null)
+                    return (
+                      <span
+                        key={p.pump_id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-[10.5px] font-bold text-slate-800"
+                      >
+                        <GitBranch className="w-3 h-3 text-blue-600" />
+                        {p.pump_name} ({nz.map((n) => `N${n.nozzleNumber}`).join(" & ")})
+                      </span>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Primary Linked Pump (Audit Ref)</label>
               <select
                 value={formData.pump_id || ""}
                 onChange={(e) => {
@@ -286,7 +407,7 @@ function AddRefillModal({
                 }}
                 className={inputCls}
               >
-                <option value="">All Station Tanks</option>
+                <option value="">All Linked Tank Pumps</option>
                 {filteredPumps.map((p) => (
                   <option key={p.pump_id} value={p.pump_id}>
                     {p.pump_name}
@@ -734,7 +855,9 @@ export default function RefillsPage() {
   const [fuelPrices, setFuelPrices] = useState<FuelPrice[]>([])
   const [dipReadingsList, setDipReadingsList] = useState<DipReadingRow[]>([])
   const [rawSalesList, setRawSalesList] = useState<TankSaleRow[]>([])
+  const [tanks, setTanks] = useState<UndergroundTank[]>([])
   const [salesByFuelStation, setSalesByFuelStation] = useState<Record<string, number>>({})
+  const [salesByTank, setSalesByTank] = useState<Record<string, number>>({})
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -788,7 +911,12 @@ export default function RefillsPage() {
 
       if (refRes.error) throw refRes.error
 
-      const normalizedRefills = (refRes.data || []).map((r: any) => ({
+      const normalizedRefills = ((refRes.data || []) as Array<
+        Refill & {
+          station?: Refill["station"] | Array<Refill["station"]>
+          fuel_type?: Refill["fuel_type"] | Array<Refill["fuel_type"]>
+        }
+      >).map((r) => ({
         ...r,
         station: Array.isArray(r.station) ? r.station[0] : r.station,
         fuel_type: Array.isArray(r.fuel_type) ? r.fuel_type[0] : r.fuel_type,
@@ -802,17 +930,34 @@ export default function RefillsPage() {
       setDipReadingsList((dipRes.data || []) as DipReadingRow[])
       setRawSalesList((salesRes.data || []) as TankSaleRow[])
 
-      const soldMap: Record<string, number> = {}
+      const stList = (stRes.data || []) as Station[]
       const pumpList = (pmpRes.data || []) as Pump[]
+      const ftList = (ftRes.data || []) as FuelType[]
+      const loadedTanks = await loadUndergroundTanks({
+        stations: stList,
+        pumps: pumpList,
+        fuelTypes: ftList,
+      })
+      setTanks(loadedTanks.tanks)
+
+      const soldMap: Record<string, number> = {}
+      const tankSoldMap: Record<string, number> = {}
       for (const s of salesRes.data || []) {
         const pump = pumpList.find((p) => p.pump_id === s.pump_id)
         const fuelId = s.fuel_type_id || pump?.fuel_type_id
         const stId = s.station_id || pump?.station_id
         if (!fuelId || !stId) continue
         const key = `${stId}_${fuelId}`
-        soldMap[key] = (soldMap[key] || 0) + (Number(s.liters_sold) || 0)
+        const liters = Number(s.liters_sold) || 0
+        soldMap[key] = (soldMap[key] || 0) + liters
+        const resolvedTk = resolveTankForPump(loadedTanks.tanks, s.pump_id, stId, fuelId)
+        if (resolvedTk) {
+          const tKey = `tank_${resolvedTk.tankId}`
+          tankSoldMap[tKey] = (tankSoldMap[tKey] || 0) + liters
+        }
       }
       setSalesByFuelStation(soldMap)
+      setSalesByTank(tankSoldMap)
     } catch (error: unknown) {
       console.error("Failed loading fuel refills:", error)
       toast.error("Failed to load refills", getErrorMessage(error, "Database read failed"))
@@ -826,24 +971,33 @@ export default function RefillsPage() {
     fetchData(false)
   }, [fetchData])
 
-  const handleSaveRefill = async (data: Record<string, unknown>, physicalAfterDip?: number | null) => {
+  const handleSaveRefill = async (
+    data: Record<string, unknown>,
+    physicalAfterDip?: number | null,
+    selectedTank?: UndergroundTank | null
+  ) => {
     if (!supabase) throw new Error("Database not configured")
     const { error } = await supabase.from("fuel_refills").insert([data])
     if (error) throw error
 
     if (physicalAfterDip && physicalAfterDip > 0) {
+      const baseDipNote = `After delivery ${data.refill_code}: Expected ${Number(data.meter_reading_after || 0).toLocaleString()} L vs Physical ${physicalAfterDip.toLocaleString()} L`
+      const dipNote = selectedTank ? appendTankTagToNotes(baseDipNote, selectedTank) : baseDipNote
       await supabase.from("dip_readings").insert([
         {
           station_id: data.station_id,
           fuel_type_id: data.fuel_type_id,
           reading_liters: physicalAfterDip,
           reading_type: "refill_after",
-          notes: `After delivery ${data.refill_code}: Expected ${Number(data.meter_reading_after || 0).toLocaleString()} L vs Physical ${physicalAfterDip.toLocaleString()} L`,
+          notes: dipNote,
         },
       ])
     }
 
-    toast.success("Delivery Recorded", `${Number(data.quantity_liters || 0).toLocaleString()} L added to tank`)
+    toast.success(
+      "Delivery Recorded",
+      `${Number(data.quantity_liters || 0).toLocaleString()} L added to ${selectedTank?.tankName || "tank"}`
+    )
     fetchData(true)
   }
 
@@ -878,34 +1032,41 @@ export default function RefillsPage() {
   )
 
   const getTankBeforeLiters = useCallback(
-    (stationId: number, fuelTypeId: number): number => {
+    (stationId: number, fuelTypeId: number, tank?: UndergroundTank | null): number => {
       const b = computeStartShiftBaseline({
         stationId,
-        pumpId: 0,
+        pumpId: tank?.linkedPumpIds[0] || 0,
         fuelTypeId,
         exactFuelPrice: getSellingPrice(fuelTypeId),
         pumpShifts: [],
         dipReadings: dipReadingsList,
         refills,
         sales: rawSalesList,
+        tank: tank || null,
+        allTanks: tanks,
+        pumps,
       })
       return b.autoOpeningDipLiters
     },
-    [dipReadingsList, refills, rawSalesList, getSellingPrice]
+    [dipReadingsList, refills, rawSalesList, getSellingPrice, tanks, pumps]
   )
 
-  // Compute complete tank depletion & margin telemetry per refill
+  // Compute complete tank depletion & margin telemetry per refill (isolated per Underground Tank)
   const enrichedRefills = useMemo<EnrichedRefill[]>(() => {
-    const totalsByStationFuel: Record<string, number> = {}
+    const totalsByBucket: Record<string, number> = {}
     for (const r of refills) {
-      const k = `${r.station_id}_${r.fuel_type_id}`
-      totalsByStationFuel[k] = (totalsByStationFuel[k] || 0) + (r.quantity_liters || 0)
+      const resolvedTk = tanks.length > 0 ? resolveTankForRefill(r, tanks) : null
+      const k = resolvedTk ? `tank_${resolvedTk.tankId}` : `${r.station_id}_${r.fuel_type_id}`
+      totalsByBucket[k] = (totalsByBucket[k] || 0) + (r.quantity_liters || 0)
     }
 
     return refills.map((r) => {
-      const key = `${r.station_id}_${r.fuel_type_id}`
-      const totalRefillLiters = totalsByStationFuel[key] || 0
-      const totalSold = salesByFuelStation[key] || 0
+      const resolvedTk = tanks.length > 0 ? resolveTankForRefill(r, tanks) : null
+      const tankBucketKey = resolvedTk ? `tank_${resolvedTk.tankId}` : null
+      const fallbackKey = `${r.station_id}_${r.fuel_type_id}`
+      const totalRefillLiters = totalsByBucket[tankBucketKey || fallbackKey] || 0
+      const totalSold =
+        tankBucketKey != null ? salesByTank[tankBucketKey] || 0 : salesByFuelStation[fallbackKey] || 0
       const proportion = totalRefillLiters > 0 ? r.quantity_liters / totalRefillLiters : 0
       const sold = Math.min(r.quantity_liters, totalSold * proportion)
       const available = Math.max(0, r.quantity_liters - sold)
@@ -916,9 +1077,13 @@ export default function RefillsPage() {
       const expectedProfit = r.quantity_liters * profitPerLiter
       const actualProfit = sold * profitPerLiter
       const pumpName = r.pump_id ? pumps.find((p) => p.pump_id === r.pump_id)?.pump_name || null : null
+      const linkedPumpNames = resolvedTk
+        ? pumps.filter((p) => resolvedTk.linkedPumpIds.includes(p.pump_id)).map((p) => p.pump_name)
+        : []
 
       return {
         ...r,
+        notes: stripTankTagFromNotes(r.notes) || null,
         sold,
         available,
         availPct,
@@ -927,9 +1092,13 @@ export default function RefillsPage() {
         expectedProfit,
         actualProfit,
         pumpName,
+        tankId: resolvedTk?.tankId ?? null,
+        tankCode: resolvedTk?.tankCode ?? null,
+        tankName: resolvedTk?.tankName ?? null,
+        linkedPumpNames,
       }
     })
-  }, [refills, salesByFuelStation, getSellingPrice, pumps])
+  }, [refills, salesByFuelStation, salesByTank, getSellingPrice, pumps, tanks])
 
   // Filter & Sort
   const filteredAndSorted = useMemo(() => {
@@ -1136,6 +1305,12 @@ export default function RefillsPage() {
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="hidden lg:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/tanks"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/90 text-xs font-semibold transition"
+                >
+                  <Database className="w-3.5 h-3.5" /> Underground Tanks
+                </Link>
                 <Link
                   href="/dashboard/dip-readings"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f4f8ff] hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-xs font-semibold transition"
@@ -1497,6 +1672,12 @@ export default function RefillsPage() {
                             >
                               {r.fuel_type?.fuel_name || "Fuel"}
                             </span>
+                            {r.tankName && (
+                              <p className="text-[10px] font-bold text-slate-700 mt-1">
+                                {r.tankName}
+                                {r.linkedPumpNames.length > 0 ? ` · ${r.linkedPumpNames.join(", ")}` : ""}
+                              </p>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-slate-600">
                             <p className="font-medium">{r.supplier_name || "—"}</p>
@@ -1629,6 +1810,7 @@ export default function RefillsPage() {
           stations={stations}
           pumps={pumps}
           fuelTypes={fuelTypes}
+          tanks={tanks}
           refillCode={nextRefillCode}
           getSellingPrice={getSellingPrice}
           getTankBeforeLiters={getTankBeforeLiters}

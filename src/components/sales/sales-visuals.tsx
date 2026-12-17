@@ -27,6 +27,8 @@ import {
   printCreditThermalReceipt,
 } from "@/lib/credit-receipt-print"
 import { computeInclusiveVat, isVatEnabledForCategory, loadTaxConfig } from "@/lib/tax-settings"
+import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import { loadUndergroundTanks, resolveTankForPump, type UndergroundTank } from "@/lib/underground-tanks"
 import {
   PAYMENT_BADGE_MAP,
   type EnrichedSale,
@@ -521,6 +523,8 @@ export function UltraAddSaleModal({
 
   const [stationId, setStationId] = useState(defaultStationId)
   const [pumpId, setPumpId] = useState<number>(0)
+  const [selectedNozzleNum, setSelectedNozzleNum] = useState<1 | 2>(1)
+  const [undergroundTanks, setUndergroundTanks] = useState<UndergroundTank[]>([])
   const [shiftId, setShiftId] = useState<number>(shifts[0]?.shift_id || 0)
   const [fuelTypeId, setFuelTypeId] = useState<number>(fuelTypes[0]?.fuel_type_id || 0)
   const [attendantId, setAttendantId] = useState<number>(0)
@@ -537,12 +541,34 @@ export function UltraAddSaleModal({
 
   useEffect(() => {
     mountedRef.current = true
+    loadUndergroundTanks({ stations, pumps, fuelTypes })
+      .then((res) => {
+        if (mountedRef.current) setUndergroundTanks(res.tanks)
+      })
+      .catch(() => {})
     return () => {
       mountedRef.current = false
     }
-  }, [])
+  }, [stations, pumps, fuelTypes])
 
   const filteredPumps = useMemo(() => pumps.filter((p) => p.station_id === stationId), [pumps, stationId])
+  const selectedPumpObj = filteredPumps.find((p) => p.pump_id === pumpId) || null
+  const pumpNozzles = useMemo(
+    () => (pumpId > 0 ? getNozzlesForPump(pumpId, null) : []),
+    [pumpId]
+  )
+  const linkedTank = useMemo(
+    () =>
+      pumpId > 0
+        ? resolveTankForPump(
+            undergroundTanks,
+            pumpId,
+            stationId,
+            selectedPumpObj?.fuel_type_id || fuelTypeId
+          )
+        : null,
+    [undergroundTanks, pumpId, stationId, selectedPumpObj, fuelTypeId]
+  )
   const selectedFuel = fuelTypes.find((f) => f.fuel_type_id === fuelTypeId)
   const exactRate = selectedFuel?.price_per_liter || 0
   const amountVal = parseFloat(amountText) || 0
@@ -780,9 +806,36 @@ export function UltraAddSaleModal({
         </div>
 
         {pumpId > 0 && (
-          <div
-            className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between ${
-              matchedOpenShift
+          <div className="space-y-2">
+            {/* Dual Nozzle & Linked Underground Tank Traceability Strip */}
+            <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-600">Nozzle:</span>
+                {pumpNozzles.map((nz) => (
+                  <button
+                    key={nz.nozzleNumber}
+                    type="button"
+                    onClick={() => setSelectedNozzleNum(nz.nozzleNumber)}
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-black border transition ${
+                      selectedNozzleNum === nz.nozzleNumber
+                        ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-blue-300"
+                    }`}
+                  >
+                    N{nz.nozzleNumber}: {nz.nozzleLabel}
+                  </button>
+                ))}
+              </div>
+              {linkedTank && (
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10.5px] font-black">
+                  Tank: {linkedTank.tankName}
+                </span>
+              )}
+            </div>
+
+            <div
+              className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between ${
+                matchedOpenShift
                 ? "bg-emerald-50 border-emerald-200 text-emerald-800"
                 : "bg-rose-50 border-rose-200 text-rose-700"
             }`}
@@ -792,6 +845,7 @@ export function UltraAddSaleModal({
                 ? `Active Open Shift #${matchedOpenShift.pump_shift_id} ready for POS posting`
                 : "No active open shift on this pump & shift — open shift first"}
             </span>
+          </div>
           </div>
         )}
 

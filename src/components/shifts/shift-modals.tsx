@@ -29,6 +29,12 @@ import {
   Truck,
   Scale,
   RotateCcw,
+  Plus,
+  Trash2,
+  Coins,
+  Receipt,
+  Flame,
+  Layers,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
@@ -49,15 +55,98 @@ import {
   mergeClosingHandoverNotes,
   parseOpeningAuditNotes,
   parseClosingAuditNotes,
+  parseShiftSummaryNotes,
   stripOpeningAuditTag,
+  resolvePumpDualNozzles,
+  sumPlusExpression,
+  allocateAmountAcrossShares,
   ComputedStartShiftBaseline,
+  type AttendantShiftSummaryRecord,
+  type NozzleSummaryLine,
+  type NozzleOpeningReading,
+  type NozzleClosingReading,
+  type NonFuelLineItem,
 } from "@/lib/shift-intelligence"
+import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import {
+  UndergroundTank,
+  loadUndergroundTanks,
+  resolveTankForPump,
+  resolveTankForRefill,
+  appendTankTagToNotes,
+} from "@/lib/underground-tanks"
 import { supabase } from "@/lib/supabase"
 import {
   openPrintableCloseShiftReport,
   printShiftAuditFromRecord,
   type PrintableShiftSaleItem,
 } from "./close-shift-report-printer"
+
+export interface ShiftBatchCloseItem {
+  pumpShiftId: number
+  stationId: number
+  pumpId: number
+  fuelTypeId: number | null
+  pumpName: string
+  attendantId: number
+  closingDip: number | null
+  payload: Record<string, unknown>
+}
+
+interface NozzleEditableDraft {
+  lineKey: string
+  pumpShiftId: number
+  pumpId: number
+  nozzleNumber: 1 | 2
+  nozzleLabel: string
+  pumpName: string
+  fuelName: string
+  fuelTypeId: number | null
+  fuelColor?: string | null
+  openingTime: string
+  startMeterText: string
+  stopMeterText: string
+  priceText: string
+  isSplit?: boolean
+}
+
+function buildDualNozzleDraftsForShift(s: PumpShift): NozzleEditableDraft[] {
+  const defaultPrice = Number(s.fuel_price_per_liter || s.pump?.fuel_type?.price_per_liter || 0)
+  const configured = getNozzlesForPump(s.pump_id, {
+    fuel_type_id: s.pump?.fuel_type_id,
+    fuel_name: s.pump?.fuel_type?.fuel_name,
+    price_per_liter: defaultPrice,
+    color_code: s.pump?.fuel_type?.color_code,
+  })
+  const [n1, n2] = resolvePumpDualNozzles({
+    pumpShiftId: s.pump_shift_id,
+    pumpId: s.pump_id,
+    openingReading: Number(s.opening_reading || 0),
+    closingReading: s.closing_reading,
+    fuelPrice: defaultPrice,
+    fuelName: s.pump?.fuel_type?.fuel_name,
+    handoverNotes: s.handover_notes,
+    configuredLabels: [configured[0].nozzleLabel, configured[1].nozzleLabel],
+    configuredFuelNames: [configured[0].fuelName, configured[1].fuelName],
+    configuredPrices: [configured[0].pricePerLiter, configured[1].pricePerLiter],
+  })
+  const buildEntry = (nz: NozzleOpeningReading): NozzleEditableDraft => ({
+    lineKey: `${s.pump_shift_id}-n${nz.nozzleNumber}`,
+    pumpShiftId: s.pump_shift_id,
+    pumpId: s.pump_id,
+    nozzleNumber: nz.nozzleNumber,
+    nozzleLabel: nz.nozzleLabel,
+    pumpName: s.pump?.pump_name || `Pump #${s.pump_id}`,
+    fuelName: nz.fuelName || s.pump?.fuel_type?.fuel_name || "Fuel",
+    fuelTypeId: nz.fuelTypeId ?? s.pump?.fuel_type_id ?? s.pump?.fuel_type?.fuel_type_id ?? null,
+    fuelColor: s.pump?.fuel_type?.color_code,
+    openingTime: s.opening_time,
+    startMeterText: String(nz.physicalMeter || 0),
+    stopMeterText: String(nz.physicalMeter || 0),
+    priceText: String(Number((nz.pricePerLiter || defaultPrice || 0).toPrecision(12))),
+  })
+  return [buildEntry(n1), buildEntry(n2)]
+}
 
 export interface Station {
   station_id: number
@@ -71,6 +160,7 @@ export interface Pump {
   pump_id: number
   pump_name: string
   station_id: number
+  is_active?: boolean
   fuel_type_id?: number | null
   fuel_type?: { fuel_type_id?: number; fuel_name: string; color_code: string; price_per_liter: number }
 }
@@ -122,9 +212,21 @@ export interface PumpShift {
   station?: { station_name: string; station_code: string }
 }
 
+interface StartPumpDraft {
+  pumpId: number
+  baseline: ComputedStartShiftBaseline
+  tank: UndergroundTank | null
+  physicalNozzle1Text: string
+  physicalNozzle2Text: string
+  physicalDipText: string
+  physicalFloatText: string
+  physicalSalesDisplayText: string
+  exactPriceText: string
+}
+
 /**
- * Robust Start Shift Modal with Automatic Baseline Telemetry vs Physical Inspection Readings + Live Variance.
- * Automatically computes opening meter, tank dipstick (from last dip + refills - sales), float, and unrounded price.
+ * Robust Multi-Pump Start Shift Modal with Dual-Nozzle Readings (Nozzle 1 & Nozzle 2),
+ * Linked Underground Tank Telemetry (Auto Book vs Manual Physical Dipstick), and Live Variance.
  */
 export function StartShiftModal({
   stations,
@@ -137,6 +239,7 @@ export function StartShiftModal({
   refills: initialRefills,
   sales: initialSales,
   onSave,
+  onSaveBatch,
   onClose,
 }: {
   stations: Station[]
@@ -149,6 +252,10 @@ export function StartShiftModal({
   refills?: TankRefillRow[]
   sales?: TankSaleRow[]
   onSave: (data: Record<string, unknown>) => Promise<void>
+  onSaveBatch?: (
+    shiftPayloads: Array<Record<string, unknown>>,
+    dipPayloads: Array<Record<string, unknown>>
+  ) => Promise<void>
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(false)
@@ -157,28 +264,46 @@ export function StartShiftModal({
   const [dipReadings, setDipReadings] = useState<DipReadingRow[]>(initialDipReadings || [])
   const [refills, setRefills] = useState<TankRefillRow[]>(initialRefills || [])
   const [sales, setSales] = useState<TankSaleRow[]>(initialSales || [])
+  const [undergroundTanks, setUndergroundTanks] = useState<UndergroundTank[]>([])
 
   const [stationId, setStationId] = useState<number>(selectedStationId || stations[0]?.station_id || 0)
-  const [pumpId, setPumpId] = useState<number>(0)
+  const [selectedPumpIds, setSelectedPumpIds] = useState<number[]>([])
+  const [pumpDrafts, setPumpDrafts] = useState<Record<number, StartPumpDraft>>({})
   const [shiftId, setShiftId] = useState<number>(shifts[0]?.shift_id || 0)
   const [attendantId, setAttendantId] = useState<number>(0)
-
-  // Editable Physical Inspection Inputs
-  const [physicalMeterText, setPhysicalMeterText] = useState("")
-  const [physicalDipText, setPhysicalDipText] = useState("")
-  const [physicalFloatText, setPhysicalFloatText] = useState("0")
-  const [physicalSalesDisplayText, setPhysicalSalesDisplayText] = useState("0")
-  const [exactPriceText, setExactPriceText] = useState("")
   const [openRemark, setOpenRemark] = useState("")
 
-  const [baseline, setBaseline] = useState<ComputedStartShiftBaseline | null>(null)
-
-  // Always fetch latest dip_readings, fuel_refills, and sales on mount/refresh so tank stock stays 100% live
+  // Fetch latest dip_readings, refills, sales & underground tanks
   const refreshTankTelemetry = React.useCallback(async () => {
-    if (!supabase) return
     setSyncingTelemetry(true)
     try {
-      const [dipRes, refRes, salesRes] = await Promise.all([
+      const tankPromise = loadUndergroundTanks({
+        stations: stations.map((s) => ({ station_id: s.station_id, station_name: s.station_name })),
+        pumps: pumps.map((p) => ({
+          pump_id: p.pump_id,
+          pump_name: p.pump_name,
+          station_id: p.station_id,
+          fuel_type_id: p.fuel_type_id,
+          is_active: p.is_active,
+        })),
+        fuelTypes: pumps
+          .filter((p) => p.fuel_type)
+          .map((p) => ({
+            fuel_type_id: p.fuel_type_id || p.fuel_type?.fuel_type_id || 0,
+            fuel_name: p.fuel_type?.fuel_name || "Fuel",
+            price_per_liter: p.fuel_type?.price_per_liter,
+            color_code: p.fuel_type?.color_code,
+          }))
+          .filter((f) => f.fuel_type_id > 0),
+      })
+
+      if (!supabase) {
+        const tankRes = await tankPromise
+        setUndergroundTanks(tankRes.tanks)
+        return
+      }
+
+      const [dipRes, refRes, salesRes, tankRes] = await Promise.all([
         supabase
           .from("dip_readings")
           .select("dip_reading_id, station_id, fuel_type_id, reading_liters, reading_type, created_at, notes")
@@ -186,7 +311,7 @@ export function StartShiftModal({
           .limit(300),
         supabase
           .from("fuel_refills")
-          .select("refill_id, refill_code, station_id, fuel_type_id, pump_id, quantity_liters, delivery_date, created_at, supplier_name")
+          .select("refill_id, refill_code, station_id, fuel_type_id, pump_id, quantity_liters, delivery_date, created_at, supplier_name, notes")
           .order("delivery_date", { ascending: false })
           .limit(500),
         supabase
@@ -194,34 +319,39 @@ export function StartShiftModal({
           .select("sale_id, station_id, fuel_type_id, pump_id, liters_sold, amount, total_amount, price_per_liter, transaction_status, created_at")
           .order("created_at", { ascending: false })
           .limit(2000),
+        tankPromise,
       ])
       if (dipRes.data) setDipReadings(dipRes.data as DipReadingRow[])
       if (refRes.data) setRefills(refRes.data as TankRefillRow[])
       if (salesRes.data) setSales(salesRes.data as TankSaleRow[])
+      setUndergroundTanks(tankRes.tanks)
     } catch (err) {
       console.error("Telemetry sync warning:", err)
     } finally {
       setSyncingTelemetry(false)
     }
-  }, [])
+  }, [stations, pumps])
 
   useEffect(() => {
     refreshTankTelemetry()
   }, [refreshTankTelemetry])
 
   const stationPumps = pumps.filter((p) => p.station_id === stationId)
-  const selectedPump = pumps.find((p) => p.pump_id === pumpId) || null
   const selectedShift = shifts.find((s) => s.shift_id === shiftId)
   const isNightShift = selectedShift?.shift_name?.toLowerCase().includes("night")
-  const activePumpIds = new Set(pumpShifts.filter((ps) => !ps.is_closed).map((ps) => ps.pump_id))
+  const activePumpIds = useMemo(
+    () => new Set(pumpShifts.filter((ps) => !ps.is_closed).map((ps) => ps.pump_id)),
+    [pumpShifts]
+  )
 
-  // Compute Auto Baseline whenever pump or fresh telemetry changes
-  const computeAndApplyPump = React.useCallback(
-    (pump: Pump, prefillPhysical: boolean) => {
+  const buildDraftForPump = React.useCallback(
+    (pump: Pump, existing?: StartPumpDraft, prefillPhysical = true): StartPumpDraft => {
       const exactPrice = Number(pump.fuel_type?.price_per_liter || 0)
       const ftId = pump.fuel_type_id || pump.fuel_type?.fuel_type_id || null
+      const stId = pump.station_id || stationId
+      const linkedTank = resolveTankForPump(undergroundTanks, pump.pump_id, stId, ftId)
       const b = computeStartShiftBaseline({
-        stationId: pump.station_id || stationId,
+        stationId: stId,
         pumpId: pump.pump_id,
         fuelTypeId: ftId,
         exactFuelPrice: exactPrice,
@@ -229,118 +359,259 @@ export function StartShiftModal({
         dipReadings,
         refills,
         sales,
+        tank: linkedTank,
+        allTanks: undergroundTanks,
+        pumps: pumps.map((p) => ({
+          pump_id: p.pump_id,
+          pump_name: p.pump_name,
+          station_id: p.station_id,
+          fuel_type_id: p.fuel_type_id,
+          is_active: p.is_active,
+        })),
       })
-      setBaseline(b)
-      setExactPriceText(exactPrice > 0 ? String(Number(exactPrice.toPrecision(12))) : "")
-      if (prefillPhysical) {
-        setPhysicalMeterText(String(b.autoOpeningMeter))
-        setPhysicalDipText(String(b.autoOpeningDipLiters))
-        setPhysicalFloatText(String(b.autoCashFloat))
-        setPhysicalSalesDisplayText(String(b.autoSalesDisplay))
+
+      if (!prefillPhysical && existing) {
+        return {
+          ...existing,
+          baseline: b,
+          tank: linkedTank,
+        }
+      }
+
+      return {
+        pumpId: pump.pump_id,
+        baseline: b,
+        tank: linkedTank,
+        physicalNozzle1Text: String(b.autoOpeningNozzle1),
+        physicalNozzle2Text: String(b.autoOpeningNozzle2),
+        physicalDipText: String(b.autoOpeningDipLiters),
+        physicalFloatText: String(b.autoCashFloat),
+        physicalSalesDisplayText: String(b.autoSalesDisplay),
+        exactPriceText: exactPrice > 0 ? String(Number(exactPrice.toPrecision(12))) : "",
       }
     },
-    [stationId, pumpShifts, dipReadings, refills, sales]
+    [stationId, pumpShifts, dipReadings, refills, sales, undergroundTanks, pumps]
   )
 
+  // Keep baselines fresh for currently selected pumps without overwriting manual edits
   useEffect(() => {
-    if (selectedPump) {
-      computeAndApplyPump(selectedPump, false)
-    }
-  }, [dipReadings, refills, sales, selectedPump, computeAndApplyPump])
+    if (selectedPumpIds.length === 0) return
+    setPumpDrafts((prev) => {
+      const next: Record<number, StartPumpDraft> = { ...prev }
+      for (const pid of selectedPumpIds) {
+        const pm = pumps.find((p) => p.pump_id === pid)
+        if (!pm) continue
+        next[pid] = buildDraftForPump(pm, prev[pid], !prev[pid])
+      }
+      return next
+    })
+  }, [dipReadings, refills, sales, undergroundTanks, selectedPumpIds, pumps, buildDraftForPump])
 
-  const handleSelectPump = (pump: Pump) => {
-    setPumpId(pump.pump_id)
-    computeAndApplyPump(pump, true)
+  const handleTogglePump = (pump: Pump) => {
+    const alreadySelected = selectedPumpIds.includes(pump.pump_id)
+    if (alreadySelected) {
+      setSelectedPumpIds((prev) => prev.filter((id) => id !== pump.pump_id))
+      return
+    }
+    setSelectedPumpIds((prev) => [...prev, pump.pump_id])
+    setPumpDrafts((prev) => ({
+      ...prev,
+      [pump.pump_id]: buildDraftForPump(pump, prev[pump.pump_id], true),
+    }))
   }
 
-  // Parse physical values & compute live diffs (Physical - Auto)
-  const physicalMeter = parseFloat(physicalMeterText) || 0
-  const physicalDip = parseFloat(physicalDipText) || 0
-  const physicalFloat = parseFloat(physicalFloatText) || 0
-  const physicalSalesDisplay = parseFloat(physicalSalesDisplayText) || 0
-  const exactFuelPrice = parseFloat(exactPriceText) || baseline?.exactFuelPrice || 0
+  const handleSelectAllAvailable = () => {
+    const available = stationPumps.filter((p) => !activePumpIds.has(p.pump_id))
+    if (available.length === 0) return
+    if (selectedPumpIds.length === available.length) {
+      setSelectedPumpIds([])
+      return
+    }
+    const nextIds = available.map((p) => p.pump_id)
+    setSelectedPumpIds(nextIds)
+    setPumpDrafts((prev) => {
+      const next = { ...prev }
+      for (const p of available) {
+        next[p.pump_id] = buildDraftForPump(p, prev[p.pump_id], true)
+      }
+      return next
+    })
+  }
 
-  const autoMeter = baseline?.autoOpeningMeter || 0
-  const autoDip = baseline?.autoOpeningDipLiters || 0
-  const autoFloat = baseline?.autoCashFloat || 0
-  const autoSales = baseline?.autoSalesDisplay || 0
+  const updateDraftField = (pumpIdVal: number, field: keyof StartPumpDraft, val: string) => {
+    setPumpDrafts((prev) => {
+      const current = prev[pumpIdVal]
+      if (!current) return prev
+      return {
+        ...prev,
+        [pumpIdVal]: {
+          ...current,
+          [field]: val,
+        },
+      }
+    })
+  }
 
-  const meterDiff = baseline ? exactDecimalDiff(physicalMeter, autoMeter) : 0
-  const dipDiff = baseline ? exactDecimalDiff(physicalDip, autoDip) : 0
-  const floatDiff = baseline ? exactDecimalDiff(physicalFloat, autoFloat) : 0
-  const salesDisplayDiff = baseline ? exactDecimalDiff(physicalSalesDisplay, autoSales) : 0
+  const syncAllSelectedToAuto = () => {
+    setPumpDrafts((prev) => {
+      const next = { ...prev }
+      for (const pid of selectedPumpIds) {
+        const pm = pumps.find((p) => p.pump_id === pid)
+        if (pm) next[pid] = buildDraftForPump(pm, prev[pid], true)
+      }
+      return next
+    })
+    toast.success("Synced Physical = Auto", "All selected pumps & nozzles updated to latest auto baseline")
+  }
 
-  const meterDiffKes = exactFuelPrice > 0 ? meterDiff * exactFuelPrice : 0
-  const dipDiffKes = exactFuelPrice > 0 ? dipDiff * exactFuelPrice : 0
-  const hasAnyVariance = Math.abs(meterDiff) >= 0.01 || Math.abs(dipDiff) >= 1 || Math.abs(floatDiff) >= 1
+  const selectedPumpsList = selectedPumpIds
+    .map((pid) => pumps.find((p) => p.pump_id === pid))
+    .filter((p): p is Pump => Boolean(p))
+
+  const hasAnyVariance = selectedPumpIds.some((pid) => {
+    const d = pumpDrafts[pid]
+    if (!d) return false
+    const pMeter = (parseFloat(d.physicalNozzle1Text) || 0) + (parseFloat(d.physicalNozzle2Text) || 0)
+    const mDiff = exactDecimalDiff(pMeter, d.baseline.autoOpeningMeter)
+    const dDiff = exactDecimalDiff(parseFloat(d.physicalDipText) || 0, d.baseline.autoOpeningDipLiters)
+    const fDiff = exactDecimalDiff(parseFloat(d.physicalFloatText) || 0, d.baseline.autoCashFloat)
+    return Math.abs(mDiff) >= 0.01 || Math.abs(dDiff) >= 1 || Math.abs(fDiff) >= 1
+  })
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!pumpId || !attendantId) {
-      toast.error("Required Fields", "Select both a fuel pump and an attendant")
+    if (selectedPumpsList.length === 0 || !attendantId) {
+      toast.error("Required Fields", "Select at least one fuel pump and an attendant")
       return
     }
-    if (activePumpIds.has(pumpId)) {
-      toast.error("Pump Already Active", "Close the active shift on this pump before starting a new one")
+    const occupied = selectedPumpsList.find((p) => activePumpIds.has(p.pump_id))
+    if (occupied) {
+      toast.error("Pump Already Active", `${occupied.pump_name} already has an open shift`)
       return
     }
+
     setLoading(true)
     try {
-      const handoverAudit = serializeOpeningAuditNotes(
-        {
-          version: 1,
-          autoMeter,
-          physicalMeter,
-          meterDiff,
-          autoDipLiters: autoDip,
-          physicalDipLiters: physicalDip,
-          dipDiffLiters: dipDiff,
-          autoCashFloat: autoFloat,
-          physicalCashFloat: physicalFloat,
-          floatDiff,
-          autoSalesDisplay: autoSales,
-          physicalSalesDisplay,
-          salesDisplayDiff,
-          exactFuelPrice,
-          baselineSource: baseline
-            ? `${baseline.dipAnchorLabel} (${baseline.dipAnchorLiters} L) + Refills (${baseline.refillsSinceAnchor} L) - Sales (${baseline.salesSinceAnchor} L)`
-            : "Manual Start",
-          latestRefillCode: baseline?.latestRefillCode || null,
-          recordedAt: new Date().toISOString(),
-        },
-        openRemark
-      )
+      const nowIso = new Date().toISOString()
+      const shiftPayloads: Array<Record<string, unknown>> = []
+      const dipPayloads: Array<Record<string, unknown>> = []
+      const loggedTankKeys = new Set<string>()
 
-      await onSave({
-        station_id: stationId,
-        pump_id: pumpId,
-        shift_id: shiftId,
-        attendant_id: attendantId,
-        opening_reading: physicalMeter,
-        opening_dipstick_reading: physicalDip,
-        opening_cash_float: physicalFloat,
-        opening_sales_amount: physicalSalesDisplay,
-        fuel_price_per_liter: exactFuelPrice,
-        handover_notes: handoverAudit,
-        opening_time: new Date().toISOString(),
-        is_closed: false,
-        amount_received: 0,
-      })
+      for (const pump of selectedPumpsList) {
+        const draft = pumpDrafts[pump.pump_id] || buildDraftForPump(pump, undefined, true)
+        const b = draft.baseline
+        const nozzlesCfg = getNozzlesForPump(pump.pump_id, {
+          fuel_type_id: pump.fuel_type_id,
+          fuel_name: pump.fuel_type?.fuel_name,
+          price_per_liter: pump.fuel_type?.price_per_liter,
+          color_code: pump.fuel_type?.color_code,
+        })
 
-      // Also sync opening physical dip reading to dip_readings table seamlessly
-      if (supabase && selectedPump && (physicalDip > 0 || autoDip > 0)) {
-        const ftId = selectedPump.fuel_type_id || selectedPump.fuel_type?.fuel_type_id
-        if (ftId) {
-          await supabase.from("dip_readings").insert([
-            {
+        const physicalN1 = parseFloat(draft.physicalNozzle1Text) || 0
+        const physicalN2 = parseFloat(draft.physicalNozzle2Text) || 0
+        const physicalMeter = Number((physicalN1 + physicalN2).toFixed(3))
+        const physicalDip = parseFloat(draft.physicalDipText) || 0
+        const physicalFloat = parseFloat(draft.physicalFloatText) || 0
+        const physicalSalesDisplay = parseFloat(draft.physicalSalesDisplayText) || 0
+        const exactRate = parseFloat(draft.exactPriceText) || b.exactFuelPrice || 0
+
+        const diffN1 = exactDecimalDiff(physicalN1, b.autoOpeningNozzle1)
+        const diffN2 = exactDecimalDiff(physicalN2, b.autoOpeningNozzle2)
+        const meterDiff = exactDecimalDiff(physicalMeter, b.autoOpeningMeter)
+        const dipDiff = exactDecimalDiff(physicalDip, b.autoOpeningDipLiters)
+        const floatDiff = exactDecimalDiff(physicalFloat, b.autoCashFloat)
+        const salesDiff = exactDecimalDiff(physicalSalesDisplay, b.autoSalesDisplay)
+
+        const nozzlesAudit: NozzleOpeningReading[] = [
+          {
+            nozzleNumber: 1,
+            nozzleLabel: nozzlesCfg[0]?.nozzleLabel || "Nozzle 1",
+            fuelTypeId: nozzlesCfg[0]?.fuelTypeId ?? pump.fuel_type_id ?? null,
+            fuelName: nozzlesCfg[0]?.fuelName || pump.fuel_type?.fuel_name || "Fuel",
+            pricePerLiter: Number(nozzlesCfg[0]?.pricePerLiter || exactRate),
+            autoMeter: b.autoOpeningNozzle1,
+            physicalMeter: physicalN1,
+            meterDiff: diffN1,
+          },
+          {
+            nozzleNumber: 2,
+            nozzleLabel: nozzlesCfg[1]?.nozzleLabel || "Nozzle 2",
+            fuelTypeId: nozzlesCfg[1]?.fuelTypeId ?? pump.fuel_type_id ?? null,
+            fuelName: nozzlesCfg[1]?.fuelName || pump.fuel_type?.fuel_name || "Fuel",
+            pricePerLiter: Number(nozzlesCfg[1]?.pricePerLiter || exactRate),
+            autoMeter: b.autoOpeningNozzle2,
+            physicalMeter: physicalN2,
+            meterDiff: diffN2,
+          },
+        ]
+
+        const handoverAudit = serializeOpeningAuditNotes(
+          {
+            version: 1,
+            autoMeter: b.autoOpeningMeter,
+            physicalMeter,
+            meterDiff,
+            autoDipLiters: b.autoOpeningDipLiters,
+            physicalDipLiters: physicalDip,
+            dipDiffLiters: dipDiff,
+            autoCashFloat: b.autoCashFloat,
+            physicalCashFloat: physicalFloat,
+            floatDiff,
+            autoSalesDisplay: b.autoSalesDisplay,
+            physicalSalesDisplay,
+            salesDisplayDiff: salesDiff,
+            exactFuelPrice: exactRate,
+            baselineSource: `${b.dipAnchorLabel} (${b.dipAnchorLiters} L) + Refills (${b.refillsSinceAnchor} L) - Sales (${b.salesSinceAnchor} L)`,
+            latestRefillCode: b.latestRefillCode || null,
+            nozzles: nozzlesAudit,
+            recordedAt: nowIso,
+          },
+          openRemark
+        )
+
+        shiftPayloads.push({
+          station_id: stationId,
+          pump_id: pump.pump_id,
+          shift_id: shiftId,
+          attendant_id: attendantId,
+          opening_reading: physicalMeter,
+          opening_dipstick_reading: physicalDip,
+          opening_cash_float: physicalFloat,
+          opening_sales_amount: physicalSalesDisplay,
+          fuel_price_per_liter: exactRate,
+          handover_notes: handoverAudit,
+          opening_time: nowIso,
+          is_closed: false,
+          amount_received: 0,
+        })
+
+        const ftId = pump.fuel_type_id || pump.fuel_type?.fuel_type_id
+        if (ftId && (physicalDip > 0 || b.autoOpeningDipLiters > 0)) {
+          const tankDedupeKey = draft.tank ? `tank-${draft.tank.tankId}` : `pump-${pump.pump_id}`
+          if (!loggedTankKeys.has(tankDedupeKey)) {
+            loggedTankKeys.add(tankDedupeKey)
+            const rawDipNote = `Shift open ${draft.tank ? draft.tank.tankName : pump.pump_name}: Physical ${physicalDip} L vs Auto ${b.autoOpeningDipLiters} L (Diff ${dipDiff >= 0 ? "+" : ""}${dipDiff} L)`
+            const dipNote = draft.tank ? appendTankTagToNotes(rawDipNote, draft.tank) : rawDipNote
+            dipPayloads.push({
               station_id: stationId,
               fuel_type_id: ftId,
               reading_liters: physicalDip,
               reading_type: "shift_open",
               recorded_by: attendantId,
-              notes: `Shift open ${selectedPump.pump_name}: Physical ${physicalDip} L vs Auto ${autoDip} L (Diff ${dipDiff >= 0 ? "+" : ""}${dipDiff} L)`,
-            },
-          ])
+              notes: dipNote,
+            })
+          }
+        }
+      }
+
+      if (onSaveBatch) {
+        await onSaveBatch(shiftPayloads, dipPayloads)
+      } else {
+        for (const payload of shiftPayloads) {
+          await onSave(payload)
+        }
+        if (supabase && dipPayloads.length > 0) {
+          await supabase.from("dip_readings").insert(dipPayloads)
         }
       }
 
@@ -374,18 +645,19 @@ export function StartShiftModal({
         <>
           <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
             <ShieldCheck className={`w-4 h-4 ${hasAnyVariance ? "text-amber-600" : "text-emerald-600"}`} />
-            {baseline
+            {selectedPumpsList.length > 0
               ? hasAnyVariance
-                ? "Opening variance detected & will be audit-logged cleanly"
-                : "Auto & Physical baseline reconciled cleanly"
-              : "Select a pump to auto-fetch tank refills & previous shift close"}
+                ? `${selectedPumpsList.length} pump(s) ready · variance audit-logged cleanly`
+                : `${selectedPumpsList.length} pump(s) reconciled cleanly (${selectedPumpsList.length * 2} nozzles)`
+              : "Check 1 or more pumps assigned to this attendant"}
           </div>
           <div className="flex items-center gap-2 ml-auto">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" form="start-shift-form" loading={loading} variant="aurora" size="sm">
-              <Play className="w-3.5 h-3.5" /> Start Shift &amp; Log Dip
+              <Play className="w-3.5 h-3.5" /> Start{" "}
+              {selectedPumpsList.length > 1 ? `${selectedPumpsList.length} Pumps` : "Shift"} &amp; Log Dips
             </Button>
           </div>
         </>
@@ -447,8 +719,7 @@ export function StartShiftModal({
               value={stationId}
               onChange={(e) => {
                 setStationId(parseInt(e.target.value, 10))
-                setPumpId(0)
-                setBaseline(null)
+                setSelectedPumpIds([])
               }}
               className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
             >
@@ -480,18 +751,31 @@ export function StartShiftModal({
           </div>
         </div>
 
-        {/* Pump Selection Grid */}
+        {/* Multi-Pump Assignment Grid (An attendant can operate 1 or multiple pumps) */}
         <div>
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500">
-              Fuel Dispenser / Pump *
+              Assign Fuel Dispensers / Pumps * ({selectedPumpsList.length} selected · {selectedPumpsList.length * 2} nozzles)
             </label>
-            {syncingTelemetry && (
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600">
-                <Loader2 className="w-3 h-3 animate-spin" /> Syncing Refills &amp; Dip Readings...
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {syncingTelemetry && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Syncing Tanks &amp; Dips...
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSelectAllAvailable}
+                className="px-2.5 py-0.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 text-[10px] font-bold border border-blue-200 transition"
+              >
+                {selectedPumpIds.length > 0 &&
+                selectedPumpIds.length === stationPumps.filter((p) => !activePumpIds.has(p.pump_id)).length
+                  ? "Clear Selection"
+                  : "Select All Available"}
+              </button>
+            </div>
           </div>
+
           {stationPumps.length === 0 ? (
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-xs font-bold text-amber-800">
               No active pumps configured for this station
@@ -500,26 +784,40 @@ export function StartShiftModal({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {stationPumps.map((pump) => {
                 const isOccupied = activePumpIds.has(pump.pump_id)
-                const isSelected = pumpId === pump.pump_id
+                const isSelected = selectedPumpIds.includes(pump.pump_id)
+                const linkedTk = resolveTankForPump(
+                  undergroundTanks,
+                  pump.pump_id,
+                  pump.station_id || stationId,
+                  pump.fuel_type_id
+                )
                 return (
                   <button
                     key={pump.pump_id}
                     type="button"
                     disabled={isOccupied}
-                    onClick={() => handleSelectPump(pump)}
+                    onClick={() => handleTogglePump(pump)}
                     className={`p-3 rounded-2xl border-2 text-left transition-all relative ${
                       isOccupied
                         ? "border-slate-200 bg-slate-100/80 opacity-60 cursor-not-allowed"
                         : isSelected
-                        ? "border-emerald-500 bg-emerald-50/90 shadow-sm"
+                        ? "border-emerald-500 bg-emerald-50/90 shadow-sm ring-2 ring-emerald-500/15"
                         : "border-slate-200/80 bg-white hover:border-blue-300"
                     }`}
                   >
                     <div className="flex items-center justify-between mb-1">
                       <Fuel className={`w-4 h-4 ${isSelected ? "text-emerald-600" : "text-slate-400"}`} />
-                      {isOccupied && (
+                      {isOccupied ? (
                         <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">
                           IN SHIFT
+                        </span>
+                      ) : isSelected ? (
+                        <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">
+                          ASSIGNED
+                        </span>
+                      ) : (
+                        <span className="text-[8.5px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500">
+                          2 NOZZLES
                         </span>
                       )}
                     </div>
@@ -529,6 +827,11 @@ export function StartShiftModal({
                         {pump.fuel_type.fuel_name} · {formatExactPrice(pump.fuel_type.price_per_liter)}/L
                       </p>
                     )}
+                    {linkedTk && (
+                      <p className="text-[9.5px] font-bold text-slate-500 mt-0.5 truncate">
+                        {linkedTk.tankName}
+                      </p>
+                    )}
                   </button>
                 )
               })}
@@ -536,419 +839,1138 @@ export function StartShiftModal({
           )}
         </div>
 
-        {/* Live Tank & Refill Supply Intelligence Banner */}
-        {baseline && selectedPump && (
-          <div className="rounded-2xl bg-gradient-to-r from-[#071b45] via-[#0c265c] to-[#065f46] text-white p-3.5 shadow-sm space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Truck className="w-4 h-4 text-emerald-300" />
-                <span className="text-xs font-black tracking-tight">
-                  Auto Tank Stock Telemetry · {selectedPump.fuel_type?.fuel_name || "Fuel Tank"}
-                </span>
-              </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-bold">
-                {baseline.latestRefillCode
-                  ? `Latest Refill: ${baseline.latestRefillCode} (+${baseline.latestRefillLiters.toLocaleString()} L)`
-                  : "Synced to Live Tank Balance"}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-              <div className="bg-white/10 rounded-xl px-2.5 py-1.5">
-                <p className="text-sky-200 text-[9.5px] uppercase font-bold">{baseline.dipAnchorLabel}</p>
-                <p className="font-mono font-black">{baseline.dipAnchorLiters.toLocaleString()} L</p>
-              </div>
-              <div className="bg-white/10 rounded-xl px-2.5 py-1.5">
-                <p className="text-emerald-200 text-[9.5px] uppercase font-bold">+ Refills Added</p>
-                <p className="font-mono font-black text-emerald-300">+{baseline.refillsSinceAnchor.toLocaleString()} L</p>
-              </div>
-              <div className="bg-white/10 rounded-xl px-2.5 py-1.5">
-                <p className="text-amber-200 text-[9.5px] uppercase font-bold">− POS Sales</p>
-                <p className="font-mono font-black text-amber-200">−{baseline.salesSinceAnchor.toLocaleString()} L</p>
-              </div>
-              <div className="bg-emerald-500/30 border border-emerald-300/40 rounded-xl px-2.5 py-1.5">
-                <p className="text-emerald-100 text-[9.5px] uppercase font-bold">= Expected Tank</p>
-                <p className="font-mono font-black text-white">{baseline.autoOpeningDipLiters.toLocaleString()} L</p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Dual Readings Panel: Automatic System Baseline vs Physical Forecourt Reading */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-              <Scale className="w-4 h-4 text-blue-600" /> Automatic System vs Physical Readings &amp; Variance
-            </h3>
-            {baseline && (
+        {/* Per-Pump Detailed Dual-Nozzle Meters + Underground Tank Auto & Manual Dips */}
+        {selectedPumpsList.length > 0 && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2 rounded-2xl border border-slate-200/80">
+              <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                <Scale className="w-4 h-4 text-blue-600" />
+                Detailed Nozzle Meters (N1 &amp; N2) &amp; Tank Dips ({selectedPumpsList.length} Pump{selectedPumpsList.length > 1 ? "s" : ""})
+              </h3>
               <button
                 type="button"
-                onClick={() => selectedPump && computeAndApplyPump(selectedPump, true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 text-[10px] font-bold transition"
+                onClick={syncAllSelectedToAuto}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 text-[10px] font-bold border border-blue-200 transition"
               >
                 <RotateCcw className="w-3 h-3" /> Sync All Physical = Auto
               </button>
-            )}
-          </div>
+            </div>
 
-          {/* 1. PUMP METER COMPARISON */}
-          <div className="p-3.5 rounded-2xl bg-[#f8fbff] border border-blue-100 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
-                <Gauge className="w-3.5 h-3.5 text-blue-600" /> 1. Dispenser Meter Reading (Litres)
-              </span>
-              {baseline && (
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black font-mono ${
-                    Math.abs(meterDiff) < 0.01
-                      ? "bg-emerald-100 text-emerald-800"
-                      : Math.abs(meterDiff) < 5
-                      ? "bg-amber-100 text-amber-800"
-                      : "bg-rose-100 text-rose-700"
-                  }`}
+            {selectedPumpsList.map((pump) => {
+              const draft = pumpDrafts[pump.pump_id] || buildDraftForPump(pump, undefined, true)
+              const b = draft.baseline
+              const nozzlesCfg = getNozzlesForPump(pump.pump_id, {
+                fuel_type_id: pump.fuel_type_id,
+                fuel_name: pump.fuel_type?.fuel_name,
+                price_per_liter: pump.fuel_type?.price_per_liter,
+                color_code: pump.fuel_type?.color_code,
+              })
+
+              const physicalN1 = parseFloat(draft.physicalNozzle1Text) || 0
+              const physicalN2 = parseFloat(draft.physicalNozzle2Text) || 0
+              const physicalMeter = Number((physicalN1 + physicalN2).toFixed(3))
+              const physicalDip = parseFloat(draft.physicalDipText) || 0
+              const physicalFloat = parseFloat(draft.physicalFloatText) || 0
+              const physicalSalesDisplay = parseFloat(draft.physicalSalesDisplayText) || 0
+              const exactRate = parseFloat(draft.exactPriceText) || b.exactFuelPrice || 0
+
+              const diffN1 = exactDecimalDiff(physicalN1, b.autoOpeningNozzle1)
+              const diffN2 = exactDecimalDiff(physicalN2, b.autoOpeningNozzle2)
+              const meterDiff = exactDecimalDiff(physicalMeter, b.autoOpeningMeter)
+              const dipDiff = exactDecimalDiff(physicalDip, b.autoOpeningDipLiters)
+              const floatDiff = exactDecimalDiff(physicalFloat, b.autoCashFloat)
+              const salesDisplayDiff = exactDecimalDiff(physicalSalesDisplay, b.autoSalesDisplay)
+              const meterDiffKes = exactRate > 0 ? meterDiff * exactRate : 0
+              const dipDiffKes = exactRate > 0 ? dipDiff * exactRate : 0
+
+              return (
+                <div
+                  key={pump.pump_id}
+                  className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5 shadow-sm"
                 >
-                  Diff: {meterDiff >= 0 ? "+" : ""}
-                  {meterDiff.toFixed(2)} L ({exactFuelPrice > 0 ? formatExactPrice(meterDiffKes, { signed: true }) : "—"})
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-2.5 rounded-xl bg-slate-100/90 border border-slate-200">
-                <p className="text-[10px] font-bold text-slate-500">Automatic System Meter (Auto)</p>
-                <p className="text-sm font-black font-mono text-slate-800 mt-0.5">{autoMeter.toLocaleString()} L</p>
-                <p className="text-[10px] text-slate-400 truncate">{baseline?.meterSourceLabel || "Select pump"}</p>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-blue-700 mb-1">
-                  Physical Pump Meter Reading *
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={physicalMeterText}
-                  onChange={(e) => {
-                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setPhysicalMeterText(e.target.value)
-                  }}
-                  className="w-full px-3.5 py-2 bg-white border-2 border-blue-200 focus:border-blue-500 rounded-xl text-sm font-black font-mono text-slate-900 outline-none"
-                  placeholder="Enter physical dispenser meter"
-                />
-              </div>
-            </div>
+                  {/* Pump & Underground Tank Telemetry Strip */}
+                  <div className="rounded-xl bg-gradient-to-r from-[#071b45] via-[#0c265c] to-[#065f46] text-white p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Fuel className="w-4 h-4 text-emerald-300" />
+                        <span className="text-xs font-black">
+                          {pump.pump_name} · {pump.fuel_type?.fuel_name || "Fuel"}
+                          {draft.tank ? ` (${draft.tank.tankName})` : ""}
+                        </span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-bold">
+                        {b.latestRefillCode
+                          ? `Latest Refill: ${b.latestRefillCode} (+${b.latestRefillLiters.toLocaleString()} L)`
+                          : b.dipAnchorLabel}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10.5px]">
+                      <div className="bg-white/10 rounded-lg px-2 py-1">
+                        <p className="text-sky-200 text-[9px] uppercase font-bold">{b.dipAnchorLabel}</p>
+                        <p className="font-mono font-black">{b.dipAnchorLiters.toLocaleString()} L</p>
+                      </div>
+                      <div className="bg-white/10 rounded-lg px-2 py-1">
+                        <p className="text-emerald-200 text-[9px] uppercase font-bold">+ Refills</p>
+                        <p className="font-mono font-black text-emerald-300">+{b.refillsSinceAnchor.toLocaleString()} L</p>
+                      </div>
+                      <div className="bg-white/10 rounded-lg px-2 py-1">
+                        <p className="text-amber-200 text-[9px] uppercase font-bold">− Tank Sales</p>
+                        <p className="font-mono font-black text-amber-200">−{b.salesSinceAnchor.toLocaleString()} L</p>
+                      </div>
+                      <div className="bg-emerald-500/30 border border-emerald-300/40 rounded-lg px-2 py-1">
+                        <p className="text-emerald-100 text-[9px] uppercase font-bold">= Auto Open Dip</p>
+                        <p className="font-mono font-black text-white">{b.autoOpeningDipLiters.toLocaleString()} L</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Dual Nozzles: Nozzle 1 & Nozzle 2 */}
+                  <div className="p-3 rounded-xl bg-[#f8fbff] border border-blue-100 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
+                        <Gauge className="w-3.5 h-3.5 text-blue-600" /> Dual-Nozzle Start Meters (Auto vs Manual)
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono ${
+                          Math.abs(meterDiff) < 0.01
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        Combined Diff: {meterDiff >= 0 ? "+" : ""}
+                        {meterDiff.toFixed(2)} L ({exactRate > 0 ? formatExactPrice(meterDiffKes, { signed: true }) : "—"})
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      <div className="p-2.5 rounded-xl bg-white border border-blue-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="font-black text-blue-800">• {nozzlesCfg[0]?.nozzleLabel || "Nozzle 1"}</span>
+                          <span className="font-mono font-bold text-slate-600">
+                            Auto {b.autoOpeningNozzle1.toLocaleString()} · Diff {diffN1 >= 0 ? "+" : ""}
+                            {diffN1.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={draft.physicalNozzle1Text}
+                          onChange={(e) => {
+                            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                              updateDraftField(pump.pump_id, "physicalNozzle1Text", e.target.value)
+                            }
+                          }}
+                          className="w-full px-3 py-1.5 bg-[#f8faff] border-2 border-blue-200 focus:border-blue-500 rounded-lg text-sm font-black font-mono text-slate-900 outline-none"
+                          placeholder="Nozzle 1 START meter"
+                        />
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-white border border-indigo-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="font-black text-indigo-800">• {nozzlesCfg[1]?.nozzleLabel || "Nozzle 2"}</span>
+                          <span className="font-mono font-bold text-slate-600">
+                            Auto {b.autoOpeningNozzle2.toLocaleString()} · Diff {diffN2 >= 0 ? "+" : ""}
+                            {diffN2.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={draft.physicalNozzle2Text}
+                          onChange={(e) => {
+                            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                              updateDraftField(pump.pump_id, "physicalNozzle2Text", e.target.value)
+                            }
+                          }}
+                          className="w-full px-3 py-1.5 bg-[#f8faff] border-2 border-indigo-200 focus:border-indigo-500 rounded-lg text-sm font-black font-mono text-slate-900 outline-none"
+                          placeholder="Nozzle 2 START meter (0 if unused)"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Underground Tank Opening Dip (Auto Figure + Manual Entry) */}
+                  <div className="p-3 rounded-xl bg-[#f6fffb] border border-emerald-100 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
+                        <Droplet className="w-3.5 h-3.5 text-emerald-600" />
+                        Opening Tank Dipstick · {draft.tank ? draft.tank.tankName : pump.fuel_type?.fuel_name || "Tank"}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono ${
+                          Math.abs(dipDiff) < 1
+                            ? "bg-emerald-100 text-emerald-800"
+                            : dipDiff > 0
+                            ? "bg-blue-100 text-blue-800"
+                            : "bg-rose-100 text-rose-700"
+                        }`}
+                      >
+                        {Math.abs(dipDiff) < 1
+                          ? "0.00 L BALANCED"
+                          : `${dipDiff > 0 ? "SURPLUS +" : "SHORTAGE "}${dipDiff.toFixed(2)} L (${formatExactPrice(dipDiffKes, { signed: true })})`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="p-2 rounded-lg bg-white border border-slate-200">
+                        <p className="text-[9.5px] font-bold text-slate-500 uppercase">Auto Opening Book Dip</p>
+                        <p className="text-sm font-black font-mono text-emerald-800">{b.autoOpeningDipLiters.toLocaleString()} L</p>
+                      </div>
+                      <div>
+                        <label className="block text-[9.5px] font-bold text-emerald-700 uppercase mb-1">
+                          Manual Physical Opening Dip (L)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={draft.physicalDipText}
+                          onChange={(e) => {
+                            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                              updateDraftField(pump.pump_id, "physicalDipText", e.target.value)
+                            }
+                          }}
+                          className="w-full px-3 py-1.5 bg-white border-2 border-emerald-200 focus:border-emerald-500 rounded-lg text-sm font-black font-mono text-slate-900 outline-none"
+                          placeholder="Physical opening stick dip L"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Float, Display Sales & Price */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="p-2.5 rounded-xl bg-[#f8faff] border border-slate-200/80 space-y-1">
+                      <span className="block text-[9.5px] font-bold text-slate-500">
+                        Cash Float (Auto: {formatCurrency(b.autoCashFloat)})
+                        {floatDiff !== 0 ? ` · Diff ${floatDiff > 0 ? "+" : ""}${floatDiff.toFixed(0)}` : ""}
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={draft.physicalFloatText}
+                        onChange={(e) => {
+                          if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                            updateDraftField(pump.pump_id, "physicalFloatText", e.target.value)
+                          }
+                        }}
+                        className="w-full px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-black font-mono text-slate-900 outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#f8faff] border border-slate-200/80 space-y-1">
+                      <span className="block text-[9.5px] font-bold text-slate-500">
+                        Display Sales (Auto: {formatCurrency(b.autoSalesDisplay)})
+                        {salesDisplayDiff !== 0 ? ` · Diff ${salesDisplayDiff > 0 ? "+" : ""}${salesDisplayDiff.toFixed(0)}` : ""}
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={draft.physicalSalesDisplayText}
+                        onChange={(e) => {
+                          if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                            updateDraftField(pump.pump_id, "physicalSalesDisplayText", e.target.value)
+                          }
+                        }}
+                        className="w-full px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-black font-mono text-slate-900 outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
+                      <span className="block text-[9.5px] font-bold text-emerald-700">Locked Tariff KES/L</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={draft.exactPriceText}
+                        onChange={(e) => {
+                          if (e.target.value === "" || /^\d*\.?\d{0,6}$/.test(e.target.value)) {
+                            updateDraftField(pump.pump_id, "exactPriceText", e.target.value)
+                          }
+                        }}
+                        className="w-full px-2.5 py-1 bg-white border border-emerald-300 rounded-lg text-xs font-black font-mono text-emerald-900 outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
           </div>
+        )}
 
-          {/* 2. TANK DIPSTICK COMPARISON */}
-          <div className="p-3.5 rounded-2xl bg-[#f6fffb] border border-emerald-100 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
-                <Droplet className="w-3.5 h-3.5 text-emerald-600" /> 2. Underground Tank Dipstick Reading (Litres)
-              </span>
-              {baseline && (
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black font-mono ${
-                    Math.abs(dipDiff) < 1
-                      ? "bg-emerald-100 text-emerald-800"
-                      : dipDiff > 0
-                      ? "bg-blue-100 text-blue-800"
-                      : "bg-rose-100 text-rose-700"
-                  }`}
-                >
-                  {Math.abs(dipDiff) < 1
-                    ? "0.00 L BALANCED"
-                    : `${dipDiff > 0 ? "SURPLUS +" : "SHORTAGE "}${dipDiff.toFixed(2)} L (${formatExactPrice(dipDiffKes, { signed: true })})`}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-2.5 rounded-xl bg-slate-100/90 border border-slate-200">
-                <p className="text-[10px] font-bold text-slate-500">Automatic Book Tank Level (Auto)</p>
-                <p className="text-sm font-black font-mono text-emerald-800 mt-0.5">{autoDip.toLocaleString()} L</p>
-                <p className="text-[10px] text-slate-400">Refills added minus recorded sales</p>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-emerald-700 mb-1">
-                  Physical Dipstick Stick Reading (L)
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={physicalDipText}
-                  onChange={(e) => {
-                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setPhysicalDipText(e.target.value)
-                  }}
-                  className="w-full px-3.5 py-2 bg-white border-2 border-emerald-200 focus:border-emerald-500 rounded-xl text-sm font-black font-mono text-slate-900 outline-none"
-                  placeholder="Measure physical tank dipstick"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* 3. CASH FLOAT, SALES DISPLAY & UNROUNDED FUEL RATE */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="p-3 rounded-xl bg-[#f8faff] border border-slate-200/80 space-y-1.5">
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="font-bold text-slate-500">Cash Float (Auto: {formatCurrency(autoFloat)})</span>
-                {floatDiff !== 0 && (
-                  <span className={`font-black font-mono ${floatDiff > 0 ? "text-blue-700" : "text-rose-600"}`}>
-                    {floatDiff > 0 ? "+" : ""}
-                    {floatDiff.toFixed(0)}
-                  </span>
-                )}
-              </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={physicalFloatText}
-                onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setPhysicalFloatText(e.target.value)
-                }}
-                className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-black font-mono text-slate-900 outline-none focus:border-blue-500"
-                placeholder="Physical float KES"
-              />
-            </div>
-
-            <div className="p-3 rounded-xl bg-[#f8faff] border border-slate-200/80 space-y-1.5">
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="font-bold text-slate-500">Display Sales (Auto: {formatCurrency(autoSales)})</span>
-                {salesDisplayDiff !== 0 && (
-                  <span className="font-black font-mono text-amber-700">
-                    {salesDisplayDiff > 0 ? "+" : ""}
-                    {salesDisplayDiff.toFixed(0)}
-                  </span>
-                )}
-              </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={physicalSalesDisplayText}
-                onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value))
-                    setPhysicalSalesDisplayText(e.target.value)
-                }}
-                className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-black font-mono text-slate-900 outline-none focus:border-blue-500"
-                placeholder="KES display"
-              />
-            </div>
-
-            <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1.5">
-              <span className="block text-[10px] font-bold text-emerald-700">Locked Tariff KES/L (No Rounding)</span>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={exactPriceText}
-                onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d{0,6}$/.test(e.target.value)) setExactPriceText(e.target.value)
-                }}
-                className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-black font-mono text-emerald-900 outline-none focus:border-emerald-500"
-                placeholder="Exact rate/L"
-              />
-            </div>
-          </div>
-
-          {/* Audit Observation Note */}
-          <input
-            type="text"
-            value={openRemark}
-            onChange={(e) => setOpenRemark(e.target.value)}
-            placeholder="Optional opening note (e.g., explained tank dipstick variance, meter seal checked)..."
-            className="w-full px-3.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-blue-500 outline-none"
-          />
-        </div>
+        {/* Audit Observation Note */}
+        <input
+          type="text"
+          value={openRemark}
+          onChange={(e) => setOpenRemark(e.target.value)}
+          placeholder="Optional opening remark (e.g., meter seals & underground tank dipsticks verified)..."
+          className="w-full px-3.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-blue-500 outline-none"
+        />
       </form>
     </UltraModalShell>
   )
 }
 
 /**
- * Super-Ultra Close Shift & Handover Reconciliation Modal matching StartShiftModal's
- * dual Automatic Baseline vs Physical Readings + Variance Engine.
- * Fetches shift-scoped sales (M-Pesa / Credit / Cash / Liters) & mid-shift tank refills.
+ * Small inline adder sub-component for LUBES & GASES tables inside EndShiftModal.
+ */
+function NonFuelWorksheetCard({
+  title,
+  accent,
+  icon,
+  items,
+  total,
+  itemPlaceholder,
+  onAdd,
+  onRemove,
+}: {
+  title: string
+  accent: "amber" | "sky"
+  icon: React.ReactNode
+  items: NonFuelLineItem[]
+  total: number
+  itemPlaceholder: string
+  onAdd: (item: NonFuelLineItem) => void
+  onRemove: (idx: number) => void
+}) {
+  const [qtyText, setQtyText] = useState("1")
+  const [nameText, setNameText] = useState("")
+  const [amtText, setAmtText] = useState("")
+
+  const borderCls = accent === "amber" ? "border-amber-200/80" : "border-sky-200/80"
+  const badgeCls = accent === "amber" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"
+
+  const handleQuickAdd = () => {
+    const q = Math.max(1, parseFloat(qtyText) || 1)
+    const cleanName = nameText.trim()
+    const amt = parseFloat(amtText) || 0
+    if (!cleanName || amt <= 0) {
+      toast.error("Incomplete Item", `Enter ${title.toLowerCase()} item name and amount`)
+      return
+    }
+    onAdd({
+      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      qty: q,
+      item: cleanName,
+      amount: Number(amt.toFixed(2)),
+      source: "manual",
+    })
+    setQtyText("1")
+    setNameText("")
+    setAmtText("")
+  }
+
+  return (
+    <div className={`bg-white rounded-2xl border ${borderCls} p-3.5 space-y-2.5 shadow-sm`}>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+          {icon} {title}
+        </h3>
+        <span className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-black font-mono ${badgeCls}`}>
+          Total: {formatExactPrice(total)}
+        </span>
+      </div>
+
+      {items.length > 0 ? (
+        <div className="rounded-xl border border-slate-200/80 overflow-hidden">
+          <table className="w-full text-[11px]">
+            <thead className="bg-slate-50 text-[9.5px] font-extrabold text-slate-500 uppercase">
+              <tr>
+                <th className="py-1.5 px-2 text-center w-12">QTY</th>
+                <th className="py-1.5 px-2 text-left">ITEM</th>
+                <th className="py-1.5 px-2 text-right w-24">AMOUNT</th>
+                <th className="py-1.5 px-1 w-7" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.map((row, idx) => (
+                <tr key={row.id || `${idx}-${row.item}`} className="hover:bg-slate-50/70">
+                  <td className="py-1.5 px-2 text-center font-mono font-bold text-slate-700">{row.qty}</td>
+                  <td className="py-1.5 px-2 font-semibold text-slate-800">
+                    {row.item}
+                    {row.source === "db" && (
+                      <span className="ml-1.5 text-[9px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        POS
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-1.5 px-2 text-right font-mono font-black text-slate-900">
+                    {row.amount.toLocaleString("en-KE", { maximumFractionDigits: 2 })}
+                  </td>
+                  <td className="py-1.5 px-1 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onRemove(idx)}
+                      className="p-1 text-slate-400 hover:text-rose-600 transition"
+                      title="Remove line"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-[11px] text-slate-400 italic py-1.5 px-2 bg-slate-50/80 rounded-xl border border-dashed border-slate-200">
+          No {title.toLowerCase()} POS sales recorded in this shift window — add manual item below if any.
+        </p>
+      )}
+
+      {/* Quick Inline Adder */}
+      <div className="grid grid-cols-12 gap-1.5 pt-0.5">
+        <input
+          type="text"
+          inputMode="decimal"
+          value={qtyText}
+          onChange={(e) => {
+            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setQtyText(e.target.value)
+          }}
+          placeholder="Qty"
+          className="col-span-2 px-2 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-bold text-center font-mono outline-none focus:border-blue-500"
+        />
+        <input
+          type="text"
+          value={nameText}
+          onChange={(e) => setNameText(e.target.value)}
+          placeholder={itemPlaceholder}
+          className="col-span-5 px-2.5 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-semibold outline-none focus:border-blue-500"
+        />
+        <input
+          type="text"
+          inputMode="decimal"
+          value={amtText}
+          onChange={(e) => {
+            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setAmtText(e.target.value)
+          }}
+          placeholder="Amount"
+          className="col-span-3 px-2 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-bold text-right font-mono outline-none focus:border-blue-500"
+        />
+        <button
+          type="button"
+          onClick={handleQuickAdd}
+          className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 hover:bg-blue-700 text-white text-[10.5px] font-bold transition"
+          title={`Add ${title} item`}
+        >
+          <Plus className="w-3 h-3" /> Add
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Super-Ultra Multi-Nozzle Attendant Close Shift & Shift Summary Report Reconciliation Modal.
+ * Supports closing 1 or ALL open nozzles worked by a pump attendant in a shift window,
+ * automatically pulling POS Fuel sales, Lubes (`lubricant_sales`), Gases (`gas_sales`),
+ * RTT deduction, Tank Dipstick flow, Invoices, M-Pesa, Visa, Expenses, and Cash Coins + Notes,
+ * and printing the exact A4 SHIFT SUMMARY REPORT for every pump attendant.
  */
 export function EndShiftModal({
   shift,
+  allShifts,
   onSave,
+  onSaveBatch,
   onClose,
 }: {
   shift: PumpShift
+  allShifts?: PumpShift[]
   onSave: (data: Record<string, unknown>) => Promise<void>
+  onSaveBatch?: (items: ShiftBatchCloseItem[]) => Promise<void>
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(false)
   const [loadingTelemetry, setLoadingTelemetry] = useState(true)
 
-  // Physical inputs (decimal text strings to avoid browser rounding/wheel drift)
-  const [closingMeterText, setClosingMeterText] = useState(String(shift.opening_reading || 0))
+  // Candidate open shifts for this same attendant & station
+  const [discoveredSiblings, setDiscoveredSiblings] = useState<PumpShift[]>(() => {
+    const provided = (allShifts || []).filter(
+      (s) =>
+        !s.is_closed &&
+        s.attendant_id === shift.attendant_id &&
+        s.station_id === shift.station_id &&
+        s.shift_id === shift.shift_id
+    )
+    if (provided.some((s) => s.pump_shift_id === shift.pump_shift_id)) {
+      return provided
+    }
+    return [shift]
+  })
+
+  const [selectedShiftIds, setSelectedShiftIds] = useState<number[]>(() =>
+    discoveredSiblings.map((s) => s.pump_shift_id)
+  )
+
+  const includedShifts = useMemo(
+    () => discoveredSiblings.filter((s) => selectedShiftIds.includes(s.pump_shift_id)),
+    [discoveredSiblings, selectedShiftIds]
+  )
+
+  // Dual-Nozzle lines (Nozzle 1 & Nozzle 2 per Pump, plus optional price-split rows)
+  const [nozzleDrafts, setNozzleDrafts] = useState<NozzleEditableDraft[]>(() =>
+    discoveredSiblings.flatMap((s) => buildDualNozzleDraftsForShift(s))
+  )
+
+  // Lubes & Gases lines
+  const [lubesLines, setLubesLines] = useState<NonFuelLineItem[]>([])
+  const [gasesLines, setGasesLines] = useState<NonFuelLineItem[]>([])
+
+  // RTT (Return to Tank) + Tank Dipstick + Float
+  const [rttLitersText, setRttLitersText] = useState("0")
+  const [rttPriceText, setRttPriceText] = useState(
+    String(shift.fuel_price_per_liter || shift.pump?.fuel_type?.price_per_liter || 0)
+  )
   const [closingDipText, setClosingDipText] = useState("")
-  const [totalSalesText, setTotalSalesText] = useState("")
-  const [amountReceivedText, setAmountReceivedText] = useState("")
   const [closingFloatText, setClosingFloatText] = useState(String(shift.opening_cash_float || 0))
-  const [shiftExpensesText, setShiftExpensesText] = useState("0")
+
+  // Payments Section (exact sheet breakdown)
+  const [invoicesText, setInvoicesText] = useState("0")
+  const [mpesaText, setMpesaText] = useState("0")
+  const [visaDetailText, setVisaDetailText] = useState("")
+  const [visaTotalText, setVisaTotalText] = useState("0")
+  const [expensesDetailText, setExpensesDetailText] = useState("")
+  const [expensesTotalText, setExpensesTotalText] = useState("0")
+  const [cashCoinsText, setCashCoinsText] = useState("0")
+  const [cashNotesText, setCashNotesText] = useState("0")
+
+  // Sign-off fields
+  const [timeOutText, setTimeOutText] = useState(() =>
+    new Date().toLocaleTimeString("en-US", {
+      timeZone: "Africa/Nairobi",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    })
+  )
+  const [checkedByText, setCheckedByText] = useState("")
   const [handoverNotes, setHandoverNotes] = useState("")
   const [showConfirm, setShowConfirm] = useState(false)
+  const [autoPrintOnClose, setAutoPrintOnClose] = useState(true)
 
-  // Auto-fetched shift telemetry scoped to THIS shift & tank
-  const [posSalesCount, setPosSalesCount] = useState(0)
-  const [posRecordedLiters, setPosRecordedLiters] = useState(0)
-  const [posTotalAmount, setPosTotalAmount] = useState(0)
-  const [mpesaSales, setMpesaSales] = useState(0)
-  const [creditSales, setCreditSales] = useState(0)
-  const [posCashSales, setPosCashSales] = useState(0)
+  // Live DB telemetry cache per pump_shift_id + station expenses
+  const [posByShiftMap, setPosByShiftMap] = useState<
+    Record<
+      number,
+      {
+        count: number
+        liters: number
+        amount: number
+        mpesa: number
+        credit: number
+        visa: number
+        cash: number
+      }
+    >
+  >({})
   const [midShiftRefillsLiters, setMidShiftRefillsLiters] = useState(0)
   const [midShiftRefillCodes, setMidShiftRefillCodes] = useState<string[]>([])
   const [salesAnnex, setSalesAnnex] = useState<PrintableShiftSaleItem[]>([])
-  const [autoPrintOnClose, setAutoPrintOnClose] = useState(true)
+  const [stationExpenseHint, setStationExpenseHint] = useState<{ total: number; detail: string }>({
+    total: 0,
+    detail: "",
+  })
+  const [c2bStationUnlinkedHint, setC2bStationUnlinkedHint] = useState<{ count: number; total: number }>({
+    count: 0,
+    total: 0,
+  })
+  const [telemetrySeeded, setTelemetrySeeded] = useState(false)
 
-  const exactPrice = Number(shift.fuel_price_per_liter || shift.pump?.fuel_type?.price_per_liter || 0)
   const openAudit = useMemo(() => parseOpeningAuditNotes(shift.handover_notes), [shift.handover_notes])
 
-  const loadShiftTelemetry = React.useCallback(async () => {
-    if (!supabase) return
-    setLoadingTelemetry(true)
-    try {
-      const shiftStart = shift.opening_time
-      const fuelTypeId = shift.pump?.fuel_type_id || shift.pump?.fuel_type?.fuel_type_id || null
-
-      const [salesRes, refillsRes] = await Promise.all([
-        supabase
-          .from("sales")
-          .select(
-            "sale_id, sale_id_no, created_at, sale_time, mpesa_receipt_number, customer_mobile_no, amount, total_amount, liters_sold, price_per_liter, payment_method, transaction_status"
-          )
-          .eq("pump_shift_id", shift.pump_shift_id)
-          .order("created_at", { ascending: true }),
-        supabase
-          .from("fuel_refills")
-          .select("refill_code, quantity_liters, fuel_type_id, delivery_date, created_at")
-          .eq("station_id", shift.station_id)
-          .gte("delivery_date", shiftStart),
-      ])
-
-      const validSales = (salesRes.data || []).filter((s) => {
-        const st = (s.transaction_status || "").toUpperCase()
-        return st !== "FAILED" && st !== "CANCELLED" && st !== "PENDING"
+  // Discover open sibling shifts if caller didn't pass `allShifts`
+  useEffect(() => {
+    let mounted = true
+    const loadSiblingsIfNeeded = async () => {
+      if (!supabase || (allShifts && allShifts.length > 0)) return
+      const { data } = await supabase
+        .from("pump_shifts")
+        .select(
+          "*, pump:pumps(pump_name, fuel_type_id, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code, price_per_liter)), shift:shifts(*), attendant:users_new(full_name), station:stations(station_name, station_code)"
+        )
+        .eq("attendant_id", shift.attendant_id)
+        .eq("station_id", shift.station_id)
+        .eq("shift_id", shift.shift_id)
+        .eq("is_closed", false)
+      if (!mounted || !data || data.length === 0) return
+      const list = data as PumpShift[]
+      setDiscoveredSiblings(list)
+      setSelectedShiftIds(list.map((s) => s.pump_shift_id))
+      setNozzleDrafts((prev) => {
+        const existingShiftIds = new Set(prev.map((d) => d.pumpShiftId))
+        const missing = list.filter((s) => !existingShiftIds.has(s.pump_shift_id))
+        return missing.length > 0 ? [...prev, ...missing.flatMap((s) => buildDualNozzleDraftsForShift(s))] : prev
       })
-      setSalesAnnex(validSales as PrintableShiftSaleItem[])
-
-      let mpesa = 0
-      let credit = 0
-      let cash = 0
-      let liters = 0
-      let totalAmt = 0
-
-      for (const s of validSales) {
-        const amt = Number(s.amount || s.total_amount || 0)
-        const rate = Number(s.price_per_liter || exactPrice || 0)
-        const ltrs =
-          s.liters_sold && Number(s.liters_sold) > 0
-            ? Number(s.liters_sold)
-            : amt > 0 && rate > 0
-            ? amt / rate
-            : 0
-        totalAmt += amt
-        liters += ltrs
-        const method = (s.payment_method || "").toLowerCase()
-        if (method === "mpesa") mpesa += amt
-        else if (method === "credit") credit += amt
-        else cash += amt
-      }
-
-      const midRefills = (refillsRes.data || []).filter(
-        (r) => !fuelTypeId || !r.fuel_type_id || r.fuel_type_id === fuelTypeId
-      )
-      const refillSum = midRefills.reduce((sum, r) => sum + Number(r.quantity_liters || 0), 0)
-      const refillCodes = midRefills
-        .map((r) => r.refill_code)
-        .filter((c): c is string => Boolean(c))
-
-      const cleanPosLiters = Number(liters.toFixed(2))
-      const expectedMeter = Number((shift.opening_reading + cleanPosLiters).toFixed(2))
-
-      setPosSalesCount(validSales.length)
-      setPosRecordedLiters(cleanPosLiters)
-      setPosTotalAmount(Number(totalAmt.toFixed(2)))
-      setMpesaSales(Number(mpesa.toFixed(2)))
-      setCreditSales(Number(credit.toFixed(2)))
-      setPosCashSales(Number(cash.toFixed(2)))
-      setMidShiftRefillsLiters(Number(refillSum.toFixed(2)))
-      setMidShiftRefillCodes(refillCodes)
-
-      // Auto-populate suggested closing inputs on first load if still untouched
-      setClosingMeterText((prev) =>
-        prev === String(shift.opening_reading || 0) && cleanPosLiters > 0 ? String(expectedMeter) : prev
-      )
-      if ((shift.opening_dipstick_reading || 0) > 0) {
-        const expectedDip = Math.max(0, (shift.opening_dipstick_reading || 0) + refillSum - cleanPosLiters)
-        setClosingDipText((prev) => (prev === "" ? String(Number(expectedDip.toFixed(2))) : prev))
-      }
-      if (totalAmt > 0) {
-        setTotalSalesText((prev) => (prev === "" ? String(Number(totalAmt.toFixed(2))) : prev))
-      }
-    } catch (err) {
-      console.error("Error syncing closing shift telemetry:", err)
-    } finally {
-      setLoadingTelemetry(false)
     }
-  }, [shift.pump_shift_id, shift.opening_time, shift.opening_reading, shift.opening_dipstick_reading, shift.station_id, shift.pump, exactPrice])
+    loadSiblingsIfNeeded()
+    return () => {
+      mounted = false
+    }
+  }, [allShifts, shift.attendant_id, shift.station_id, shift.shift_id])
+
+  const loadShiftTelemetry = React.useCallback(
+    async (forceReseed = false) => {
+      if (!supabase || discoveredSiblings.length === 0) return
+      setLoadingTelemetry(true)
+      try {
+        const siblingIds = discoveredSiblings.map((s) => s.pump_shift_id)
+        const earliestStart = discoveredSiblings.reduce(
+          (min, s) => (new Date(s.opening_time).getTime() < new Date(min).getTime() ? s.opening_time : min),
+          shift.opening_time
+        )
+        const primaryFuelTypeId = shift.pump?.fuel_type_id || shift.pump?.fuel_type?.fuel_type_id || null
+
+        const [salesByShiftRes, orphanSalesRes, refillsRes, lubesRes, gasesRes, expensesRes, c2bRes] = await Promise.all([
+          supabase
+            .from("sales")
+            .select(
+              "sale_id, pump_shift_id, sale_id_no, created_at, sale_time, mpesa_receipt_number, customer_mobile_no, amount, total_amount, liters_sold, price_per_liter, payment_method, transaction_status"
+            )
+            .in("pump_shift_id", siblingIds)
+            .order("created_at", { ascending: true }),
+          supabase
+            .from("sales")
+            .select(
+              "sale_id, pump_shift_id, sale_id_no, created_at, sale_time, mpesa_receipt_number, customer_mobile_no, amount, total_amount, liters_sold, price_per_liter, payment_method, transaction_status"
+            )
+            .eq("attendant_id", shift.attendant_id)
+            .eq("station_id", shift.station_id)
+            .is("pump_shift_id", null)
+            .gte("created_at", earliestStart)
+            .order("created_at", { ascending: true }),
+          supabase
+            .from("fuel_refills")
+            .select("refill_code, quantity_liters, fuel_type_id, delivery_date, created_at")
+            .eq("station_id", shift.station_id)
+            .gte("delivery_date", earliestStart),
+          supabase
+            .from("lubricant_sales")
+            .select("sale_id, quantity, total_amount, payment_method, created_at, lubricant:lubricants(lubricant_name)")
+            .eq("attendant_id", shift.attendant_id)
+            .gte("created_at", earliestStart),
+          supabase
+            .from("gas_sales")
+            .select("sale_id, quantity, total_amount, payment_method, created_at, gas:gases(gas_name)")
+            .eq("attendant_id", shift.attendant_id)
+            .gte("created_at", earliestStart),
+          supabase
+            .from("expenses")
+            .select("expense_id, amount, description, category, created_by, created_at")
+            .eq("station_id", shift.station_id)
+            .gte("created_at", earliestStart),
+          supabase
+            .from("c2b_transactions")
+            .select("amount, is_linked, station_id, transaction_time")
+            .eq("is_linked", false)
+            .gte("transaction_time", earliestStart),
+        ])
+
+        const seenSaleIds = new Set<number>()
+        const mergedSales = [...(salesByShiftRes.data || []), ...(orphanSalesRes.data || [])].filter((row) => {
+          if (row.sale_id && seenSaleIds.has(row.sale_id)) return false
+          if (row.sale_id) seenSaleIds.add(row.sale_id)
+          const st = (row.transaction_status || "").toUpperCase()
+          return st !== "FAILED" && st !== "CANCELLED" && st !== "PENDING"
+        })
+        setSalesAnnex(mergedSales as PrintableShiftSaleItem[])
+
+        const byShift: Record<
+          number,
+          { count: number; liters: number; amount: number; mpesa: number; credit: number; visa: number; cash: number }
+        > = {}
+        for (const sh of discoveredSiblings) {
+          byShift[sh.pump_shift_id] = { count: 0, liters: 0, amount: 0, mpesa: 0, credit: 0, visa: 0, cash: 0 }
+        }
+
+        let totalMpesaFuel = 0
+        let totalCreditFuel = 0
+        let totalVisaFuel = 0
+        let totalCashFuel = 0
+
+        for (const s of mergedSales) {
+          const psId = Number(s.pump_shift_id || shift.pump_shift_id)
+          const target = byShift[psId] || {
+            count: 0,
+            liters: 0,
+            amount: 0,
+            mpesa: 0,
+            credit: 0,
+            visa: 0,
+            cash: 0,
+          }
+          const shObj = discoveredSiblings.find((d) => d.pump_shift_id === psId) || shift
+          const fallbackRate = Number(shObj.fuel_price_per_liter || shObj.pump?.fuel_type?.price_per_liter || 0)
+          const amt = Number(s.total_amount ?? s.amount ?? 0)
+          const rate = Number(s.price_per_liter || fallbackRate || 0)
+          const ltrs =
+            s.liters_sold && Number(s.liters_sold) > 0
+              ? Number(s.liters_sold)
+              : amt > 0 && rate > 0
+              ? amt / rate
+              : 0
+
+          target.count += 1
+          target.amount += amt
+          target.liters += ltrs
+
+          const method = (s.payment_method || "").toLowerCase()
+          if (method === "mpesa") {
+            target.mpesa += amt
+            totalMpesaFuel += amt
+          } else if (method === "credit") {
+            target.credit += amt
+            totalCreditFuel += amt
+          } else if (method === "visa" || method === "card") {
+            target.visa += amt
+            totalVisaFuel += amt
+          } else {
+            target.cash += amt
+            totalCashFuel += amt
+          }
+          byShift[psId] = target
+        }
+        setPosByShiftMap(byShift)
+
+        const midRefills = (refillsRes.data || []).filter(
+          (r) => !primaryFuelTypeId || !r.fuel_type_id || r.fuel_type_id === primaryFuelTypeId
+        )
+        const refillSum = midRefills.reduce((sum, r) => sum + Number(r.quantity_liters || 0), 0)
+        setMidShiftRefillsLiters(Number(refillSum.toFixed(2)))
+        setMidShiftRefillCodes(midRefills.map((r) => r.refill_code).filter((c): c is string => Boolean(c)))
+
+        const dbLubes: NonFuelLineItem[] = ((lubesRes.data || []) as Array<Record<string, unknown>>).map((row, idx) => {
+          const lubObj = row.lubricant as { lubricant_name?: string } | Array<{ lubricant_name?: string }> | null
+          const lubName = Array.isArray(lubObj) ? lubObj[0]?.lubricant_name : lubObj?.lubricant_name
+          return {
+            id: `db-lube-${row.sale_id || idx}`,
+            qty: Number(row.quantity || 1),
+            item: lubName || "Lubricant Item",
+            amount: Number(row.total_amount || 0),
+            paymentMethod: String(row.payment_method || "cash"),
+            source: "db",
+          }
+        })
+
+        const dbGases: NonFuelLineItem[] = ((gasesRes.data || []) as Array<Record<string, unknown>>).map((row, idx) => {
+          const gasObj = row.gas as { gas_name?: string } | Array<{ gas_name?: string }> | null
+          const gasName = Array.isArray(gasObj) ? gasObj[0]?.gas_name : gasObj?.gas_name
+          return {
+            id: `db-gas-${row.sale_id || idx}`,
+            qty: Number(row.quantity || 1),
+            item: gasName || "LPG Cylinder",
+            amount: Number(row.total_amount || 0),
+            paymentMethod: String(row.payment_method || "mpesa"),
+            source: "db",
+          }
+        })
+
+        const lubesMpesa = dbLubes
+          .filter((l) => (l.paymentMethod || "").toLowerCase() === "mpesa")
+          .reduce((sum, l) => sum + l.amount, 0)
+        const gasesMpesa = dbGases
+          .filter((g) => (g.paymentMethod || "").toLowerCase() === "mpesa")
+          .reduce((sum, g) => sum + g.amount, 0)
+        const lubesVisa = dbLubes
+          .filter((l) => {
+            const m = (l.paymentMethod || "").toLowerCase()
+            return m === "visa" || m === "card"
+          })
+          .reduce((sum, l) => sum + l.amount, 0)
+        const gasesVisa = dbGases
+          .filter((g) => {
+            const m = (g.paymentMethod || "").toLowerCase()
+            return m === "visa" || m === "card"
+          })
+          .reduce((sum, g) => sum + g.amount, 0)
+        const lubesCash = dbLubes
+          .filter((l) => {
+            const m = (l.paymentMethod || "").toLowerCase()
+            return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+          })
+          .reduce((sum, l) => sum + l.amount, 0)
+        const gasesCash = dbGases
+          .filter((g) => {
+            const m = (g.paymentMethod || "").toLowerCase()
+            return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+          })
+          .reduce((sum, g) => sum + g.amount, 0)
+
+        const allExpRows = (expensesRes.data || []) as Array<Record<string, unknown>>
+        const attExpRows = allExpRows.filter((e) => Number(e.created_by || 0) === shift.attendant_id)
+        const otherStationExp = allExpRows.filter((e) => Number(e.created_by || 0) !== shift.attendant_id)
+        const attExpTotal = attExpRows.reduce((s, e) => s + Number(e.amount || 0), 0)
+        const attExpDetail = attExpRows
+          .filter((e) => Number(e.amount || 0) > 0)
+          .map((e) => String(Number(e.amount || 0)))
+          .join(" + ")
+        const otherExpTotal = otherStationExp.reduce((s, e) => s + Number(e.amount || 0), 0)
+        const otherExpDetail = otherStationExp
+          .filter((e) => Number(e.amount || 0) > 0)
+          .map((e) => String(Number(e.amount || 0)))
+          .join(" + ")
+        setStationExpenseHint({ total: otherExpTotal, detail: otherExpDetail })
+
+        const unlinkedStationC2b = (c2bRes.data || []).filter(
+          (c) => !c.station_id || c.station_id === shift.station_id
+        )
+        setC2bStationUnlinkedHint({
+          count: unlinkedStationC2b.length,
+          total: unlinkedStationC2b.reduce((sum, c) => sum + Number(c.amount || 0), 0),
+        })
+
+        // Autofill all database-derived fields on initial open or explicit Re-Sync
+        if (!telemetrySeeded || forceReseed) {
+          setLubesLines(dbLubes)
+          setGasesLines(dbGases)
+          setNozzleDrafts((prev) =>
+            prev.map((row) => {
+              if (row.nozzleNumber !== 1 || row.isSplit) return row
+              const pLiters = byShift[row.pumpShiftId]?.liters || 0
+              if (pLiters <= 0) return row
+              const startVal = parseFloat(row.startMeterText) || 0
+              const currentStop = parseFloat(row.stopMeterText) || 0
+              if (forceReseed || Math.abs(currentStop - startVal) < 0.0001) {
+                return { ...row, stopMeterText: String(Number((startVal + pLiters).toFixed(3))) }
+              }
+              return row
+            })
+          )
+          if ((shift.opening_dipstick_reading || 0) > 0) {
+            const primaryPosLiters = byShift[shift.pump_shift_id]?.liters || 0
+            const expectedDip = Math.max(0, (shift.opening_dipstick_reading || 0) + refillSum - primaryPosLiters)
+            setClosingDipText((prev) =>
+              forceReseed || prev === "" ? String(Number(expectedDip.toFixed(2))) : prev
+            )
+          }
+          setInvoicesText(String(Number(totalCreditFuel.toFixed(2))))
+          setMpesaText(String(Number((totalMpesaFuel + lubesMpesa + gasesMpesa).toFixed(2))))
+          const totalVisaAll = Number((totalVisaFuel + lubesVisa + gasesVisa).toFixed(2))
+          if (totalVisaAll > 0 || forceReseed) {
+            setVisaDetailText(totalVisaAll > 0 ? String(totalVisaAll) : "")
+            setVisaTotalText(String(totalVisaAll))
+          }
+          if (attExpTotal > 0 || forceReseed) {
+            setExpensesDetailText(attExpDetail)
+            setExpensesTotalText(String(Number(attExpTotal.toFixed(2))))
+          }
+          const totalCashAll = Number((totalCashFuel + lubesCash + gasesCash).toFixed(2))
+          if (totalCashAll > 0 || forceReseed) {
+            setCashCoinsText("0")
+            setCashNotesText(String(totalCashAll))
+          }
+          setTelemetrySeeded(true)
+          if (forceReseed) {
+            toast.success("Synced From DB", "All nozzle meters, Lubes, Gases & Payment channels refreshed")
+          }
+        }
+      } catch (err) {
+        console.error("Error syncing closing shift telemetry:", err)
+      } finally {
+        setLoadingTelemetry(false)
+      }
+    },
+    [discoveredSiblings, shift, telemetrySeeded]
+  )
 
   useEffect(() => {
-    loadShiftTelemetry()
+    loadShiftTelemetry(false)
   }, [loadShiftTelemetry])
 
-  // Parse physical values
-  const physicalClosingMeter = parseFloat(closingMeterText) || 0
+  // Compute active dual-nozzle summary lines & totals (strictly unrounded unit rates)
+  const nozzleLines: NozzleSummaryLine[] = useMemo(() => {
+    return nozzleDrafts
+      .filter((row) => selectedShiftIds.includes(row.pumpShiftId))
+      .map((row) => {
+        const startMeter = parseFloat(row.startMeterText) || 0
+        const stopMeter = parseFloat(row.stopMeterText) || 0
+        const totalLiters = Math.max(0, exactDecimalDiff(stopMeter, startMeter))
+        const pricePerLiter = parseFloat(row.priceText) || 0
+        const totalAmount = Number((totalLiters * pricePerLiter).toFixed(2))
+        const pos = posByShiftMap[row.pumpShiftId]
+        const posLitersHere = row.nozzleNumber === 1 && !row.isSplit ? pos?.liters || 0 : 0
+        const autoCloseMeter = Number((startMeter + posLitersHere).toFixed(3))
+        return {
+          lineKey: row.lineKey,
+          pumpShiftId: row.pumpShiftId,
+          pumpId: row.pumpId,
+          nozzleNumber: row.nozzleNumber,
+          nozzleLabel: row.nozzleLabel,
+          pumpName: row.pumpName,
+          fuelName: row.fuelName,
+          fuelTypeId: row.fuelTypeId,
+          fuelColor: row.fuelColor,
+          startMeter,
+          stopMeter,
+          totalLiters,
+          pricePerLiter,
+          totalAmount,
+          openingTime: row.openingTime,
+          autoCloseMeter,
+          posLiters: posLitersHere,
+          posAmount: row.nozzleNumber === 1 && !row.isSplit ? pos?.amount || 0 : 0,
+          mpesaAmount: row.nozzleNumber === 1 && !row.isSplit ? pos?.mpesa || 0 : 0,
+          creditAmount: row.nozzleNumber === 1 && !row.isSplit ? pos?.credit || 0 : 0,
+          visaAmount: row.nozzleNumber === 1 && !row.isSplit ? pos?.visa || 0 : 0,
+          cashAmount: row.nozzleNumber === 1 && !row.isSplit ? pos?.cash || 0 : 0,
+        }
+      })
+  }, [nozzleDrafts, selectedShiftIds, posByShiftMap])
+
+  const groupedProductNozzles = useMemo(() => {
+    const map = new Map<string, NozzleSummaryLine[]>()
+    for (const nz of nozzleLines) {
+      const key = nz.fuelName || "Fuel"
+      const list = map.get(key) || []
+      list.push(nz)
+      map.set(key, list)
+    }
+    return Array.from(map.entries())
+  }, [nozzleLines])
+
+  const combinedFuelLiters = useMemo(
+    () => Number(nozzleLines.reduce((sum, n) => sum + n.totalLiters, 0).toFixed(3)),
+    [nozzleLines]
+  )
+  const fuelTotal = useMemo(
+    () => Number(nozzleLines.reduce((sum, n) => sum + n.totalAmount, 0).toFixed(2)),
+    [nozzleLines]
+  )
+  const lubesTotal = useMemo(
+    () => Number(lubesLines.reduce((sum, l) => sum + Number(l.amount || 0), 0).toFixed(2)),
+    [lubesLines]
+  )
+  const gasesTotal = useMemo(
+    () => Number(gasesLines.reduce((sum, g) => sum + Number(g.amount || 0), 0).toFixed(2)),
+    [gasesLines]
+  )
+
+  const rttLiters = parseFloat(rttLitersText) || 0
+  const rttPrice = parseFloat(rttPriceText) || 0
+  const rttAmount = Number((rttLiters * rttPrice).toFixed(2))
+
+  const grossTotalSales = Number((fuelTotal + lubesTotal + gasesTotal).toFixed(2))
+  const expectedTotalSales = Math.max(0, Number((grossTotalSales - rttAmount).toFixed(2)))
+
+  const invoicesTotal = parseFloat(invoicesText) || 0
+  const mpesaTotal = parseFloat(mpesaText) || 0
+  const visaTotal = parseFloat(visaTotalText) || 0
+  const expensesTotal = parseFloat(expensesTotalText) || 0
+  const cashCoins = parseFloat(cashCoinsText) || 0
+  const cashNotes = parseFloat(cashNotesText) || 0
+  const cashTotal = Number((cashCoins + cashNotes).toFixed(2))
+
+  const expectedCashAfterNonCash = Math.max(
+    0,
+    Number((expectedTotalSales - invoicesTotal - mpesaTotal - visaTotal - expensesTotal).toFixed(2))
+  )
+  const actualTotalSales = Number((invoicesTotal + mpesaTotal + visaTotal + expensesTotal + cashTotal).toFixed(2))
+  const variance = exactDecimalDiff(actualTotalSales, expectedTotalSales)
+  const isCashShortage = variance < -0.5
+  const isCashSurplus = variance > 0.5
+
+  // Primary nozzle tank dipstick metrics
+  const primaryNozzle = nozzleLines.find((n) => n.pumpShiftId === shift.pump_shift_id) || nozzleLines[0]
   const physicalClosingDip = parseFloat(closingDipText) || 0
-  const declaredTotalSales = parseFloat(totalSalesText) || 0
-  const amountReceived = parseFloat(amountReceivedText) || 0
   const closingCashFloat = parseFloat(closingFloatText) || 0
-  const shiftExpenses = parseFloat(shiftExpensesText) || 0
-
-  // Computed Auto vs Physical Reconciliation Metrics (strictly unrounded unit rates)
-  const autoExpectedClosingMeter = Number((shift.opening_reading + posRecordedLiters).toFixed(2))
-  const totalLiters = Math.max(0, exactDecimalDiff(physicalClosingMeter, shift.opening_reading))
-  const unrecordedMeterDiffLiters = exactDecimalDiff(totalLiters, posRecordedLiters)
-  const estimatedMeterValue =
-    totalLiters > 0 && exactPrice > 0 ? Number((totalLiters * exactPrice).toFixed(2)) : 0
-
+  const primaryLitersSold = primaryNozzle?.totalLiters || 0
   const expectedClosingDip =
     (shift.opening_dipstick_reading || 0) > 0 || midShiftRefillsLiters > 0
-      ? Math.max(0, Number(((shift.opening_dipstick_reading || 0) + midShiftRefillsLiters - totalLiters).toFixed(2)))
+      ? Math.max(0, Number(((shift.opening_dipstick_reading || 0) + midShiftRefillsLiters - primaryLitersSold).toFixed(2)))
       : 0
   const hasDipComparison =
     physicalClosingDip > 0 && ((shift.opening_dipstick_reading || 0) > 0 || midShiftRefillsLiters > 0)
   const tankVarianceLiters = hasDipComparison ? exactDecimalDiff(physicalClosingDip, expectedClosingDip) : 0
-  const tankVarianceKes = exactPrice > 0 ? tankVarianceLiters * exactPrice : 0
+  const primaryExactPrice = primaryNozzle?.pricePerLiter || 0
+  const tankVarianceKes = primaryExactPrice > 0 ? tankVarianceLiters * primaryExactPrice : 0
 
-  const expectedCashSales = Math.max(0, Number((declaredTotalSales - mpesaSales - creditSales - shiftExpenses).toFixed(2)))
-  const cashVariance = exactDecimalDiff(amountReceived, expectedCashSales)
-  const isCashShortage = cashVariance < -0.5
-  const isCashSurplus = cashVariance > 0.5
-  const floatDiff = exactDecimalDiff(closingCashFloat, shift.opening_cash_float || 0)
-  const meterCloseDiff = exactDecimalDiff(physicalClosingMeter, autoExpectedClosingMeter)
-  const declaredVsPosDiff = exactDecimalDiff(declaredTotalSales, posTotalAmount)
+  const combinedPosSalesCount = includedShifts.reduce(
+    (sum, s) => sum + (posByShiftMap[s.pump_shift_id]?.count || 0),
+    0
+  )
+  const combinedPosLiters = includedShifts.reduce(
+    (sum, s) => sum + (posByShiftMap[s.pump_shift_id]?.liters || 0),
+    0
+  )
+  const combinedPosAmount = includedShifts.reduce(
+    (sum, s) => sum + (posByShiftMap[s.pump_shift_id]?.amount || 0),
+    0
+  )
 
   const durationMs = Date.now() - new Date(shift.opening_time).getTime()
   const durationHrs = Math.floor(durationMs / (1000 * 60 * 60))
   const durationMins = Math.floor((durationMs % (1000 * 60 * 60)) / (1000 * 60))
-  const startTimeStr = new Date(shift.opening_time).toLocaleTimeString("en-KE", {
-    hour: "2-digit",
+  const startTimeStr = new Date(shift.opening_time).toLocaleTimeString("en-US", {
+    timeZone: "Africa/Nairobi",
+    hour: "numeric",
     minute: "2-digit",
     hour12: true,
   })
+  const shiftDateFormatted = new Date(shift.opening_time).toLocaleDateString("en-GB", {
+    timeZone: "Africa/Nairobi",
+  })
+  const shiftWindowUpper =
+    (shift.shift?.shift_name || "SHIFT").replace(/\s*shift\s*/i, "").trim().toUpperCase() || "SHIFT"
 
-  const syncAllPhysicalToExpected = () => {
-    setClosingMeterText(String(autoExpectedClosingMeter))
+  const toggleShiftIncluded = (psId: number) => {
+    setSelectedShiftIds((prev) => {
+      if (prev.includes(psId)) {
+        if (prev.length === 1) {
+          toast.info("At Least One Nozzle Required", "Keep at least one nozzle selected to close this shift")
+          return prev
+        }
+        return prev.filter((id) => id !== psId)
+      }
+      return [...prev, psId]
+    })
+  }
+
+  const syncAllMetersToPos = () => {
+    setNozzleDrafts((prev) =>
+      prev.map((row) => {
+        if (!selectedShiftIds.includes(row.pumpShiftId) || row.isSplit) return row
+        const posL = row.nozzleNumber === 1 ? posByShiftMap[row.pumpShiftId]?.liters || 0 : 0
+        const startVal = parseFloat(row.startMeterText) || 0
+        return {
+          ...row,
+          stopMeterText: String(Number((startVal + posL).toFixed(3))),
+        }
+      })
+    )
     if ((shift.opening_dipstick_reading || 0) > 0 || midShiftRefillsLiters > 0) {
-      const expDip = Math.max(0, (shift.opening_dipstick_reading || 0) + midShiftRefillsLiters - posRecordedLiters)
+      const primaryPosL = posByShiftMap[shift.pump_shift_id]?.liters || 0
+      const expDip = Math.max(0, (shift.opening_dipstick_reading || 0) + midShiftRefillsLiters - primaryPosL)
       setClosingDipText(String(Number(expDip.toFixed(2))))
     }
-    const bestSales = estimatedMeterValue > 0 ? estimatedMeterValue : posTotalAmount
-    if (bestSales > 0) setTotalSalesText(String(bestSales))
     setClosingFloatText(String(shift.opening_cash_float || 0))
+    toast.success("Synced", "All pump nozzle STOP meters & dipstick synced with live POS totals")
+  }
+
+  const updateNozzleDraft = (
+    lineKey: string,
+    field: "startMeterText" | "stopMeterText" | "priceText",
+    raw: string
+  ) => {
+    if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return
+    setNozzleDrafts((prev) => prev.map((d) => (d.lineKey === lineKey ? { ...d, [field]: raw } : d)))
+  }
+
+  const addPriceSplitForNozzle = (nz: NozzleSummaryLine) => {
+    const srcKey = nz.lineKey
+    setNozzleDrafts((prev) => {
+      const idx = prev.findIndex((d) => d.lineKey === srcKey)
+      if (idx === -1) return prev
+      const base = prev[idx]
+      const splitRow: NozzleEditableDraft = {
+        ...base,
+        lineKey: `${base.pumpShiftId}-n${base.nozzleNumber}-split-${Date.now().toString(36)}`,
+        startMeterText: base.stopMeterText,
+        stopMeterText: base.stopMeterText,
+        isSplit: true,
+      }
+      const next = [...prev]
+      next.splice(idx + 1, 0, splitRow)
+      return next
+    })
+  }
+
+  const removeNozzleSplit = (lineKey: string) => {
+    setNozzleDrafts((prev) => prev.filter((d) => d.lineKey !== lineKey))
+  }
+
+  const buildAttendantSummaryRecord = (closingIso: string): AttendantShiftSummaryRecord => ({
+    version: 1,
+    attendantId: shift.attendant_id,
+    attendantName: shift.attendant?.full_name || "Attendant",
+    stationId: shift.station_id,
+    stationName: shift.station?.station_name || "Station",
+    stationCode: shift.station?.station_code,
+    shiftId: shift.shift_id,
+    shiftWindow: shiftWindowUpper,
+    shiftDate: shiftDateFormatted,
+    timeIn: startTimeStr,
+    timeOut: timeOutText || startTimeStr,
+    pumpShiftIds: includedShifts.map((s) => s.pump_shift_id),
+    nozzles: nozzleLines,
+    fuelTotal,
+    lubesLines,
+    lubesTotal,
+    gasesLines,
+    gasesTotal,
+    rttLiters,
+    rttPricePerLiter: rttPrice,
+    rttAmount,
+    grossTotalSales,
+    expectedTotalSales,
+    invoicesTotal,
+    mpesaTotal,
+    visaDetail: visaDetailText.trim(),
+    visaTotal,
+    expensesDetail: expensesDetailText.trim(),
+    expensesTotal,
+    cashCoins,
+    cashNotes,
+    cashTotal,
+    actualTotalSales,
+    variance,
+    checkedBy: checkedByText.trim(),
+    remarks: handoverNotes.trim(),
+    recordedAt: closingIso,
+  })
+
+  const buildCloseReportData = (closedFlag: boolean, closingIso?: string | null) => {
+    const iso = closingIso || new Date().toISOString()
+    const summaryRecord = buildAttendantSummaryRecord(iso)
+    return {
+      pumpShiftId: shift.pump_shift_id,
+      isClosed: closedFlag,
+      stationName: shift.station?.station_name || "Station",
+      stationCode: shift.station?.station_code,
+      pumpName: nozzleLines.length > 1 ? `${nozzleLines.length} Nozzles` : primaryNozzle?.pumpName || "Pump",
+      fuelName: primaryNozzle?.fuelName || "Fuel",
+      fuelColor: primaryNozzle?.fuelColor,
+      shiftWindow: shift.shift?.shift_name || "Shift",
+      attendantName: shift.attendant?.full_name || "Attendant",
+      openingTime: shift.opening_time,
+      closingTime: closingIso || null,
+      openingMeter: Number(shift.opening_reading || 0),
+      closingMeter: primaryNozzle?.stopMeter || Number(shift.opening_reading || 0),
+      autoExpectedClosingMeter: primaryNozzle?.autoCloseMeter,
+      meterSoldLiters: combinedFuelLiters,
+      posRecordedLiters: combinedPosLiters,
+      posSalesCount: combinedPosSalesCount,
+      exactFuelPrice: primaryExactPrice,
+      openingDipstick: Number(shift.opening_dipstick_reading || 0),
+      closingDipstick: physicalClosingDip,
+      midShiftRefillsLiters,
+      midShiftRefillCodes,
+      expectedClosingDipstick: expectedClosingDip,
+      tankVarianceLiters,
+      tankVarianceKes,
+      openMeterAuditDiff: openAudit?.meterDiff,
+      openDipAuditDiff: openAudit?.dipDiffLiters,
+      declaredTotalSales: expectedTotalSales,
+      posTotalAmount: combinedPosAmount,
+      mpesaSales: mpesaTotal,
+      creditSales: invoicesTotal,
+      posCashSales: nozzleLines.reduce((s, n) => s + (n.cashAmount || 0), 0),
+      shiftExpenses: expensesTotal,
+      expectedCashSales: expectedCashAfterNonCash,
+      actualCashCollected: cashTotal,
+      cashVariance: variance,
+      openingCashFloat: Number(shift.opening_cash_float || 0),
+      closingCashFloat,
+      attendantSummary: summaryRecord,
+      handoverNotes,
+      salesAnnex: salesAnnex.filter((s) =>
+        nozzleLines.some(() => true)
+      ),
+    }
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (physicalClosingMeter < shift.opening_reading) {
-      toast.error("Invalid Meter Reading", "Closing meter reading cannot be less than opening reading")
-      return
+    for (const nz of nozzleLines) {
+      if (nz.stopMeter < nz.startMeter) {
+        toast.error(
+          "Invalid Meter Reading",
+          `${nz.pumpName} (${nz.nozzleLabel || `Nozzle ${nz.nozzleNumber || 1}`}): Stop (${nz.stopMeter}) cannot be less than Start (${nz.startMeter})`
+        )
+        return
+      }
     }
     if (!showConfirm) {
       setShowConfirm(true)
@@ -956,98 +1978,159 @@ export function EndShiftModal({
     }
     setLoading(true)
     try {
-      const closeAuditPayload = {
-        version: 1 as const,
-        autoClosingMeter: autoExpectedClosingMeter,
-        physicalClosingMeter,
-        meterSoldLiters: totalLiters,
-        posRecordedLiters,
-        meterVsPosDiffLiters: unrecordedMeterDiffLiters,
-        expectedClosingDipLiters: expectedClosingDip,
-        physicalClosingDipLiters: physicalClosingDip,
-        tankVarianceLiters,
-        midShiftRefillsLiters,
-        posSalesCount,
-        posTotalAmount,
-        declaredTotalSales,
-        expectedCashSales,
-        physicalCashCollected: amountReceived,
-        cashVariance,
-        exactFuelPrice: exactPrice,
-        recordedAt: new Date().toISOString(),
+      const closingIso = new Date().toISOString()
+      const summaryRecord = buildAttendantSummaryRecord(closingIso)
+
+      // Aggregate nozzle lines per pump_shift_id for accurate DB columns & next-shift continuity
+      const pumpMetrics = includedShifts.map((sh) => {
+        const pumpNozzleLines = nozzleLines.filter((n) => n.pumpShiftId === sh.pump_shift_id)
+        const n1Lines = pumpNozzleLines.filter((n) => (n.nozzleNumber || 1) === 1)
+        const n2Lines = pumpNozzleLines.filter((n) => n.nozzleNumber === 2)
+
+        const n1Start = n1Lines[0]?.startMeter ?? Number(sh.opening_reading || 0)
+        const n1Stop = n1Lines.length > 0 ? Math.max(...n1Lines.map((l) => l.stopMeter)) : n1Start
+        const n1Liters = Number(n1Lines.reduce((s, l) => s + l.totalLiters, 0).toFixed(3))
+        const n1Amt = Number(n1Lines.reduce((s, l) => s + l.totalAmount, 0).toFixed(2))
+        const n1Price = n1Lines.slice(-1)[0]?.pricePerLiter ?? Number(sh.fuel_price_per_liter || 0)
+
+        const n2Start = n2Lines[0]?.startMeter ?? 0
+        const n2Stop = n2Lines.length > 0 ? Math.max(...n2Lines.map((l) => l.stopMeter)) : n2Start
+        const n2Liters = Number(n2Lines.reduce((s, l) => s + l.totalLiters, 0).toFixed(3))
+        const n2Amt = Number(n2Lines.reduce((s, l) => s + l.totalAmount, 0).toFixed(2))
+        const n2Price = n2Lines.slice(-1)[0]?.pricePerLiter ?? Number(sh.fuel_price_per_liter || 0)
+
+        const combinedPumpStop = Number((n1Stop + n2Stop).toFixed(3))
+        const combinedPumpLiters = Number((n1Liters + n2Liters).toFixed(3))
+        const combinedPumpSales = Number((n1Amt + n2Amt).toFixed(2))
+        const posInfo = posByShiftMap[sh.pump_shift_id]
+
+        const closingNozzles: NozzleClosingReading[] = [
+          {
+            nozzleNumber: 1,
+            nozzleLabel: n1Lines[0]?.nozzleLabel || "Nozzle 1",
+            fuelName: n1Lines[0]?.fuelName || sh.pump?.fuel_type?.fuel_name || "Fuel",
+            startMeter: n1Start,
+            stopMeter: n1Stop,
+            soldLiters: n1Liters,
+            pricePerLiter: n1Price,
+            totalAmount: n1Amt,
+          },
+          {
+            nozzleNumber: 2,
+            nozzleLabel: n2Lines[0]?.nozzleLabel || "Nozzle 2",
+            fuelName: n2Lines[0]?.fuelName || sh.pump?.fuel_type?.fuel_name || "Fuel",
+            startMeter: n2Start,
+            stopMeter: n2Stop,
+            soldLiters: n2Liters,
+            pricePerLiter: n2Price,
+            totalAmount: n2Amt,
+          },
+        ]
+
+        return {
+          sh,
+          combinedPumpStop,
+          combinedPumpLiters,
+          combinedPumpSales,
+          posLiters: posInfo?.liters || 0,
+          posAmount: posInfo?.amount || 0,
+          posCount: posInfo?.count || 0,
+          pricePerLiter: n1Price || n2Price,
+          fuelTypeId: n1Lines[0]?.fuelTypeId ?? sh.pump?.fuel_type_id ?? null,
+          closingNozzles,
+        }
+      })
+
+      const weights = pumpMetrics.map((m) => (m.combinedPumpSales > 0 ? m.combinedPumpSales : 1))
+      const mpesaShares = allocateAmountAcrossShares(mpesaTotal, weights)
+      const creditShares = allocateAmountAcrossShares(invoicesTotal, weights)
+      const expenseShares = allocateAmountAcrossShares(expensesTotal + visaTotal, weights)
+      const expectedCashShares = allocateAmountAcrossShares(expectedCashAfterNonCash, weights)
+      const cashCollectedShares = allocateAmountAcrossShares(cashTotal, weights)
+      const varianceShares = allocateAmountAcrossShares(variance, weights)
+
+      const nonFuelNet = lubesTotal + gasesTotal - rttAmount
+      const nonFuelShares = allocateAmountAcrossShares(nonFuelNet, weights)
+
+      const batchItems: ShiftBatchCloseItem[] = pumpMetrics.map((pm, idx) => {
+        const isPrimary = pm.sh.pump_shift_id === shift.pump_shift_id
+        const rowTotalSales = Number((pm.combinedPumpSales + nonFuelShares[idx]).toFixed(2))
+        const rowCloseAudit = {
+          version: 1 as const,
+          autoClosingMeter: Number((Number(pm.sh.opening_reading || 0) + pm.posLiters).toFixed(3)),
+          physicalClosingMeter: pm.combinedPumpStop,
+          meterSoldLiters: pm.combinedPumpLiters,
+          posRecordedLiters: pm.posLiters,
+          meterVsPosDiffLiters: exactDecimalDiff(pm.combinedPumpLiters, pm.posLiters),
+          expectedClosingDipLiters: isPrimary ? expectedClosingDip : 0,
+          physicalClosingDipLiters: isPrimary ? physicalClosingDip : 0,
+          tankVarianceLiters: isPrimary ? tankVarianceLiters : 0,
+          midShiftRefillsLiters: isPrimary ? midShiftRefillsLiters : 0,
+          posSalesCount: pm.posCount,
+          posTotalAmount: pm.posAmount,
+          declaredTotalSales: rowTotalSales,
+          expectedCashSales: expectedCashShares[idx],
+          physicalCashCollected: cashCollectedShares[idx],
+          cashVariance: varianceShares[idx],
+          exactFuelPrice: pm.pricePerLiter,
+          nozzles: pm.closingNozzles,
+          recordedAt: closingIso,
+        }
+        return {
+          pumpShiftId: pm.sh.pump_shift_id,
+          stationId: pm.sh.station_id,
+          pumpId: pm.sh.pump_id,
+          fuelTypeId: pm.fuelTypeId,
+          pumpName: pm.sh.pump?.pump_name || `Pump #${pm.sh.pump_id}`,
+          attendantId: pm.sh.attendant_id,
+          closingDip: isPrimary && physicalClosingDip > 0 ? physicalClosingDip : null,
+          payload: {
+            closing_reading: pm.combinedPumpStop,
+            closing_time: closingIso,
+            amount_received: cashCollectedShares[idx],
+            total_liters: pm.combinedPumpLiters,
+            total_sales: rowTotalSales,
+            cash_sales: expectedCashShares[idx],
+            mpesa_sales: mpesaShares[idx],
+            credit_sales: creditShares[idx],
+            shift_expenses: expenseShares[idx],
+            closing_dipstick_reading: isPrimary ? physicalClosingDip || null : null,
+            closing_cash_float: isPrimary ? closingCashFloat || null : null,
+            actual_cash_collected: cashCollectedShares[idx],
+            cash_variance: varianceShares[idx],
+            handover_notes: mergeClosingHandoverNotes(pm.sh.handover_notes, handoverNotes, rowCloseAudit, summaryRecord),
+            is_closed: true,
+          },
+        }
+      })
+
+      if (onSaveBatch) {
+        await onSaveBatch(batchItems)
+      } else if (batchItems.length === 1) {
+        await onSave(batchItems[0].payload)
+      } else {
+        // Fallback if caller didn't pass onSaveBatch: update sibling rows via supabase & trigger primary onSave
+        const primaryItem = batchItems.find((b) => b.pumpShiftId === shift.pump_shift_id) || batchItems[0]
+        for (const item of batchItems) {
+          if (item.pumpShiftId !== primaryItem.pumpShiftId && supabase) {
+            const { error } = await supabase.from("pump_shifts").update(item.payload).eq("pump_shift_id", item.pumpShiftId)
+            if (error) throw error
+          }
+        }
+        await onSave(primaryItem.payload)
       }
 
-      await onSave({
-        closing_reading: physicalClosingMeter,
-        closing_time: new Date().toISOString(),
-        amount_received: amountReceived,
-        total_liters: totalLiters,
-        total_sales: declaredTotalSales,
-        cash_sales: expectedCashSales,
-        mpesa_sales: mpesaSales,
-        credit_sales: creditSales,
-        shift_expenses: shiftExpenses,
-        closing_dipstick_reading: physicalClosingDip || null,
-        closing_cash_float: closingCashFloat || null,
-        actual_cash_collected: amountReceived,
-        cash_variance: cashVariance,
-        handover_notes: mergeClosingHandoverNotes(shift.handover_notes, handoverNotes, closeAuditPayload),
-        is_closed: true,
-      })
       if (autoPrintOnClose) {
-        openPrintableCloseShiftReport(buildCloseReportData(true, new Date().toISOString()))
+        openPrintableCloseShiftReport(buildCloseReportData(true, closingIso))
       }
       onClose()
     } catch (error: unknown) {
-      toast.error("Error", getErrorMessage(error, "Failed to close shift"))
+      toast.error("Error", getErrorMessage(error, "Failed to close attendant shift"))
       setShowConfirm(false)
     } finally {
       setLoading(false)
     }
   }
-
-  const buildCloseReportData = (closedFlag: boolean, closingIso?: string | null) => ({
-    pumpShiftId: shift.pump_shift_id,
-    isClosed: closedFlag,
-    stationName: shift.station?.station_name || "Station",
-    stationCode: shift.station?.station_code,
-    pumpName: shift.pump?.pump_name || "Pump",
-    fuelName: shift.pump?.fuel_type?.fuel_name || "Fuel",
-    fuelColor: shift.pump?.fuel_type?.color_code,
-    shiftWindow: shift.shift?.shift_name || "Shift",
-    attendantName: shift.attendant?.full_name || "Attendant",
-    openingTime: shift.opening_time,
-    closingTime: closingIso || null,
-    openingMeter: Number(shift.opening_reading || 0),
-    closingMeter: physicalClosingMeter,
-    autoExpectedClosingMeter,
-    meterSoldLiters: totalLiters,
-    posRecordedLiters,
-    posSalesCount,
-    exactFuelPrice: exactPrice,
-    openingDipstick: Number(shift.opening_dipstick_reading || 0),
-    closingDipstick: physicalClosingDip,
-    midShiftRefillsLiters,
-    midShiftRefillCodes,
-    expectedClosingDipstick: expectedClosingDip,
-    tankVarianceLiters,
-    tankVarianceKes,
-    openMeterAuditDiff: openAudit?.meterDiff,
-    openDipAuditDiff: openAudit?.dipDiffLiters,
-    declaredTotalSales,
-    posTotalAmount,
-    mpesaSales,
-    creditSales,
-    posCashSales,
-    shiftExpenses,
-    expectedCashSales,
-    actualCashCollected: amountReceived,
-    cashVariance,
-    openingCashFloat: Number(shift.opening_cash_float || 0),
-    closingCashFloat,
-    handoverNotes,
-    salesAnnex,
-  })
 
   const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
 
@@ -1055,14 +2138,14 @@ export function EndShiftModal({
     <UltraModalShell
       open={true}
       onClose={onClose}
-      maxWidth="max-w-3xl"
-      gradient="linear-gradient(135deg, #450a0a 0%, #991b1b 45%, #071b45 100%)"
+      maxWidth="max-w-5xl"
+      gradient="linear-gradient(135deg, #071b45 0%, #1d4ed8 50%, #059669 100%)"
       icon={<Pause className="w-5 h-5 text-white" />}
-      title={`Close & Reconcile · ${shift.pump?.pump_name || "Pump"}`}
-      subtitle={`${shift.station?.station_name || "Station"} · ${shift.pump?.fuel_type?.fuel_name || "Fuel"} · Started ${startTimeStr}`}
+      title={`Close Shift & Summary · ${shift.attendant?.full_name || "Attendant"}`}
+      subtitle={`${shift.station?.station_name || "Station"} · ${shiftWindowUpper} SHIFT · Time In ${startTimeStr} · Date ${shiftDateFormatted}`}
       badge={
         <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase">
-          {durationHrs}h {durationMins}m
+          {nozzleLines.length} Nozzle{nozzleLines.length === 1 ? "" : "s"} · {durationHrs}h {durationMins}m
         </span>
       }
       footer={
@@ -1070,16 +2153,23 @@ export function EndShiftModal({
           <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-600">
             <span className="flex items-center gap-1.5">
               <ShieldCheck className={`w-4 h-4 ${isCashShortage ? "text-rose-600" : "text-emerald-600"}`} />
-              Expected Cash: <span className="font-black text-amber-700 font-mono">{formatExactPrice(expectedCashSales)}</span>
+              Expected Sales: <span className="font-black text-slate-900 font-mono">{formatExactPrice(expectedTotalSales)}</span>
             </span>
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-indigo-700 cursor-pointer select-none">
+            <span className="text-slate-300">|</span>
+            <span>
+              Variance:{" "}
+              <span className={`font-black font-mono ${isCashShortage ? "text-rose-600" : isCashSurplus ? "text-blue-600" : "text-emerald-700"}`}>
+                {formatExactPrice(variance, { signed: true })}
+              </span>
+            </span>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-indigo-700 cursor-pointer select-none ml-1">
               <input
                 type="checkbox"
                 checked={autoPrintOnClose}
                 onChange={(e) => setAutoPrintOnClose(e.target.checked)}
                 className="rounded border-slate-300 text-indigo-600"
               />
-              Print Report on Close
+              Print Shift Summary on Close
             </label>
           </div>
           <div className="flex items-center gap-2 ml-auto">
@@ -1089,11 +2179,11 @@ export function EndShiftModal({
               size="sm"
               onClick={() => {
                 const ok = openPrintableCloseShiftReport(buildCloseReportData(false, null))
-                if (!ok) toast.error("Popup Blocked", "Please allow popups to preview Printable Close Shift Report")
+                if (!ok) toast.error("Popup Blocked", "Please allow popups to preview Printable Shift Summary Report")
               }}
-              className="border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+              className="border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold"
             >
-              <Printer className="w-3.5 h-3.5" /> Print Preview Report
+              <Printer className="w-3.5 h-3.5" /> Print Preview Summary
             </Button>
             <Button
               type="button"
@@ -1107,196 +2197,274 @@ export function EndShiftModal({
               {showConfirm ? "Go Back" : "Cancel"}
             </Button>
             <Button type="submit" form="end-shift-form" loading={loading} variant="destructive" size="sm">
-              <Pause className="w-3.5 h-3.5" /> {showConfirm ? "Confirm Final Closure" : "Review & Close Shift"}
+              <Pause className="w-3.5 h-3.5" />
+              {showConfirm
+                ? `Confirm Close (${nozzleLines.length} Nozzle${nozzleLines.length === 1 ? "" : "s"})`
+                : "Review & Close Shift"}
             </Button>
           </div>
         </>
       }
     >
       <form id="end-shift-form" onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
-        {/* Top Context Strip + Live Rate */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div className="p-3 bg-white rounded-2xl border border-slate-200/80">
-            <p className="text-[9.5px] font-bold text-slate-400 uppercase flex items-center gap-1">
-              <Building2 size={11} /> Station
-            </p>
-            <p className="font-black text-xs text-slate-800 mt-1 truncate">{shift.station?.station_name}</p>
-          </div>
-          <div className="p-3 bg-white rounded-2xl border border-slate-200/80">
-            <p className="text-[9.5px] font-bold text-slate-400 uppercase flex items-center gap-1">
-              <UserCheck size={11} /> Attendant
-            </p>
-            <p className="font-black text-xs text-slate-800 mt-1 truncate">{shift.attendant?.full_name}</p>
-          </div>
-          <div className="p-3 bg-white rounded-2xl border border-slate-200/80">
-            <p className="text-[9.5px] font-bold text-slate-400 uppercase flex items-center gap-1">
-              {isNight ? <Moon size={11} className="text-indigo-500" /> : <Sun size={11} className="text-amber-500" />} Rate (No Rounding)
-            </p>
-            <p className="font-black font-mono text-xs text-emerald-700 mt-1">
-              {exactPrice > 0 ? `${formatExactPrice(exactPrice)}/L` : "—"}
-            </p>
-          </div>
-          <div className="p-3 bg-blue-50 rounded-2xl border border-blue-200/80">
-            <p className="text-[9.5px] font-bold text-blue-600 uppercase flex items-center gap-1">
-              <Timer size={11} /> POS Activity
-            </p>
-            <p className="font-black text-xs text-blue-800 mt-1">
-              {posSalesCount} tx · {posRecordedLiters.toLocaleString()} L
-            </p>
-          </div>
-        </div>
-
-        {/* Tank Flow & Mid-Shift Refills Telemetry Banner */}
-        <div className="rounded-2xl bg-gradient-to-r from-[#071b45] via-[#0c265c] to-[#065f46] text-white p-3.5 shadow-sm space-y-2">
+        {/* TOP SHIFT HEADER SUMMARY + MULTI-NOZZLE SELECTOR */}
+        <div className="rounded-2xl bg-gradient-to-r from-[#071b45] via-[#0c265c] to-[#065f46] text-white p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Truck className="w-4 h-4 text-emerald-300" />
-              <span className="text-xs font-black tracking-tight">
-                Live Closing Tank Flow · {shift.pump?.fuel_type?.fuel_name || "Fuel Tank"}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-black uppercase">
+                {isNight ? <Moon className="w-3 h-3 text-indigo-200" /> : <Sun className="w-3 h-3 text-amber-300" />}
+                {shiftWindowUpper} SHIFT
               </span>
+              <span className="text-xs font-black">{shift.attendant?.full_name}</span>
+              <span className="text-[11px] text-sky-200">· Time In: {startTimeStr} · Date: {shiftDateFormatted}</span>
             </div>
-            <button
-              type="button"
-              onClick={syncAllPhysicalToExpected}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-bold transition"
-            >
-              <RotateCcw className="w-3 h-3" /> Sync Physical = Expected
-            </button>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => loadShiftTelemetry(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/30 hover:bg-emerald-500/45 border border-emerald-300/40 text-[10px] font-bold transition"
+                title="Re-fetch fuel sales, Lubes, Gases, Credit invoices, Expenses & M-Pesa from Supabase"
+              >
+                <RotateCcw className="w-3 h-3" /> Re-Sync All From DB
+              </button>
+              <button
+                type="button"
+                onClick={syncAllMetersToPos}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-bold transition"
+              >
+                <Gauge className="w-3 h-3" /> Sync Stop Meters = POS
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="bg-white/10 rounded-xl px-2.5 py-1.5">
-              <p className="text-sky-200 text-[9.5px] uppercase font-bold">Open Dip</p>
-              <p className="font-mono font-black">{(shift.opening_dipstick_reading || 0).toLocaleString()} L</p>
-            </div>
-            <div className="bg-white/10 rounded-xl px-2.5 py-1.5">
-              <p className="text-emerald-200 text-[9.5px] uppercase font-bold">+ Mid-Shift Refills</p>
-              <p className="font-mono font-black text-emerald-300">
-                +{midShiftRefillsLiters.toLocaleString()} L {midShiftRefillCodes.length > 0 ? `(${midShiftRefillCodes[0]})` : ""}
+
+          {discoveredSiblings.length > 1 && (
+            <div className="pt-2 border-t border-white/15">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-200 mb-1.5">
+                Attendant Active Pumps Included ({includedShifts.length}/{discoveredSiblings.length} Pumps · {nozzleLines.length} Nozzles):
               </p>
+              <div className="flex flex-wrap gap-1.5">
+                {discoveredSiblings.map((sib) => {
+                  const checked = selectedShiftIds.includes(sib.pump_shift_id)
+                  return (
+                    <button
+                      key={sib.pump_shift_id}
+                      type="button"
+                      onClick={() => toggleShiftIncluded(sib.pump_shift_id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-bold border transition ${
+                        checked
+                          ? "bg-emerald-500 text-white border-emerald-300 shadow-sm"
+                          : "bg-white/10 text-sky-100 border-white/20 hover:bg-white/20"
+                      }`}
+                    >
+                      <span>{checked ? "✓" : "+"}</span>
+                      <span>{sib.pump?.pump_name || `Pump #${sib.pump_id}`}</span>
+                      <span className="opacity-80 text-[9.5px]">(2 Nozzles · {sib.pump?.fuel_type?.fuel_name || "Fuel"})</span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-            <div className="bg-white/10 rounded-xl px-2.5 py-1.5">
-              <p className="text-amber-200 text-[9.5px] uppercase font-bold">− Meter Dispensed</p>
-              <p className="font-mono font-black text-amber-200">−{totalLiters.toLocaleString()} L</p>
-            </div>
-            <div className="bg-emerald-500/30 border border-emerald-300/40 rounded-xl px-2.5 py-1.5">
-              <p className="text-emerald-100 text-[9.5px] uppercase font-bold">= Expected Close Dip</p>
-              <p className="font-mono font-black text-white">{expectedClosingDip.toLocaleString()} L</p>
-            </div>
-          </div>
-          {openAudit && (
-            <p className="text-[10px] text-sky-200/90">
-              Opening Audit: Meter Diff {openAudit.meterDiff >= 0 ? "+" : ""}{openAudit.meterDiff.toFixed(2)} L · Dip Diff{" "}
-              {openAudit.dipDiffLiters >= 0 ? "+" : ""}{openAudit.dipDiffLiters.toFixed(2)} L
-            </p>
           )}
         </div>
 
-        {/* Dual Readings Panel: Meter & Dipstick Auto vs Physical */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {/* 1. Closing Meter Auto vs Physical */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                <Gauge className="w-4 h-4 text-blue-600" /> 1. Closing Meter (Auto vs Physical)
-              </h3>
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-black font-mono ${
-                    Math.abs(meterCloseDiff) < 0.01
-                      ? "bg-emerald-100 text-emerald-700"
-                      : "bg-blue-100 text-blue-700"
-                  }`}
-                >
-                  Auto Diff: {meterCloseDiff >= 0 ? "+" : ""}
-                  {meterCloseDiff.toFixed(2)} L
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-black font-mono ${
-                    Math.abs(unrecordedMeterDiffLiters) < 0.5
-                      ? "bg-emerald-100 text-emerald-700"
-                      : "bg-amber-100 text-amber-800"
-                  }`}
-                >
-                  vs POS: {unrecordedMeterDiffLiters >= 0 ? "+" : ""}
-                  {unrecordedMeterDiffLiters.toFixed(2)} L
-                </span>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-2.5 bg-slate-100 rounded-xl border border-slate-200">
-                <p className="text-[9.5px] font-bold text-slate-500">Opening Meter</p>
-                <p className="font-black font-mono text-xs text-slate-800 mt-0.5">
-                  {shift.opening_reading.toLocaleString("en-KE", { minimumFractionDigits: 2 })} L
-                </p>
-                <p className="text-[9.5px] text-blue-700 font-semibold mt-0.5">
-                  Auto Close: {autoExpectedClosingMeter.toLocaleString()} L
-                </p>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-blue-700 mb-1">Physical Close Meter *</label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={closingMeterText}
-                  onChange={(e) => {
-                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingMeterText(e.target.value)
-                  }}
-                  className="w-full px-3 py-2 bg-[#f8faff] border-2 border-blue-200 rounded-xl text-xs font-black font-mono text-slate-900 focus:border-blue-500 outline-none"
-                  placeholder="Enter physical meter"
-                />
-              </div>
-            </div>
-            <div className="p-3 bg-blue-50 rounded-xl border border-blue-100 flex items-center justify-between gap-2">
-              <div>
-                <p className="text-[10px] font-bold text-blue-600">Physical Volume Sold</p>
-                <p className="text-base font-black text-blue-900 font-mono">
-                  {totalLiters.toLocaleString("en-KE", { minimumFractionDigits: 2 })} L
-                </p>
-              </div>
-              {estimatedMeterValue > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setTotalSalesText(String(estimatedMeterValue))}
-                  className="px-2.5 py-1 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black shadow-sm transition shrink-0"
-                  title="Fill Total Sales from Meter x Unrounded Price"
-                >
-                  Apply {formatExactPrice(estimatedMeterValue)}
-                </button>
-              )}
+        {/* 1. PRODUCT & NOZZLES BREAKDOWN (2 NOZZLES PER PUMP: STOP / START / TOTAL LTRS / PRICE / TOTAL) */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-black text-slate-900 flex items-center gap-1.5 uppercase tracking-wide">
+              <Fuel className="w-4 h-4 text-emerald-600" /> 1. Product, Pumps &amp; Dual-Nozzle Reading Sheet
+            </h3>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10.5px] font-black font-mono">
+                {combinedFuelLiters.toLocaleString("en-KE", { maximumFractionDigits: 3 })} LTRS
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-black font-mono">
+                FUEL TOTAL: {formatExactPrice(fuelTotal)}
+              </span>
             </div>
           </div>
 
-          {/* 2. Closing Tank Dipstick & Cash Float */}
-          <div className="bg-white rounded-2xl border border-purple-200/80 p-4 space-y-3 shadow-sm">
-            <div className="flex items-center justify-between">
+          <div className="space-y-2.5">
+            {groupedProductNozzles.map(([productName, lines]) => {
+              const prodLiters = lines.reduce((s, l) => s + l.totalLiters, 0)
+              const prodAmt = lines.reduce((s, l) => s + l.totalAmount, 0)
+              const prodColor = lines[0]?.fuelColor || "#2563eb"
+              return (
+                <div key={productName} className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3.5 py-2 bg-slate-900 text-white flex items-center justify-between text-[11px]">
+                    <span className="font-black tracking-wide flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: prodColor }} />
+                      PRODUCT: {productName.toUpperCase()}
+                    </span>
+                    <span className="font-mono text-emerald-300 font-bold">
+                      {prodLiters.toFixed(2)} L · {formatExactPrice(prodAmt)}
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[740px] text-xs">
+                      <thead className="bg-slate-50 text-[9.5px] font-extrabold text-slate-500 uppercase border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 px-3 text-left">PUMP / NOZZLE</th>
+                          <th className="py-2 px-3 text-left w-32">START *</th>
+                          <th className="py-2 px-3 text-left w-32">STOP *</th>
+                          <th className="py-2 px-3 text-right">TOTAL LTRS</th>
+                          <th className="py-2 px-3 text-left w-28">PRICE / L</th>
+                          <th className="py-2 px-3 text-right">TOTAL (KES)</th>
+                          <th className="py-2 px-2 text-right w-16">SPLIT</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {lines.map((nz, lineIdx) => {
+                          const rowKey = nz.lineKey || `${nz.pumpShiftId}-n${nz.nozzleNumber || 1}`
+                          const draftRow = nozzleDrafts.find((d) => d.lineKey === rowKey)
+                          return (
+                            <tr key={rowKey} className="hover:bg-blue-50/30">
+                              <td className="py-2 px-3">
+                                <p className="font-black text-slate-800">
+                                  {nz.pumpName} · <span className="text-blue-700">{nz.nozzleLabel || `Nozzle ${nz.nozzleNumber || lineIdx + 1}`}</span>
+                                </p>
+                                {nz.nozzleNumber === 1 && !draftRow?.isSplit && (
+                                  <p className="text-[10px] text-slate-400 font-mono">
+                                    Pump POS: {(posByShiftMap[nz.pumpShiftId]?.liters || 0).toFixed(2)} L ({posByShiftMap[nz.pumpShiftId]?.count || 0} tx)
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-2 px-3">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={draftRow?.startMeterText ?? String(nz.startMeter)}
+                                  onChange={(e) => updateNozzleDraft(rowKey, "startMeterText", e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono font-bold text-xs text-slate-700 focus:border-blue-500 outline-none"
+                                />
+                              </td>
+                              <td className="py-2 px-3">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={draftRow?.stopMeterText ?? String(nz.stopMeter)}
+                                  onChange={(e) => updateNozzleDraft(rowKey, "stopMeterText", e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border-2 border-blue-200 rounded-lg font-mono font-black text-xs text-slate-900 focus:border-blue-500 outline-none"
+                                  placeholder="Stop meter"
+                                />
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono font-black text-blue-700">
+                                {nz.totalLiters.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                              </td>
+                              <td className="py-2 px-3">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={draftRow?.priceText ?? String(nz.pricePerLiter)}
+                                  onChange={(e) => updateNozzleDraft(rowKey, "priceText", e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg font-mono font-bold text-xs text-slate-800 focus:border-emerald-500 outline-none"
+                                />
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono font-black text-emerald-800">
+                                {nz.totalAmount.toLocaleString("en-KE", { maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="py-2 px-2 text-right">
+                                {draftRow?.isSplit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeNozzleSplit(rowKey)}
+                                    className="p-1 text-rose-500 hover:text-rose-700"
+                                    title="Remove price split row"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => addPriceSplitForNozzle(nz)}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-100 text-[9.5px] font-bold text-slate-700 hover:text-blue-700"
+                                    title="Split meter reading for mid-shift price change"
+                                  >
+                                    +Split
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* 2. LUBES & GASES TABLES (SIDE-BY-SIDE LIVE + EDITABLE) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+          <NonFuelWorksheetCard
+            title="LUBES"
+            accent="amber"
+            icon={<Layers className="w-4 h-4 text-amber-600" />}
+            items={lubesLines}
+            total={lubesTotal}
+            itemPlaceholder="e.g. 2T x2, Coolant"
+            onAdd={(item) => setLubesLines((prev) => [...prev, item])}
+            onRemove={(idx) => setLubesLines((prev) => prev.filter((_, i) => i !== idx))}
+          />
+          <NonFuelWorksheetCard
+            title="GASES"
+            accent="sky"
+            icon={<Flame className="w-4 h-4 text-sky-600" />}
+            items={gasesLines}
+            total={gasesTotal}
+            itemPlaceholder="e.g. ProGas 13kg Refill"
+            onAdd={(item) => setGasesLines((prev) => [...prev, item])}
+            onRemove={(idx) => setGasesLines((prev) => prev.filter((_, i) => i !== idx))}
+          />
+        </div>
+
+        {/* 3. RTT (RETURN TO TANK) & EXPECTED TOTAL SALES + DIPSTICK ROW */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-orange-200/80 p-4 space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                <Droplet className="w-4 h-4 text-emerald-600" /> 2. Closing Dipstick &amp; Float
+                <Truck className="w-4 h-4 text-orange-600" /> 3. RTT (Return To Tank) &amp; Tank Dipstick
               </h3>
               {hasDipComparison && (
                 <span
                   className={`px-2 py-0.5 rounded-full text-[9.5px] font-black font-mono ${
-                    Math.abs(tankVarianceLiters) < 5
-                      ? "bg-emerald-100 text-emerald-700"
-                      : Math.abs(tankVarianceLiters) < 20
-                      ? "bg-amber-100 text-amber-800"
-                      : "bg-rose-100 text-rose-700"
+                    Math.abs(tankVarianceLiters) < 5 ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
                   }`}
                 >
-                  {tankVarianceLiters >= 0 ? "SURPLUS +" : "SHORTAGE "}
-                  {tankVarianceLiters.toFixed(2)} L
+                  Dip Var: {tankVarianceLiters >= 0 ? "+" : ""}{tankVarianceLiters.toFixed(1)} L
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-2.5 bg-slate-100 rounded-xl border border-slate-200">
-                <p className="text-[9.5px] font-bold text-slate-500">Auto Expected Close Dip</p>
-                <p className="font-black font-mono text-xs text-emerald-800 mt-0.5">
-                  {expectedClosingDip > 0 ? `${expectedClosingDip.toLocaleString()} L` : "No Open Dip"}
-                </p>
-                <p className="text-[9.5px] text-slate-400">Open + Refills − Meter L</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="block text-[9.5px] font-bold text-orange-700 mb-1">RTT Liters</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={rttLitersText}
+                  onChange={(e) => {
+                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setRttLitersText(e.target.value)
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-orange-50/40 border border-orange-200 rounded-xl text-xs font-black font-mono outline-none focus:border-orange-500"
+                  placeholder="0"
+                />
               </div>
               <div>
-                <label className="block text-[10px] font-bold text-emerald-700 mb-1">Physical Close Dip (L)</label>
+                <label className="block text-[9.5px] font-bold text-orange-700 mb-1">RTT Price/L</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={rttPriceText}
+                  onChange={(e) => {
+                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setRttPriceText(e.target.value)
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[9.5px] font-bold text-emerald-700 mb-1">Close Dip (L)</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -1304,20 +2472,12 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingDipText(e.target.value)
                   }}
-                  className="w-full px-3 py-2 bg-[#f8faff] border-2 border-emerald-200 rounded-xl text-xs font-black font-mono text-slate-900 focus:border-emerald-500 outline-none"
-                  placeholder="Physical stick L"
+                  placeholder={expectedClosingDip > 0 ? String(expectedClosingDip) : "Optional"}
+                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-emerald-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-emerald-500"
                 />
               </div>
-              <div className="p-2 bg-slate-100 rounded-xl border border-slate-200">
-                <p className="text-[9.5px] font-bold text-slate-500">Open Cash Float</p>
-                <p className="font-black font-mono text-xs text-slate-700 mt-0.5">
-                  {formatCurrency(shift.opening_cash_float || 0)}
-                </p>
-              </div>
               <div>
-                <label className="block text-[10px] font-bold text-teal-700 mb-1">
-                  Closing Float {floatDiff !== 0 ? `(${floatDiff > 0 ? "+" : ""}${floatDiff.toFixed(0)})` : ""}
-                </label>
+                <label className="block text-[9.5px] font-bold text-teal-700 mb-1">Close Float</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -1325,204 +2485,302 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingFloatText(e.target.value)
                   }}
-                  className="w-full px-3 py-2 bg-[#f8faff] border border-teal-200 rounded-xl text-xs font-black font-mono text-slate-900 focus:border-teal-500 outline-none"
-                  placeholder="KES float"
+                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-teal-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-teal-500"
                 />
               </div>
             </div>
-            {hasDipComparison && exactPrice > 0 && (
-              <p className="text-[10.5px] font-semibold text-slate-600">
-                Tank Variance Monetary Value:{" "}
-                <strong className={tankVarianceLiters < 0 ? "text-rose-600" : "text-emerald-700"}>
-                  {formatExactPrice(tankVarianceKes, { signed: true })}
-                </strong>
+            <p className="text-[10.5px] text-slate-500">
+              RTT Deduction: <strong className="text-orange-700 font-mono">−{formatExactPrice(rttAmount)}</strong>
+              {(shift.opening_dipstick_reading || 0) > 0 && (
+                <> · Open Dip: <strong>{shift.opening_dipstick_reading} L</strong> (+{midShiftRefillsLiters} L refills) → Expected Close: <strong>{expectedClosingDip} L</strong></>
+              )}
+            </p>
+          </div>
+
+          <div className="lg:col-span-5 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-700 to-emerald-700 text-white p-4 shadow-md flex flex-col justify-between">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-wider text-sky-200">
+                Expected Total Sales (Fuel + Lubes + Gases − RTT)
               </p>
-            )}
+              <p className="text-2xl font-black font-mono mt-1">{formatExactPrice(expectedTotalSales)}</p>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 pt-2.5 mt-2 border-t border-white/20 text-[10px] font-mono">
+              <div><span className="block text-sky-200 text-[9px]">FUEL</span>{fuelTotal.toLocaleString()}</div>
+              <div><span className="block text-sky-200 text-[9px]">+LUBES</span>{lubesTotal.toLocaleString()}</div>
+              <div><span className="block text-sky-200 text-[9px]">+GASES</span>{gasesTotal.toLocaleString()}</div>
+              <div><span className="block text-amber-200 text-[9px]">−RTT</span>{rttAmount.toLocaleString()}</div>
+            </div>
           </div>
         </div>
 
-        {/* 3. Financial Tender Reconciliation & Cash Handover */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5 shadow-sm">
+        {/* 4. PAYMENTS RECONCILIATION (INVOICES, M-PESA, VISA, EXPENSES, CASH COINS + NOTES) */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-              <DollarSign className="w-4 h-4 text-emerald-600" /> 3. Sales Channels, Expenses &amp; Cash Handover
+            <h3 className="text-xs font-black text-slate-900 flex items-center gap-1.5 uppercase tracking-wide">
+              <DollarSign className="w-4 h-4 text-emerald-600" /> 4. Payments Reconciliation &amp; Cash Drawer Count
             </h3>
-            {posTotalAmount > 0 && (
-              <button
-                type="button"
-                onClick={() => setTotalSalesText(String(posTotalAmount))}
-                className="text-[10px] font-bold text-blue-600 hover:underline"
-              >
-                Use POS Recorded ({formatExactPrice(posTotalAmount)})
-              </button>
-            )}
+            {loadingTelemetry ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-600">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Syncing POS, Lubes, Gases &amp; C2B...
+              </span>
+            ) : c2bStationUnlinkedHint.count > 0 ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">
+                Notice: {c2bStationUnlinkedHint.count} unlinked C2B receipt(s) ({formatCurrency(c2bStationUnlinkedHint.total)}) on station
+              </span>
+            ) : null}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label className="block text-[10px] font-black uppercase tracking-wider text-emerald-700">
-                  Declared Total Pump Sales (KES) *
-                </label>
-                {posTotalAmount > 0 && (
-                  <span
-                    className={`text-[9.5px] font-black font-mono ${
-                      Math.abs(declaredVsPosDiff) < 1
-                        ? "text-emerald-700"
-                        : "text-amber-700"
-                    }`}
-                  >
-                    vs POS: {formatExactPrice(declaredVsPosDiff, { signed: true })}
-                  </span>
-                )}
-              </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={totalSalesText}
-                onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setTotalSalesText(e.target.value)
-                }}
-                placeholder="Enter total pump revenue"
-                className="w-full px-4 py-2.5 border-2 border-emerald-200 rounded-xl focus:border-emerald-500 outline-none text-base font-black font-mono text-emerald-800 bg-emerald-50/40"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-black uppercase tracking-wider text-rose-700 mb-1">
-                Shift Expenses Deducted (KES)
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {/* Invoices Total (Credit) */}
+            <div className="p-3 rounded-xl bg-purple-50/50 border border-purple-200/80 space-y-1">
+              <label className="flex items-center gap-1 text-[10px] font-black uppercase text-purple-800">
+                <Receipt className="w-3.5 h-3.5" /> Invoices Total (Credit)
               </label>
               <input
                 type="text"
                 inputMode="decimal"
-                value={shiftExpensesText}
+                value={invoicesText}
                 onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setShiftExpensesText(e.target.value)
+                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setInvoicesText(e.target.value)
                 }}
-                placeholder="0"
-                className="w-full px-4 py-2.5 border border-rose-200 rounded-xl focus:border-rose-400 outline-none text-base font-black font-mono text-rose-800 bg-rose-50/30"
+                className="w-full px-3 py-2 bg-white border border-purple-200 rounded-lg font-mono font-black text-sm text-purple-900 outline-none focus:border-purple-500"
               />
             </div>
-          </div>
 
-          {loadingTelemetry ? (
-            <div className="flex items-center justify-center py-3 text-xs font-semibold text-slate-500">
-              <Loader2 className="w-4 h-4 text-blue-500 animate-spin mr-2" /> Syncing shift M-Pesa, Credit &amp; Cash records...
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="p-2.5 bg-emerald-50/90 rounded-xl border border-emerald-200/80">
-                <p className="flex items-center gap-1 text-[10px] font-bold text-emerald-700">
-                  <Smartphone size={12} /> M-Pesa
-                </p>
-                <p className="text-xs font-black text-emerald-800 font-mono mt-0.5">{formatExactPrice(mpesaSales)}</p>
-              </div>
-              <div className="p-2.5 bg-purple-50/90 rounded-xl border border-purple-200/80">
-                <p className="flex items-center gap-1 text-[10px] font-bold text-purple-700">
-                  <CreditCard size={12} /> Credit / Fleet
-                </p>
-                <p className="text-xs font-black text-purple-800 font-mono mt-0.5">{formatExactPrice(creditSales)}</p>
-              </div>
-              <div className="p-2.5 bg-blue-50/90 rounded-xl border border-blue-200/80">
-                <p className="flex items-center gap-1 text-[10px] font-bold text-blue-700">
-                  <Banknote size={12} /> POS Cash
-                </p>
-                <p className="text-xs font-black text-blue-800 font-mono mt-0.5">{formatExactPrice(posCashSales)}</p>
-              </div>
-              <div className="p-2.5 bg-amber-50/90 rounded-xl border border-amber-200/80">
-                <p className="flex items-center gap-1 text-[10px] font-bold text-amber-800">
-                  <Scale size={12} /> Expected Cash
-                </p>
-                <p className="text-xs font-black text-amber-900 font-mono mt-0.5">{formatExactPrice(expectedCashSales)}</p>
-              </div>
-            </div>
-          )}
-
-          {/* Actual Cash Handed In + Variance Pill */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 items-end">
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] font-black uppercase tracking-wider text-slate-600">
-                  Actual Physical Cash Handed In (KES) *
-                </label>
-                {expectedCashSales > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setAmountReceivedText(String(expectedCashSales))}
-                    className="text-[10px] font-bold text-emerald-700 hover:underline"
-                  >
-                    Match Expected
-                  </button>
-                )}
-              </div>
+            {/* M-Pesa Total */}
+            <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200/80 space-y-1">
+              <label className="flex items-center gap-1 text-[10px] font-black uppercase text-emerald-800">
+                <Smartphone className="w-3.5 h-3.5" /> M-Pesa Total
+              </label>
               <input
                 type="text"
                 inputMode="decimal"
-                value={amountReceivedText}
+                value={mpesaText}
                 onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setAmountReceivedText(e.target.value)
+                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setMpesaText(e.target.value)
                 }}
-                placeholder="Cash counted & handed over"
-                className="w-full px-4 py-2.5 border border-slate-300 rounded-xl focus:border-blue-500 outline-none text-base font-black font-mono text-slate-900 bg-[#f8faff]"
+                className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg font-mono font-black text-sm text-emerald-900 outline-none focus:border-emerald-500"
               />
             </div>
 
-            {amountReceived > 0 ? (
-              <div
-                className={`p-3 rounded-xl flex items-center justify-between border ${
-                  isCashShortage
-                    ? "bg-rose-50 border-rose-200 text-rose-700"
-                    : isCashSurplus
-                    ? "bg-blue-50 border-blue-200 text-blue-700"
-                    : "bg-emerald-50 border-emerald-200 text-emerald-700"
-                }`}
-              >
-                <span className="flex items-center gap-1.5 text-xs font-black">
-                  {isCashShortage ? (
-                    <ArrowDownRight size={15} />
-                  ) : isCashSurplus ? (
-                    <ArrowUpRight size={15} />
-                  ) : (
-                    <CheckCircle size={15} />
-                  )}
-                  {isCashShortage ? "Cash Shortage" : isCashSurplus ? "Cash Surplus" : "Exact Match"}
-                </span>
-                <span className="text-sm font-black font-mono">
-                  {formatExactPrice(cashVariance, { signed: true })}
-                </span>
+            {/* Visa Card */}
+            <div className="p-3 rounded-xl bg-blue-50/50 border border-blue-200/80 space-y-1">
+              <label className="flex items-center gap-1 text-[10px] font-black uppercase text-blue-800">
+                <CreditCard className="w-3.5 h-3.5" /> Visa (Detail &amp; Total)
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={visaDetailText}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setVisaDetailText(v)
+                    const sum = sumPlusExpression(v)
+                    if (sum > 0) setVisaTotalText(String(sum))
+                  }}
+                  placeholder="e.g. 800"
+                  className="px-2.5 py-2 bg-white border border-blue-200 rounded-lg font-mono text-xs outline-none focus:border-blue-500"
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={visaTotalText}
+                  onChange={(e) => {
+                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setVisaTotalText(e.target.value)
+                  }}
+                  className="px-2.5 py-2 bg-white border border-blue-200 rounded-lg font-mono font-black text-sm text-blue-900 outline-none focus:border-blue-500"
+                />
               </div>
-            ) : (
-              <p className="text-[11px] text-slate-400 font-medium pb-2">
-                Expected Cash = Declared Sales − M-Pesa − Credit − Expenses
-              </p>
-            )}
+            </div>
+
+            {/* Expenses */}
+            <div className="p-3 rounded-xl bg-rose-50/50 border border-rose-200/80 space-y-1">
+              <div className="flex items-center justify-between gap-1">
+                <label className="flex items-center gap-1 text-[10px] font-black uppercase text-rose-800">
+                  <ArrowDownRight className="w-3.5 h-3.5" /> Expenses (e.g. 100 + 60)
+                </label>
+                {stationExpenseHint.total > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevDetail = expensesDetailText.trim()
+                      const combinedDetail = prevDetail ? `${prevDetail} + ${stationExpenseHint.detail}` : stationExpenseHint.detail
+                      const combinedTotal = Number(((parseFloat(expensesTotalText) || 0) + stationExpenseHint.total).toFixed(2))
+                      setExpensesDetailText(combinedDetail)
+                      setExpensesTotalText(String(combinedTotal))
+                    }}
+                    className="text-[9.5px] font-black text-rose-700 hover:underline"
+                    title="Import station petty cash expenses logged during this shift window"
+                  >
+                    +Import DB ({formatCurrency(stationExpenseHint.total)})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={expensesDetailText}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setExpensesDetailText(v)
+                    const sum = sumPlusExpression(v)
+                    if (sum > 0 || v.trim() === "") setExpensesTotalText(String(sum))
+                  }}
+                  placeholder="100 + 60"
+                  className="px-2.5 py-2 bg-white border border-rose-200 rounded-lg font-mono text-xs outline-none focus:border-rose-500"
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={expensesTotalText}
+                  onChange={(e) => {
+                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setExpensesTotalText(e.target.value)
+                  }}
+                  className="px-2.5 py-2 bg-white border border-rose-200 rounded-lg font-mono font-black text-sm text-rose-900 outline-none focus:border-rose-500"
+                />
+              </div>
+            </div>
+
+            {/* Cash Coins + Notes = Cash Total */}
+            <div className="md:col-span-2 p-3 rounded-xl bg-amber-50/60 border border-amber-200/90 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1 text-[10px] font-black uppercase text-amber-900">
+                  <Coins className="w-3.5 h-3.5" /> Cash Count: Coins + Notes = Total ({formatExactPrice(cashTotal)})
+                </label>
+                {expectedCashAfterNonCash > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const coins = parseFloat(cashCoinsText) || 0
+                      setCashNotesText(String(Math.max(0, Number((expectedCashAfterNonCash - coins).toFixed(2)))))
+                    }}
+                    className="text-[10px] font-black text-emerald-700 hover:underline"
+                  >
+                    Fill Expected Cash ({formatExactPrice(expectedCashAfterNonCash)})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <span className="text-[9.5px] font-bold text-slate-500 block">Cash - Coins</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={cashCoinsText}
+                    onChange={(e) => {
+                      if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setCashCoinsText(e.target.value)
+                    }}
+                    placeholder="e.g. 275"
+                    className="w-full px-2.5 py-1.5 bg-white border border-amber-200 rounded-lg font-mono font-black text-sm text-slate-900 outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <span className="text-[9.5px] font-bold text-slate-500 block">Cash - Notes</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={cashNotesText}
+                    onChange={(e) => {
+                      if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setCashNotesText(e.target.value)
+                    }}
+                    placeholder="e.g. 18350"
+                    className="w-full px-2.5 py-1.5 bg-white border border-amber-200 rounded-lg font-mono font-black text-sm text-slate-900 outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="bg-white rounded-lg border border-amber-300 px-2.5 py-1.5 flex flex-col justify-center">
+                  <span className="text-[9.5px] font-bold text-amber-800 uppercase">Cash Total</span>
+                  <span className="font-mono font-black text-sm text-slate-900">{formatExactPrice(cashTotal)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* ACTUAL VS EXPECTED BAR */}
+          <div className="rounded-xl p-3 bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <div>
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Expected Total Sales</span>
+                <span className="font-mono font-black text-slate-900 text-sm">{formatExactPrice(expectedTotalSales)}</span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Actual Total Sales</span>
+                <span className="font-mono font-black text-blue-700 text-sm">{formatExactPrice(actualTotalSales)}</span>
+              </div>
+            </div>
+
+            <div
+              className={`px-3.5 py-1.5 rounded-full flex items-center gap-2 border text-xs font-black font-mono ${
+                isCashShortage
+                  ? "bg-rose-50 border-rose-200 text-rose-700"
+                  : isCashSurplus
+                  ? "bg-blue-50 border-blue-200 text-blue-700"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-700"
+              }`}
+            >
+              {isCashShortage ? (
+                <ArrowDownRight size={15} />
+              ) : isCashSurplus ? (
+                <ArrowUpRight size={15} />
+              ) : (
+                <CheckCircle size={15} />
+              )}
+              <span>
+                {isCashShortage ? "SHORTAGE" : isCashSurplus ? "SURPLUS" : "BALANCED"}:{" "}
+                {formatExactPrice(variance, { signed: true })}
+              </span>
+            </div>
           </div>
         </div>
 
-        {/* Handover Notes */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2 shadow-sm">
-          <label className="block text-xs font-black text-slate-800 flex items-center gap-1.5">
-            <FileText className="w-4 h-4 text-slate-500" /> Handover Observations &amp; Variance Remarks
-          </label>
-          <textarea
-            value={handoverNotes}
-            onChange={(e) => setHandoverNotes(e.target.value)}
-            rows={2}
-            className="w-full px-3.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl focus:border-blue-500 outline-none text-xs font-medium resize-none"
-            placeholder="Record nozzle checks, tanker delivery overlap, voucher references, or variance reasons..."
-          />
+        {/* 5. SIGN-OFF METADATA & REMARKS */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">Time Out (Printed on Sheet)</label>
+              <input
+                type="text"
+                value={timeOutText}
+                onChange={(e) => setTimeOutText(e.target.value)}
+                placeholder="e.g. 7:30 AM"
+                className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">Checked By (Supervisor / Manager)</label>
+              <input
+                type="text"
+                value={checkedByText}
+                onChange={(e) => setCheckedByText(e.target.value)}
+                placeholder="Supervisor name (optional)"
+                className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-black text-slate-800 flex items-center gap-1.5 mb-1">
+              <FileText className="w-4 h-4 text-slate-500" /> Remarks / Variance Notes
+            </label>
+            <textarea
+              value={handoverNotes}
+              onChange={(e) => setHandoverNotes(e.target.value)}
+              rows={2}
+              className="w-full px-3.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl focus:border-blue-500 outline-none text-xs font-medium resize-none"
+              placeholder="Record nozzle observations, voucher details, or variance explanation..."
+            />
+          </div>
         </div>
 
         {showConfirm && (
           <div className="p-4 bg-rose-50 border-2 border-rose-200 rounded-2xl flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <p className="text-xs font-black text-rose-800">Confirm Final Shift Closure?</p>
+              <p className="text-xs font-black text-rose-800">Confirm Attendant Shift Closure?</p>
               <p className="text-[11px] text-rose-700 mt-0.5">
-                Marks shift #{shift.pump_shift_id} permanently closed: <strong>{totalLiters.toFixed(2)} L</strong> dispensed,{" "}
-                <strong>{formatExactPrice(amountReceived)}</strong> cash collected, Cash Var{" "}
-                <strong>{formatExactPrice(cashVariance, { signed: true })}</strong>
-                {hasDipComparison ? `, Tank Var ${tankVarianceLiters >= 0 ? "+" : ""}${tankVarianceLiters.toFixed(2)} L` : ""}.
+                Closes <strong>{nozzleLines.length} nozzle{nozzleLines.length === 1 ? "" : "s"}</strong> for{" "}
+                <strong>{shift.attendant?.full_name}</strong>: <strong>{combinedFuelLiters.toFixed(2)} L</strong> fuel,{" "}
+                Lubes {formatExactPrice(lubesTotal)}, Gases {formatExactPrice(gasesTotal)}, RTT −{rttLiters} L,{" "}
+                Expected {formatExactPrice(expectedTotalSales)}, Actual {formatExactPrice(actualTotalSales)}, Variance{" "}
+                <strong>{formatExactPrice(variance, { signed: true })}</strong>.
               </p>
             </div>
           </div>
@@ -1546,6 +2804,7 @@ export function ShiftDetailsModal({
   const variance = shift.cash_variance ?? (shift.amount_received || 0) - (shift.cash_sales || 0)
   const openAudit = parseOpeningAuditNotes(shift.handover_notes)
   const closeAudit = parseClosingAuditNotes(shift.handover_notes)
+  const shiftSummary = parseShiftSummaryNotes(shift.handover_notes)
   const cleanNote = stripOpeningAuditTag(shift.handover_notes)
 
   return (
@@ -1582,10 +2841,10 @@ export function ShiftDetailsModal({
               className="border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold"
               onClick={async () => {
                 const ok = await printShiftAuditFromRecord(supabase, shift)
-                if (!ok) toast.error("Popup Blocked", "Allow browser popups to print Close Shift Report")
+                if (!ok) toast.error("Popup Blocked", "Allow browser popups to print Shift Summary Report")
               }}
             >
-              <Printer className="w-3.5 h-3.5" /> Print Intelligent Report
+              <Printer className="w-3.5 h-3.5" /> Print Shift Summary Report
             </Button>
             <Button type="button" variant="default" size="sm" onClick={onClose}>
               Done
@@ -1619,6 +2878,51 @@ export function ShiftDetailsModal({
             </p>
           </div>
         </div>
+
+        {shiftSummary && (
+          <div className="bg-gradient-to-br from-blue-50/80 via-white to-emerald-50/80 rounded-2xl border border-blue-200/80 p-4 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-black text-slate-900 flex items-center gap-1.5">
+                <Banknote className="w-4 h-4 text-blue-600" /> Attendant Shift Summary ({shiftSummary.nozzles.length} Nozzle{shiftSummary.nozzles.length === 1 ? "" : "s"})
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-bold font-mono">
+                Expected {formatExactPrice(shiftSummary.expectedTotalSales)} · Actual {formatExactPrice(shiftSummary.actualTotalSales)}
+              </span>
+            </div>
+            {shiftSummary.nozzles.length > 0 && (
+              <div className="space-y-1">
+                {shiftSummary.nozzles.map((nz, idx) => (
+                  <div key={nz.lineKey || idx} className="px-2.5 py-1.5 bg-white rounded-xl border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <span className="font-sans font-bold text-slate-800">
+                      {nz.pumpName} · <span className="text-blue-700">{nz.nozzleLabel || `Nozzle ${nz.nozzleNumber || idx + 1}`}</span>
+                    </span>
+                    <span className="text-slate-600">
+                      {nz.startMeter} → <strong>{nz.stopMeter}</strong> ({nz.totalLiters.toFixed(2)} L @ {nz.pricePerLiter}) = <strong className="text-emerald-700">{formatCurrency(nz.totalAmount)}</strong>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+              <div className="p-2 bg-white rounded-xl border border-slate-200">
+                <span className="text-[9.5px] text-slate-400 font-sans font-bold uppercase block">Fuel Total</span>
+                <strong>{formatExactPrice(shiftSummary.fuelTotal)}</strong>
+              </div>
+              <div className="p-2 bg-white rounded-xl border border-slate-200">
+                <span className="text-[9.5px] text-slate-400 font-sans font-bold uppercase block">Lubes / Gases</span>
+                <strong>{formatExactPrice(shiftSummary.lubesTotal)} / {formatExactPrice(shiftSummary.gasesTotal)}</strong>
+              </div>
+              <div className="p-2 bg-white rounded-xl border border-slate-200">
+                <span className="text-[9.5px] text-slate-400 font-sans font-bold uppercase block">RTT / Visa</span>
+                <strong>−{shiftSummary.rttLiters}L / {formatExactPrice(shiftSummary.visaTotal)}</strong>
+              </div>
+              <div className="p-2 bg-white rounded-xl border border-slate-200">
+                <span className="text-[9.5px] text-slate-400 font-sans font-bold uppercase block">Coins + Notes</span>
+                <strong>{shiftSummary.cashCoins} + {shiftSummary.cashNotes}</strong>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 text-xs">
           <div className="flex justify-between py-1.5 border-b border-slate-100">

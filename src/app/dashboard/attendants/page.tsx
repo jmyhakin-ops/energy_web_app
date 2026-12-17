@@ -53,6 +53,7 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { printShiftAuditFromRecord } from "@/components/shifts/close-shift-report-printer"
 
 interface StaffUser {
   user_id: number
@@ -566,6 +567,26 @@ export default function AttendantStationsPage() {
     } catch (error: unknown) {
       toast.error("Error", getErrorMessage(error, "Failed to update attendant access"))
     }
+  }
+
+  const handlePrintAttendantShiftSummary = async (att: StaffUser) => {
+    if (!supabase) return
+    const { data, error } = await supabase
+      .from("pump_shifts")
+      .select(
+        "*, pump:pumps(pump_name, fuel_type:fuel_types(fuel_name, color_code, price_per_liter)), shift:shifts(*), attendant:users_new(full_name), station:stations(station_name, station_code)"
+      )
+      .eq("attendant_id", att.user_id)
+      .order("opening_time", { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    if (error || !data) {
+      toast.info("No Shift Found", `${att.full_name} has no recorded active or closed pump shifts yet`)
+      return
+    }
+    const ok = await printShiftAuditFromRecord(supabase, data)
+    if (!ok) toast.error("Popup Blocked", "Allow browser popups to print Shift Summary Report")
   }
 
   const handleBulkAttendantLock = async (mode: "off_shift" | "lock_all" | "unlock_all") => {
@@ -1336,6 +1357,14 @@ export default function AttendantStationsPage() {
                           className="flex-1 py-2 px-3 rounded-xl bg-slate-900 hover:bg-blue-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5"
                         >
                           <Plus className="w-3.5 h-3.5" /> Assign Station
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintAttendantShiftSummary(att)}
+                          className="py-2 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition inline-flex items-center gap-1"
+                          title="Auto-fill & Print Attendant Shift Summary Report from DB"
+                        >
+                          <Printer className="w-3.5 h-3.5" /> Summary
                         </button>
                         <Link
                           href="/dashboard/shifts"

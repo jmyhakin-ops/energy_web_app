@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { exactDecimalDiff, formatCurrency, formatDateTime, formatExactPrice } from "@/lib/utils"
+import { appendTankTagToNotes, parseTankTagFromNotes, type UndergroundTank } from "@/lib/underground-tanks"
 import {
   DIP_TYPE_META,
   VARIANCE_STATUS_STYLES,
@@ -38,8 +39,13 @@ export function UltraTankGaugeCard({
 }: {
   tank: TankDipSummary
   isFocused?: boolean
-  onQuickDip: (stationId: number, fuelTypeId: number) => void
-  onFocusTank: (stationId: number, fuelTypeId: number) => void
+  onQuickDip: (
+    stationId: number,
+    fuelTypeId: number,
+    tankId?: number | null,
+    readingType?: DipNormalizedType
+  ) => void
+  onFocusTank: (tankKey: string) => void
 }) {
   const fc = tank.colorCode || "#059669"
   const healthBadge =
@@ -75,13 +81,23 @@ export function UltraTankGaugeCard({
             </span>
           </div>
           <div className="flex items-center gap-2 mt-0.5">
-            <h3 className="text-base font-black text-slate-900 tracking-tight truncate">{tank.fuelName}</h3>
+            <h3 className="text-base font-black text-slate-900 tracking-tight truncate">
+              {tank.tankName || tank.fuelName}
+            </h3>
             {tank.liveSellPrice > 0 && (
               <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[10px] font-bold font-mono text-slate-700 shrink-0">
                 {formatExactPrice(tank.liveSellPrice)}/L
               </span>
             )}
           </div>
+          {tank.tankName && (
+            <p className="text-[10.5px] font-bold text-slate-500 mt-0.5 truncate">
+              {tank.fuelName}
+              {tank.linkedPumpNames && tank.linkedPumpNames.length > 0
+                ? ` · ${tank.linkedPumpNames.join(", ")}`
+                : ""}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-col items-end gap-1 shrink-0">
@@ -95,7 +111,7 @@ export function UltraTankGaugeCard({
             </span>
           ) : (
             <span className="text-[10px] font-semibold text-slate-400">
-              {tank.linkedPumpsCount} nozzle{tank.linkedPumpsCount === 1 ? "" : "s"}
+              {tank.linkedPumpsCount} pump{tank.linkedPumpsCount === 1 ? "" : "s"} ({tank.linkedPumpsCount * 2} nozzles)
             </span>
           )}
         </div>
@@ -190,10 +206,10 @@ export function UltraTankGaugeCard({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => onFocusTank(tank.stationId, tank.fuelTypeId)}
+            onClick={() => onFocusTank(tank.key)}
             className={`px-2.5 py-1.5 rounded-full text-[10.5px] font-bold border transition ${
               isFocused
                 ? "bg-blue-600 text-white border-blue-600"
@@ -204,10 +220,19 @@ export function UltraTankGaugeCard({
           </button>
           <button
             type="button"
-            onClick={() => onQuickDip(tank.stationId, tank.fuelTypeId)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-900 hover:bg-emerald-600 text-white font-bold text-[10.5px] transition shadow-xs"
+            onClick={() => onQuickDip(tank.stationId, tank.fuelTypeId, tank.tankId, "shift_open")}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10.5px] transition shadow-xs"
+            title="Record Opening Shift Dip (Auto + Manual)"
           >
-            <Gauge className="w-3 h-3" /> Dip Tank
+            Open Dip
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickDip(tank.stationId, tank.fuelTypeId, tank.tankId, "shift_close")}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10.5px] transition shadow-xs"
+            title="Record Closing Shift Dip (Auto + Manual)"
+          >
+            Close Dip
           </button>
         </div>
       </div>
@@ -540,8 +565,11 @@ export function DipFormModal({
   stations,
   fuelTypes,
   tanks,
+  undergroundTanks = [],
   initialStationId,
   initialFuelTypeId,
+  initialTankId,
+  initialReadingType,
   onSave,
   onClose,
 }: {
@@ -549,8 +577,11 @@ export function DipFormModal({
   stations: DipStation[]
   fuelTypes: DipFuelType[]
   tanks: TankDipSummary[]
+  undergroundTanks?: UndergroundTank[]
   initialStationId?: number
   initialFuelTypeId?: number
+  initialTankId?: number | null
+  initialReadingType?: DipNormalizedType
   onSave: (payload: {
     dip_reading_id?: number
     station_id: number
@@ -562,24 +593,38 @@ export function DipFormModal({
   onClose: () => void
 }) {
   const isEditing = !!editingRecord
+  const parsedEditTankId = editingRecord?.notes ? parseTankTagFromNotes(editingRecord.notes)?.tankId ?? null : null
   const [stationId, setStationId] = useState<number>(
     editingRecord?.station_id || initialStationId || stations[0]?.station_id || 0
+  )
+  const [selectedTankId, setSelectedTankId] = useState<number | null>(
+    editingRecord?.tankId ?? parsedEditTankId ?? initialTankId ?? null
   )
   const [fuelTypeId, setFuelTypeId] = useState<number>(
     editingRecord?.fuel_type_id || initialFuelTypeId || fuelTypes[0]?.fuel_type_id || 0
   )
   const [readingType, setReadingType] = useState<DipNormalizedType>(
-    editingRecord?.normalizedType || "manual"
+    editingRecord?.normalizedType || initialReadingType || "shift_open"
   )
 
+  const stationUndergroundTanks = undergroundTanks.filter(
+    (t) => t.stationId === stationId && t.isActive
+  )
+
+  const activeUndergroundTank =
+    stationUndergroundTanks.find((t) => t.tankId === selectedTankId) ||
+    stationUndergroundTanks.find((t) => t.fuelTypeId === fuelTypeId) ||
+    null
+
   const matchedTank =
-    tanks.find((t) => t.stationId === stationId && t.fuelTypeId === fuelTypeId) || null
+    (activeUndergroundTank
+      ? tanks.find((t) => t.tankId === activeUndergroundTank.tankId)
+      : undefined) ||
+    tanks.find((t) => t.stationId === stationId && t.fuelTypeId === fuelTypeId) ||
+    null
+
   const [litersText, setLitersText] = useState<string>(
-    editingRecord
-      ? String(editingRecord.reading_liters)
-      : matchedTank && matchedTank.currentBookStock > 0
-      ? String(matchedTank.currentBookStock)
-      : ""
+    editingRecord ? String(editingRecord.reading_liters) : ""
   )
   const [notes, setNotes] = useState<string>(editingRecord?.cleanNotes || "")
   const [saving, setSaving] = useState(false)
@@ -597,15 +642,29 @@ export function DipFormModal({
   const varianceKes = varianceLiters !== null && liveRate > 0 ? varianceLiters * liveRate : null
   const stockValuation = physicalLiters * liveRate
 
+  const handleStationChange = (nextSt: number) => {
+    setStationId(nextSt)
+    const nextTanks = undergroundTanks.filter((t) => t.stationId === nextSt && t.isActive)
+    const first = nextTanks[0] || null
+    setSelectedTankId(first?.tankId ?? null)
+    if (first?.fuelTypeId) setFuelTypeId(first.fuelTypeId)
+  }
+
+  const handleTankSelect = (nextTkId: number) => {
+    setSelectedTankId(nextTkId || null)
+    const found = undergroundTanks.find((t) => t.tankId === nextTkId)
+    if (found?.fuelTypeId) {
+      setFuelTypeId(found.fuelTypeId)
+    }
+  }
+
   const handleStationOrFuelChange = (nextSt: number, nextFt: number) => {
     setStationId(nextSt)
     setFuelTypeId(nextFt)
-    if (!isEditing) {
-      const nextTank = tanks.find((t) => t.stationId === nextSt && t.fuelTypeId === nextFt)
-      if (nextTank && nextTank.currentBookStock > 0 && !notes.trim()) {
-        setLitersText(String(nextTank.currentBookStock))
-      }
-    }
+    const firstMatch = undergroundTanks.find(
+      (t) => t.stationId === nextSt && t.fuelTypeId === nextFt && t.isActive
+    )
+    setSelectedTankId(firstMatch?.tankId ?? null)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -622,7 +681,10 @@ export function DipFormModal({
               varianceLiters >= 0 ? "+" : ""
             }${varianceLiters.toFixed(2)}L]`
           : ""
-      const combinedNotes = [auditTag, notes.trim()].filter(Boolean).join(" ") || null
+      const baseNotes = [auditTag, notes.trim()].filter(Boolean).join(" ")
+      const combinedNotes = activeUndergroundTank
+        ? appendTankTagToNotes(baseNotes, activeUndergroundTank)
+        : baseNotes || null
       await onSave({
         dip_reading_id: editingRecord?.dip_reading_id,
         station_id: stationId,
@@ -681,7 +743,7 @@ export function DipFormModal({
               <label className="block text-xs font-semibold text-slate-600 mb-1.5">Station Branch *</label>
               <select
                 value={stationId}
-                onChange={(e) => handleStationOrFuelChange(Number(e.target.value), fuelTypeId)}
+                onChange={(e) => handleStationChange(Number(e.target.value))}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-semibold text-slate-800 focus:bg-white focus:border-blue-500 outline-none"
                 required
               >
@@ -693,20 +755,84 @@ export function DipFormModal({
               </select>
             </div>
 
+            {stationUndergroundTanks.length > 0 ? (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">Underground Tank *</label>
+                <select
+                  value={activeUndergroundTank?.tankId || ""}
+                  onChange={(e) => handleTankSelect(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-semibold text-slate-800 focus:bg-white focus:border-blue-500 outline-none"
+                  required
+                >
+                  {stationUndergroundTanks.map((ut) => (
+                    <option key={ut.tankId} value={ut.tankId}>
+                      {ut.tankName} ({ut.fuelName || "Fuel"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">Fuel Grade *</label>
+                <select
+                  value={fuelTypeId}
+                  onChange={(e) => handleStationOrFuelChange(stationId, Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-semibold text-slate-800 focus:bg-white focus:border-blue-500 outline-none"
+                  required
+                >
+                  {fuelTypes.map((ft) => (
+                    <option key={ft.fuel_type_id} value={ft.fuel_type_id}>
+                      {ft.fuel_name} ({formatExactPrice(ft.price_per_liter)}/L)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* Side-by-Side Auto Expected Figure vs Manual Physical Stick Input */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Fuel Grade *</label>
-              <select
-                value={fuelTypeId}
-                onChange={(e) => handleStationOrFuelChange(stationId, Number(e.target.value))}
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-200/90 bg-[#f8fbff] text-sm font-semibold text-slate-800 focus:bg-white focus:border-blue-500 outline-none"
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-black uppercase tracking-wide text-blue-700">
+                  Auto Figure ({readingType === "shift_close" ? "Expected Close" : readingType === "shift_open" ? "Expected Open" : "Book Stock"})
+                </label>
+                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[9px] font-black">AUTO</span>
+              </div>
+              <div className="px-3.5 py-2.5 rounded-xl bg-white border border-blue-200 font-mono font-black text-base text-slate-900">
+                {expectedBook !== null ? `${expectedBook.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L` : "0.00 L"}
+              </div>
+              {matchedTank && (
+                <button
+                  type="button"
+                  onClick={() => setLitersText(String(matchedTank.currentBookStock))}
+                  className="mt-1.5 text-[11px] font-bold text-blue-600 hover:underline"
+                >
+                  Copy Auto ({matchedTank.currentBookStock.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L) to Manual &rarr;
+                </button>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-black uppercase tracking-wide text-emerald-700 mb-1">
+                Manual Physical Dip (Liters) *
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={litersText}
+                onChange={(e) => {
+                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                    setLitersText(e.target.value)
+                  }
+                }}
+                placeholder="Enter manual stick reading..."
+                className="w-full px-3.5 py-2.5 rounded-xl border-2 border-emerald-300 bg-white text-base font-black font-mono text-slate-900 focus:border-emerald-500 outline-none"
                 required
-              >
-                {fuelTypes.map((ft) => (
-                  <option key={ft.fuel_type_id} value={ft.fuel_type_id}>
-                    {ft.fuel_name} ({formatExactPrice(ft.price_per_liter)}/L)
-                  </option>
-                ))}
-              </select>
+              />
+              <p className="mt-1 text-[10.5px] text-slate-500">
+                Enter physical dipstick liters manually or click &ldquo;Copy Auto&rdquo;.
+              </p>
             </div>
           </div>
 
@@ -797,25 +923,6 @@ export function DipFormModal({
                 </div>
               </div>
             )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-emerald-700 mb-1.5">
-              Measured Physical Dip Reading (Liters) *
-            </label>
-            <input
-              type="text"
-              inputMode="decimal"
-              value={litersText}
-              onChange={(e) => {
-                if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
-                  setLitersText(e.target.value)
-                }
-              }}
-              placeholder="e.g. 8450.5"
-              className="w-full px-4 py-3 rounded-xl border-2 border-emerald-200 bg-white text-lg font-black font-mono text-slate-900 focus:border-emerald-500 outline-none"
-              required
-            />
           </div>
 
           <div>

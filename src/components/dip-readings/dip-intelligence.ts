@@ -5,6 +5,13 @@ import {
   type TankRefillRow,
   type TankSaleRow,
 } from "@/lib/shift-intelligence"
+import {
+  UndergroundTank,
+  resolveTankForDip,
+  resolveTankForRefill,
+  resolveTankForPump,
+  stripTankTagFromNotes,
+} from "@/lib/underground-tanks"
 import { exactDecimalDiff } from "@/lib/utils"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -100,10 +107,18 @@ export interface EnrichedDipRecord {
   varianceLiters: number | null
   varianceKes: number | null
   varianceStatus: DipHealthStatus
+  tankId?: number | null
+  tankCode?: string | null
+  tankName?: string | null
+  tankKey?: string
 }
 
 export interface TankDipSummary {
   key: string
+  tankId?: number | null
+  tankCode?: string | null
+  tankName?: string | null
+  linkedPumpNames?: string[]
   stationId: number
   stationName: string
   stationCode: string
@@ -246,11 +261,12 @@ export function parseAuditDipTag(notes?: string | null): DipAuditTagData | null 
 
 export function stripAuditDipTags(notes?: string | null): string {
   if (!notes) return ""
-  return notes
-    .replace(/\[AUDIT_DIP[^\]]*\]\s*/gi, "")
-    .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/gi, "")
-    .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/gi, "")
-    .trim()
+  return stripTankTagFromNotes(
+    notes
+      .replace(/\[AUDIT_DIP[^\]]*\]\s*/gi, "")
+      .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/gi, "")
+      .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/gi, "")
+  ).trim()
 }
 
 export function resolveLiveFuelPrice(
@@ -293,17 +309,45 @@ export function buildEnrichedDipRecords(params: {
   refills: DipRefillRow[]
   sales: TankSaleRow[]
   users: DipUserRow[]
+  undergroundTanks?: UndergroundTank[]
+  pumps?: DipPumpRow[]
 }): EnrichedDipRecord[] {
-  const { dipReadings, stations, fuelTypes, fuelPrices, refills, sales, users } = params
+  const {
+    dipReadings,
+    stations,
+    fuelTypes,
+    fuelPrices,
+    refills,
+    sales,
+    users,
+    undergroundTanks = [],
+    pumps = [],
+  } = params
 
   const stationMap = new Map(stations.map((s) => [s.station_id, s]))
   const fuelMap = new Map(fuelTypes.map((f) => [f.fuel_type_id, f]))
   const userMap = new Map(users.map((u) => [u.user_id, u.full_name || u.username]))
 
-  // Group dip readings by (station_id, fuel_type_id) ascending to compute exact sequential book variance
+  // Group dip readings by resolved Underground Tank (or station-fuel fallback) ascending
   const groupedAsc = new Map<string, DipRawRow[]>()
   for (const row of dipReadings) {
-    const key = `${row.station_id}-${row.fuel_type_id}`
+    const resolvedTank =
+      undergroundTanks.length > 0
+        ? resolveTankForDip(
+            {
+              dip_reading_id: row.dip_reading_id,
+              station_id: row.station_id,
+              fuel_type_id: row.fuel_type_id,
+              reading_liters: row.reading_liters,
+              reading_type: row.reading_type,
+              notes: row.notes,
+              created_at: row.created_at,
+            },
+            undergroundTanks,
+            pumps
+          )
+        : null
+    const key = resolvedTank ? `tank-${resolvedTank.tankId}` : `${row.station_id}-${row.fuel_type_id}`
     const list = groupedAsc.get(key) || []
     list.push(row)
     groupedAsc.set(key, list)
@@ -319,7 +363,18 @@ export function buildEnrichedDipRecords(params: {
 
   const enriched: EnrichedDipRecord[] = []
 
-  for (const list of groupedAsc.values()) {
+  for (const [groupKey, list] of groupedAsc.entries()) {
+    const groupTank = groupKey.startsWith("tank-")
+      ? undergroundTanks.find((t) => `tank-${t.tankId}` === groupKey) || null
+      : null
+    const groupPumpSet = groupTank ? new Set(groupTank.linkedPumpIds) : null
+    const sameGradeTanks = groupTank
+      ? undergroundTanks.filter(
+          (t) => t.stationId === groupTank.stationId && t.fuelTypeId === groupTank.fuelTypeId
+        )
+      : []
+    const isOnlyTankOfGrade = sameGradeTanks.length <= 1
+
     for (let idx = 0; idx < list.length; idx++) {
       const row = list[idx]
       const prevRow = idx > 0 ? list[idx - 1] : null
@@ -334,7 +389,12 @@ export function buildEnrichedDipRecords(params: {
       const refillsInPeriod = prevRow
         ? refills
             .filter((r) => {
-              if (r.station_id !== row.station_id || r.fuel_type_id !== row.fuel_type_id) return false
+              if (groupTank) {
+                const rt = resolveTankForRefill(r, undergroundTanks)
+                if (rt?.tankId !== groupTank.tankId) return false
+              } else if (r.station_id !== row.station_id || r.fuel_type_id !== row.fuel_type_id) {
+                return false
+              }
               const rMs = new Date(r.delivery_date || r.created_at || 0).getTime()
               return rMs > prevMs && rMs <= curMs
             })
@@ -344,7 +404,15 @@ export function buildEnrichedDipRecords(params: {
       const salesInPeriod = prevRow
         ? validSales
             .filter((s) => {
-              if (s.station_id !== row.station_id || s.fuel_type_id !== row.fuel_type_id) return false
+              if (groupTank && groupPumpSet) {
+                if (s.station_id !== groupTank.stationId) return false
+                const matchPump = s.pump_id ? groupPumpSet.has(s.pump_id) : false
+                if (!matchPump && !(isOnlyTankOfGrade && !s.pump_id && s.fuel_type_id === groupTank.fuelTypeId)) {
+                  return false
+                }
+              } else if (s.station_id !== row.station_id || s.fuel_type_id !== row.fuel_type_id) {
+                return false
+              }
               const sMs = new Date(s.created_at).getTime()
               return sMs > prevMs && sMs <= curMs
             })
@@ -401,6 +469,10 @@ export function buildEnrichedDipRecords(params: {
         varianceLiters,
         varianceKes,
         varianceStatus: getDipVarianceStatus(varianceLiters),
+        tankId: groupTank?.tankId ?? null,
+        tankCode: groupTank?.tankCode ?? null,
+        tankName: groupTank?.tankName ?? null,
+        tankKey: groupKey,
       })
     }
   }
@@ -418,6 +490,7 @@ export function buildLiveTankSummaries(params: {
   enrichedDips: EnrichedDipRecord[]
   refills: DipRefillRow[]
   sales: TankSaleRow[]
+  undergroundTanks?: UndergroundTank[]
 }): TankDipSummary[] {
   const {
     stations,
@@ -429,6 +502,7 @@ export function buildLiveTankSummaries(params: {
     enrichedDips,
     refills,
     sales,
+    undergroundTanks = [],
   } = params
 
   const nowMs = Date.now()
@@ -449,6 +523,122 @@ export function buildLiveTankSummaries(params: {
   }))
 
   const summaries: TankDipSummary[] = []
+
+  // When physical Underground Tanks are configured (e.g. Tank 1 PMS 1, Tank 2 PMS 2, Tank 3 AGO 1, Tank 4 AGO 2),
+  // render & calculate EACH underground tank independently instead of collapsing same-grade tanks together.
+  if (undergroundTanks.length > 0) {
+    for (const ut of undergroundTanks.filter((t) => t.isActive)) {
+      const station = stations.find((s) => s.station_id === ut.stationId)
+      const fuel = fuelTypes.find((f) => f.fuel_type_id === ut.fuelTypeId)
+      if (!station || !fuel) continue
+
+      const tankPumpSet = new Set(ut.linkedPumpIds)
+      const tankPumps = pumps.filter((p) => tankPumpSet.has(p.pump_id))
+      const liveSellPrice = resolveLiveFuelPrice(station.station_id, fuel, fuelPrices)
+      const anchorPumpId = tankPumps[0]?.pump_id || 0
+
+      const baseline = computeStartShiftBaseline({
+        stationId: station.station_id,
+        pumpId: anchorPumpId,
+        fuelTypeId: fuel.fuel_type_id,
+        exactFuelPrice: liveSellPrice,
+        pumpShifts,
+        dipReadings: dipRowsAsBaseline,
+        refills,
+        sales: validSales,
+        tank: ut,
+        allTanks: undergroundTanks,
+        pumps,
+      })
+
+      const tankDips = enrichedDips.filter((d) => d.tankId === ut.tankId)
+      const openShiftsCount = pumpShifts.filter(
+        (s) => !s.is_closed && s.station_id === station.station_id && tankPumpSet.has(s.pump_id)
+      ).length
+
+      const latestDip = tankDips[0] || null
+      const currentBookStock = baseline.autoOpeningDipLiters
+      const capacityLiters = Math.max(
+        10000,
+        ut.capacityLiters || 20000,
+        Math.ceil(Math.max(baseline.dipAnchorLiters + baseline.refillsSinceAnchor, currentBookStock) / 5000) * 5000
+      )
+      const fillPct = Math.min(100, Math.max(0, (currentBookStock / capacityLiters) * 100))
+
+      const sameGradeCount = undergroundTanks.filter(
+        (t) => t.stationId === ut.stationId && t.fuelTypeId === ut.fuelTypeId
+      ).length
+
+      const recentBurnLiters = validSales
+        .filter((s) => {
+          if (s.station_id !== station.station_id) return false
+          if (new Date(s.created_at).getTime() < sevenDaysAgoMs) return false
+          if (s.pump_id && tankPumpSet.has(s.pump_id)) return true
+          if (sameGradeCount <= 1 && !s.pump_id && s.fuel_type_id === fuel.fuel_type_id) return true
+          if (s.pump_id) {
+            const rt = resolveTankForPump(undergroundTanks, s.pump_id, s.station_id, s.fuel_type_id)
+            return rt?.tankId === ut.tankId
+          }
+          return false
+        })
+        .reduce((sum, s) => sum + resolveSaleLiters(s, liveSellPrice), 0)
+
+      const dailyAvgBurnLiters = recentBurnLiters > 0 ? recentBurnLiters / 7 : 0
+      const daysCoverEst =
+        dailyAvgBurnLiters > 0 && currentBookStock > 0
+          ? Number((currentBookStock / dailyAvgBurnLiters).toFixed(1))
+          : null
+
+      const healthTier: "healthy" | "low" | "critical" =
+        currentBookStock < 1500 || fillPct < 12
+          ? "critical"
+          : currentBookStock < 3500 || fillPct < 25
+          ? "low"
+          : "healthy"
+
+      const recentDipsSeries = [...tankDips].slice(0, 10).reverse().map((d) => d.reading_liters)
+
+      summaries.push({
+        key: `tank-${ut.tankId}`,
+        tankId: ut.tankId,
+        tankCode: ut.tankCode,
+        tankName: ut.tankName,
+        linkedPumpNames: tankPumps.map((p) => p.pump_name),
+        stationId: station.station_id,
+        stationName: station.station_name,
+        stationCode: station.station_code || "",
+        fuelTypeId: fuel.fuel_type_id,
+        fuelName: fuel.fuel_name,
+        colorCode: fuel.color_code || "#059669",
+        liveSellPrice,
+        dipAnchorLiters: baseline.dipAnchorLiters,
+        dipAnchorLabel: baseline.dipAnchorLabel,
+        dipAnchorDate: latestDip?.created_at || null,
+        latestDipLiters: latestDip?.reading_liters || 0,
+        latestDipDate: latestDip?.created_at || null,
+        latestDipType: latestDip?.reading_type || null,
+        refillsSinceAnchor: baseline.refillsSinceAnchor,
+        salesSinceAnchor: baseline.salesSinceAnchor,
+        currentBookStock,
+        stockValueKes: currentBookStock * liveSellPrice,
+        capacityLiters,
+        fillPct,
+        lastCalibrationDiffLiters: latestDip?.varianceLiters ?? null,
+        lastCalibrationDiffKes: latestDip?.varianceKes ?? null,
+        calibrationStatus: latestDip?.varianceStatus ?? "baseline",
+        linkedPumpsCount: tankPumps.length,
+        openShiftsCount,
+        latestRefillCode: baseline.latestRefillCode,
+        latestRefillLiters: baseline.latestRefillLiters,
+        dailyAvgBurnLiters: Number(dailyAvgBurnLiters.toFixed(1)),
+        daysCoverEst,
+        healthTier,
+        recentDipsSeries,
+      })
+    }
+
+    return summaries.sort((a, b) => (a.tankId || 0) - (b.tankId || 0))
+  }
 
   for (const station of stations) {
     for (const fuel of fuelTypes) {

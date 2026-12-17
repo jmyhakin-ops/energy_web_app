@@ -12,6 +12,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { formatExactPrice } from "@/lib/utils"
+import { stripOpeningAuditTag } from "@/lib/shift-intelligence"
 import { printShiftAuditFromRecord } from "@/components/shifts/close-shift-report-printer"
 import { toast } from "@/components/ui/toast"
 
@@ -249,10 +250,10 @@ function ShiftHistoryCard({ shift, isExpanded, onToggle }: { shift: ShiftRecord;
                     </div>
 
                     {/* Handover Notes */}
-                    {shift.handover_notes && (
+                    {stripOpeningAuditTag(shift.handover_notes) && (
                         <div className="p-3 bg-gray-50 rounded-xl border border-gray-100">
                             <p className="text-xs font-semibold text-gray-500 mb-1">📝 Handover Notes</p>
-                            <p className="text-sm text-gray-700">{shift.handover_notes}</p>
+                            <p className="text-sm text-gray-700">{stripOpeningAuditTag(shift.handover_notes)}</p>
                         </div>
                     )}
 
@@ -265,11 +266,11 @@ function ShiftHistoryCard({ shift, isExpanded, onToggle }: { shift: ShiftRecord;
                             type="button"
                             onClick={async () => {
                                 const ok = await printShiftAuditFromRecord(supabase, shift)
-                                if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Close Shift Report")
+                                if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Shift Summary Report")
                             }}
                             className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-gradient-to-r from-indigo-600 to-emerald-600 text-white rounded-full text-xs font-bold shadow-sm hover:opacity-95 transition"
                         >
-                            <Printer className="w-3.5 h-3.5" /> Print Intelligent Close Shift Report
+                            <Printer className="w-3.5 h-3.5" /> Print Shift Summary Report
                         </button>
                     </div>
                 </div>
@@ -316,8 +317,8 @@ export default function ShiftHistoryPage() {
             setAllPumps(pumpsRes.data || [])
             setAllAttendants(usersRes.data || [])
             setAllShifts(shiftsRes.data || [])
-        } catch (e: any) {
-            console.error("Error:", e.message)
+        } catch (e: unknown) {
+            console.error("Error:", e instanceof Error ? e.message : String(e))
         } finally {
             setLoading(false)
         }

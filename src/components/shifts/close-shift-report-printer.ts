@@ -1,7 +1,17 @@
 "use client"
 
-import { formatCurrency, formatDateTime, formatExactPrice } from "@/lib/utils"
-import { parseOpeningAuditNotes, parseClosingAuditNotes, stripOpeningAuditTag } from "@/lib/shift-intelligence"
+import { formatCurrency, formatDateTime, formatExactPrice, exactDecimalDiff } from "@/lib/utils"
+import {
+  parseOpeningAuditNotes,
+  parseClosingAuditNotes,
+  parseShiftSummaryNotes,
+  stripOpeningAuditTag,
+  resolvePumpDualNozzles,
+  type AttendantShiftSummaryRecord,
+  type NozzleSummaryLine,
+  type NonFuelLineItem,
+} from "@/lib/shift-intelligence"
+import { getNozzlesForPump } from "@/lib/pump-nozzles"
 import type { SupabaseClient } from "@supabase/supabase-js"
 
 export interface PrintableShiftSaleItem {
@@ -64,6 +74,9 @@ export interface PrintableCloseShiftReportData {
   openingCashFloat: number
   closingCashFloat: number
 
+  // Multi-Nozzle Attendant Shift Summary (Products + Lubes + Gases + RTT + Payments)
+  attendantSummary?: AttendantShiftSummaryRecord | null
+
   // Notes & Annex Sales
   handoverNotes?: string | null
   salesAnnex?: PrintableShiftSaleItem[]
@@ -76,6 +89,40 @@ function escapeHtml(val: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;")
+}
+
+function fmtPlainNum(n: number, maxDecimals = 3): string {
+  if (!Number.isFinite(n)) return "0"
+  return Number(n).toLocaleString("en-KE", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDecimals,
+  })
+}
+
+function fmtMoneyVal(n: number): string {
+  if (!Number.isFinite(n)) return "0"
+  const rounded = Number(n.toFixed(2))
+  return rounded.toLocaleString("en-KE", {
+    minimumFractionDigits: rounded % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })
+}
+
+function fmtDateShort(iso: string | null | undefined): string {
+  if (!iso) {
+    return new Date().toLocaleDateString("en-GB", { timeZone: "Africa/Nairobi" })
+  }
+  return new Date(iso).toLocaleDateString("en-GB", { timeZone: "Africa/Nairobi" })
+}
+
+function fmtTimeShort(iso: string | null | undefined): string {
+  if (!iso) return "—"
+  return new Date(iso).toLocaleTimeString("en-US", {
+    timeZone: "Africa/Nairobi",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  })
 }
 
 /**
@@ -185,14 +232,177 @@ function buildShiftDiagnostics(d: PrintableCloseShiftReportData) {
 }
 
 /**
- * Open a crisp, ultra-intelligent, multi-section printable A4 Close Shift Audit Report
- * in a clean print-ready window and automatically trigger browser Print / Save PDF.
+ * Build a fallback AttendantShiftSummaryRecord from single-shift data if no multi-nozzle batch record was attached.
+ */
+function resolveSummaryRecord(data: PrintableCloseShiftReportData): AttendantShiftSummaryRecord {
+  if (data.attendantSummary) return data.attendantSummary
+
+  const fuelTotal = Number((data.declaredTotalSales || data.meterSoldLiters * data.exactFuelPrice || 0).toFixed(2))
+  const shiftNameUpper = (data.shiftWindow || "SHIFT")
+    .replace(/\s*shift\s*/i, "")
+    .trim()
+    .toUpperCase() || "SHIFT"
+
+  return {
+    version: 1,
+    attendantId: 0,
+    attendantName: data.attendantName || "Attendant",
+    stationId: 0,
+    stationName: data.stationName || "Station",
+    stationCode: data.stationCode,
+    shiftWindow: shiftNameUpper,
+    shiftDate: fmtDateShort(data.openingTime),
+    timeIn: fmtTimeShort(data.openingTime),
+    timeOut: data.closingTime ? fmtTimeShort(data.closingTime) : "—",
+    pumpShiftIds: [data.pumpShiftId],
+    nozzles: [
+      {
+        pumpShiftId: data.pumpShiftId,
+        pumpId: 0,
+        pumpName: data.pumpName || "NOZZLE 1",
+        fuelName: data.fuelName || "FUEL",
+        fuelColor: data.fuelColor,
+        startMeter: data.openingMeter,
+        stopMeter: data.closingMeter,
+        totalLiters: data.meterSoldLiters,
+        pricePerLiter: data.exactFuelPrice,
+        totalAmount: fuelTotal,
+        openingTime: data.openingTime,
+      },
+    ],
+    fuelTotal,
+    lubesLines: [],
+    lubesTotal: 0,
+    gasesLines: [],
+    gasesTotal: 0,
+    rttLiters: 0,
+    rttPricePerLiter: data.exactFuelPrice,
+    rttAmount: 0,
+    grossTotalSales: fuelTotal,
+    expectedTotalSales: fuelTotal,
+    invoicesTotal: data.creditSales || 0,
+    mpesaTotal: data.mpesaSales || 0,
+    visaDetail: "",
+    visaTotal: 0,
+    expensesDetail: data.shiftExpenses > 0 ? String(data.shiftExpenses) : "",
+    expensesTotal: data.shiftExpenses || 0,
+    cashCoins: 0,
+    cashNotes: data.actualCashCollected || 0,
+    cashTotal: data.actualCashCollected || 0,
+    actualTotalSales: Number(
+      ((data.creditSales || 0) + (data.mpesaSales || 0) + (data.shiftExpenses || 0) + (data.actualCashCollected || 0)).toFixed(2)
+    ),
+    variance: data.cashVariance,
+    checkedBy: "",
+    remarks: data.handoverNotes || "",
+    recordedAt: data.closingTime || new Date().toISOString(),
+  }
+}
+
+/**
+ * Render the 2-column side-by-side grid table matching the printed physical LUBES / GASES sections.
+ */
+function renderTwoPairTable(items: NonFuelLineItem[], minRows: number, totalValue: number, label: string): string {
+  const rowsCount = Math.max(minRows, Math.ceil(items.length / 2))
+  const rowsHtml: string[] = []
+  for (let r = 0; r < rowsCount; r++) {
+    const left = items[r]
+    const right = items[r + rowsCount]
+    rowsHtml.push(`<tr>
+      <td class="cell-qty">${left ? escapeHtml(left.qty) : "&nbsp;"}</td>
+      <td class="cell-item">${left ? escapeHtml(left.item) : "&nbsp;"}</td>
+      <td class="cell-amt">${left ? escapeHtml(fmtMoneyVal(left.amount)) : "&nbsp;"}</td>
+      <td class="cell-qty cell-split">${right ? escapeHtml(right.qty) : "&nbsp;"}</td>
+      <td class="cell-item">${right ? escapeHtml(right.item) : "&nbsp;"}</td>
+      <td class="cell-amt">${right ? escapeHtml(fmtMoneyVal(right.amount)) : "&nbsp;"}</td>
+    </tr>`)
+  }
+  return `<div class="sheet-block break-avoid">
+    <div class="block-head">
+      <span class="block-title">${escapeHtml(label)}</span>
+      <span class="block-total">${escapeHtml(label)} TOTAL: <strong>KES ${escapeHtml(fmtMoneyVal(totalValue))}</strong></span>
+    </div>
+    <table class="grid-table">
+      <thead>
+        <tr>
+          <th class="col-qty">QTY</th>
+          <th class="col-item">ITEM</th>
+          <th class="col-amt">AMOUNT</th>
+          <th class="col-qty cell-split">QTY</th>
+          <th class="col-item">ITEM</th>
+          <th class="col-amt">AMOUNT</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml.join("")}
+      </tbody>
+    </table>
+  </div>`
+}
+
+/**
+ * Group nozzles cleanly under PRODUCT headings while preserving natural nozzle order.
+ */
+function renderProductsSection(summary: AttendantShiftSummaryRecord): string {
+  const grouped = new Map<string, NozzleSummaryLine[]>()
+  for (const n of summary.nozzles) {
+    const key = (n.fuelName || "FUEL").trim()
+    const list = grouped.get(key) || []
+    list.push(n)
+    grouped.set(key, list)
+  }
+
+  let sectionsHtml = ""
+  let idxCounter = 0
+  grouped.forEach((nozzles, productName) => {
+    const nozzleRows = nozzles
+      .map((nz) => {
+        idxCounter += 1
+        const pumpPart = nz.pumpName?.trim() || `Pump`
+        const label = `NOZZLE ${idxCounter} (${pumpPart}${nz.nozzleLabel && nz.nozzleLabel !== `Nozzle ${nz.nozzleNumber}` ? ` · ${nz.nozzleLabel}` : ""})`
+        return `<div class="nozzle-row">
+          <div class="nz-name">• <strong>${escapeHtml(label)}</strong></div>
+          <div class="nz-field"><span>STOP:</span> <strong>${escapeHtml(fmtPlainNum(nz.stopMeter, 3))}</strong></div>
+          <div class="nz-field"><span>START:</span> <strong>${escapeHtml(fmtPlainNum(nz.startMeter, 3))}</strong></div>
+          <div class="nz-field"><span>TOTAL LTRS:</span> <strong>${escapeHtml(fmtPlainNum(nz.totalLiters, 3))}</strong></div>
+          <div class="nz-field"><span>PRICE:</span> <strong>${escapeHtml(fmtPlainNum(nz.pricePerLiter, 3))}</strong></div>
+          <div class="nz-field nz-total"><span>TOTAL:</span> <strong>${escapeHtml(fmtMoneyVal(nz.totalAmount))}</strong></div>
+        </div>`
+      })
+      .join("")
+
+    const groupTotal = nozzles.reduce((acc, n) => acc + Number(n.totalAmount || 0), 0)
+    const groupLiters = nozzles.reduce((acc, n) => acc + Number(n.totalLiters || 0), 0)
+
+    sectionsHtml += `<div class="product-group break-avoid">
+      <div class="product-head">
+        <span>PRODUCT: <strong>${escapeHtml(productName.toUpperCase())}</strong></span>
+        <span class="product-sub">${escapeHtml(fmtPlainNum(groupLiters, 2))} L · Sub-Total KES ${escapeHtml(fmtMoneyVal(groupTotal))}</span>
+      </div>
+      <div class="nozzle-list">${nozzleRows}</div>
+    </div>`
+  })
+
+  return `<div class="products-wrap">
+    ${sectionsHtml}
+    <div class="fuel-total-bar">
+      <span>TOTAL FUEL VOLUME: <strong>${escapeHtml(fmtPlainNum(summary.nozzles.reduce((s, n) => s + Number(n.totalLiters || 0), 0), 2))} LTRS</strong></span>
+      <span class="fuel-total-amount">FUEL TOTAL: <strong>KES ${escapeHtml(fmtMoneyVal(summary.fuelTotal))}</strong></span>
+    </div>
+  </div>`
+}
+
+/**
+ * Open a crisp, ultra-clean printable A4 Report containing:
+ * Page 1: The official Attendant SHIFT SUMMARY REPORT (Products/Nozzles, Lubes, Gases, RTT, Expected Sales, Payments, Cash Coins+Notes, Sign-off)
+ * Page 2 (Optional): Executive Tank Dip & POS Sales Annex Audit Report
  */
 export function openPrintableCloseShiftReport(
   data: PrintableCloseShiftReportData,
   autoPrint = true
 ): boolean {
   const diag = buildShiftDiagnostics(data)
+  const summary = resolveSummaryRecord(data)
   const generatedAt = new Date().toLocaleString("en-KE", {
     timeZone: "Africa/Nairobi",
     dateStyle: "medium",
@@ -201,29 +411,31 @@ export function openPrintableCloseShiftReport(
 
   const salesRows = (data.salesAnnex || []).slice(0, 120)
   const hasSales = salesRows.length > 0
+  const dateOut = data.closingTime ? fmtDateShort(data.closingTime) : summary.shiftDate
 
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>Close Shift Audit Report · #${escapeHtml(data.pumpShiftId)} · ${escapeHtml(data.stationName)}</title>
+<title>Shift Summary Report · ${escapeHtml(summary.attendantName)} · ${escapeHtml(summary.shiftDate)} · ${escapeHtml(summary.stationName)}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
     background: #eef2ff;
     color: #0f172a;
-    padding: 20px;
-    font-size: 11.5px;
-    line-height: 1.45;
+    padding: 18px;
+    font-size: 11px;
+    line-height: 1.4;
   }
   .toolbar {
-    max-width: 980px;
+    max-width: 960px;
     margin: 0 auto 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 10px;
     background: #ffffff;
     border: 1px solid #cbd5e1;
     border-radius: 14px;
@@ -233,157 +445,287 @@ export function openPrintableCloseShiftReport(
   .toolbar button {
     border: none;
     border-radius: 10px;
-    padding: 8px 16px;
+    padding: 8px 14px;
     font-weight: 800;
-    font-size: 12px;
+    font-size: 11.5px;
     cursor: pointer;
   }
   .btn-print { background: linear-gradient(135deg, #059669, #2563eb); color: #fff; }
+  .btn-toggle { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe !important; }
   .btn-close { background: #f1f5f9; color: #334155; }
-  .sheet {
-    max-width: 980px;
-    margin: 0 auto;
+
+  /* PAGE 1: OFFICIAL ATTENDANT SHIFT SUMMARY REPORT SHEET */
+  .summary-sheet {
+    max-width: 960px;
+    margin: 0 auto 20px;
     background: #ffffff;
-    border-radius: 18px;
-    border: 1px solid #e2e8f0;
-    overflow: hidden;
-    box-shadow: 0 12px 40px rgba(15, 35, 95, 0.12);
-  }
-  .banner {
-    background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #059669 100%);
-    color: #ffffff;
+    border-radius: 12px;
+    border: 1.5px solid #334155;
     padding: 22px 26px;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
+    box-shadow: 0 12px 36px rgba(15, 35, 95, 0.12);
   }
-  .brand-kicker {
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    font-weight: 800;
-    color: #a7f3d0;
-    text-transform: uppercase;
-    margin-bottom: 4px;
+  .sr-header {
+    border-bottom: 2px solid #0f172a;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
   }
-  .banner h1 { font-size: 20px; font-weight: 900; letter-spacing: -0.02em; }
-  .banner p { font-size: 11.5px; color: #e2e8f0; margin-top: 3px; }
-  .verdict-pill {
-    padding: 6px 12px;
-    border-radius: 999px;
-    font-size: 10px;
-    font-weight: 900;
-    letter-spacing: 0.05em;
-    border: 1px solid;
-    display: inline-block;
-    text-transform: uppercase;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-  .body { padding: 20px 26px; display: flex; flex-direction: column; gap: 16px; }
-  .meta-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 10px;
-  }
-  .meta-box {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 9px 11px;
-  }
-  .meta-box .k { font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #64748b; }
-  .meta-box .v { font-size: 12.5px; font-weight: 900; color: #0f172a; margin-top: 2px; }
-  .meta-box .s { font-size: 10px; color: #475569; margin-top: 1px; }
-  .kpi-strip {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 10px;
-  }
-  .kpi {
-    border-radius: 12px;
-    padding: 10px 12px;
-    border: 1px solid #e2e8f0;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-  .kpi.blue { background: #eff6ff; border-color: #bfdbfe; }
-  .kpi.green { background: #ecfdf5; border-color: #a7f3d0; }
-  .kpi.purple { background: #f5f3ff; border-color: #ddd6fe; }
-  .kpi.amber { background: #fffbeb; border-color: #fde68a; }
-  .kpi.rose { background: #fff1f2; border-color: #fecdd3; }
-  .kpi .lbl { font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #475569; }
-  .kpi .val { font-size: 15px; font-weight: 900; font-family: ui-monospace, monospace; margin-top: 3px; color: #0f172a; }
-  .kpi .sub { font-size: 9.5px; color: #64748b; margin-top: 2px; }
-  .section-title {
-    font-size: 11px;
-    font-weight: 900;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: #1e293b;
-    padding-bottom: 5px;
-    border-bottom: 2px solid #e2e8f0;
-    margin-bottom: 8px;
+  .sr-station-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
-  }
-  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  th {
-    background: #f1f5f9;
-    color: #334155;
-    font-size: 9.5px;
-    font-weight: 800;
+    font-size: 10px;
+    color: #475569;
+    font-weight: 700;
     text-transform: uppercase;
-    padding: 7px 9px;
-    text-align: left;
-    border-bottom: 1px solid #cbd5e1;
+    letter-spacing: 0.05em;
+    margin-bottom: 4px;
+  }
+  .sr-title {
+    text-align: center;
+    font-size: 17px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    text-decoration: underline;
+    color: #0f172a;
+    margin-bottom: 8px;
+  }
+  .sr-meta-line {
+    display: grid;
+    grid-template-columns: 1.4fr 0.9fr 0.9fr 0.9fr;
+    gap: 10px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 11px;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  td { padding: 6.5px 9px; border-bottom: 1px solid #f1f5f9; }
-  .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
-  .total-row td { background: #f8fafc; font-weight: 900; border-top: 2px solid #cbd5e1; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .insight-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .insight {
-    border-radius: 10px;
-    padding: 9px 11px;
+  .sr-meta-line span { color: #475569; font-weight: 700; text-transform: uppercase; font-size: 9.5px; margin-right: 4px; }
+  .sr-meta-line strong { color: #0f172a; font-weight: 900; font-size: 11.5px; }
+
+  .products-wrap {
+    margin-bottom: 12px;
+  }
+  .product-group {
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    margin-bottom: 8px;
+    overflow: hidden;
+  }
+  .product-head {
+    background: #0f172a;
+    color: #ffffff;
+    padding: 5px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10.5px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .product-sub { font-size: 9.5px; color: #cbd5e1; font-family: ui-monospace, monospace; }
+  .nozzle-list { padding: 4px 10px; }
+  .nozzle-row {
+    display: grid;
+    grid-template-columns: 1.25fr 1.05fr 1.05fr 0.95fr 0.8fr 1fr;
+    gap: 8px;
+    padding: 5px 2px;
+    border-bottom: 1px dashed #cbd5e1;
+    align-items: center;
+    font-size: 10.5px;
+  }
+  .nozzle-row:last-child { border-bottom: none; }
+  .nz-name { font-weight: 800; color: #0f172a; }
+  .nz-field { font-family: ui-monospace, monospace; white-space: nowrap; }
+  .nz-field span { font-family: 'Inter', sans-serif; font-size: 9px; font-weight: 800; color: #64748b; }
+  .nz-total { text-align: right; color: #047857; font-size: 11px; }
+  .fuel-total-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #ecfdf5;
+    border: 1.5px solid #059669;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 11px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .fuel-total-amount strong { font-size: 13px; color: #065f46; font-family: ui-monospace, monospace; }
+
+  .sheet-block { margin-bottom: 10px; }
+  .block-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 3px;
+  }
+  .block-title { font-size: 11px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; color: #0f172a; }
+  .block-total { font-size: 10.5px; color: #334155; font-family: ui-monospace, monospace; }
+  .grid-table { width: 100%; border-collapse: collapse; border: 1.5px solid #334155; }
+  .grid-table th {
+    background: #f1f5f9;
+    color: #0f172a;
+    font-size: 9.5px;
+    font-weight: 900;
+    padding: 4px 7px;
+    border: 1px solid #64748b;
+    text-align: left;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .grid-table td {
+    padding: 4px 7px;
+    border: 1px solid #94a3b8;
+    font-size: 10.5px;
+    height: 21px;
+  }
+  .col-qty, .cell-qty { width: 7%; text-align: center; font-family: ui-monospace, monospace; font-weight: 700; }
+  .col-item, .cell-item { width: 28%; }
+  .col-amt, .cell-amt { width: 15%; text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
+  .cell-split { border-left: 2px solid #334155 !important; }
+
+  .rtt-expected-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    background: #eff6ff;
+    border: 1.5px solid #1d4ed8;
+    border-radius: 8px;
+    padding: 8px 14px;
+    margin: 10px 0 12px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .rtt-box { font-size: 11px; font-weight: 800; color: #9a3412; }
+  .rtt-box span { font-family: ui-monospace, monospace; background: #ffedd5; border: 1px solid #fdba74; padding: 2px 8px; border-radius: 6px; margin-left: 6px; }
+  .expected-box { text-align: right; }
+  .expected-box .lbl { font-size: 10px; font-weight: 800; text-transform: uppercase; color: #1e3a8a; }
+  .expected-box .val { font-size: 16px; font-weight: 900; font-family: ui-monospace, monospace; color: #0f172a; }
+  .expected-box .sub { font-size: 9px; color: #475569; }
+
+  .payments-panel {
+    border: 1.5px solid #334155;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+  }
+  .pay-title {
+    font-size: 11.5px;
+    font-weight: 900;
+    text-decoration: underline;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  .pay-row {
+    display: grid;
+    grid-template-columns: 125px 1fr 180px;
+    gap: 10px;
+    padding: 4.5px 0;
+    border-bottom: 1px dotted #94a3b8;
+    align-items: center;
+    font-size: 11px;
+  }
+  .pay-row:last-child { border-bottom: none; }
+  .pay-label { font-weight: 800; color: #1e293b; }
+  .pay-detail { font-family: ui-monospace, monospace; color: #334155; }
+  .pay-total { text-align: right; font-family: ui-monospace, monospace; font-weight: 900; color: #0f172a; }
+  .pay-actual-bar {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 2px solid #0f172a;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .actual-pill { font-size: 13px; font-weight: 900; font-family: ui-monospace, monospace; color: #0f172a; }
+  .var-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 900;
+    font-family: ui-monospace, monospace;
     border: 1px solid;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
+
+  .signoff-lines {
+    border-top: 1.5px solid #cbd5e1;
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 10.5px;
+  }
+  .sign-row {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr 0.8fr 0.8fr;
+    gap: 10px;
+    align-items: end;
+  }
+  .sign-field { border-bottom: 1px dotted #475569; padding-bottom: 2px; }
+  .sign-field span { font-weight: 800; color: #334155; margin-right: 4px; }
+
+  /* PAGE 2: EXECUTIVE AUDIT & POS ANNEX (OPTIONAL TOGGLE) */
+  .annex-sheet {
+    max-width: 960px;
+    margin: 0 auto;
+    background: #ffffff;
+    border-radius: 14px;
+    border: 1px solid #cbd5e1;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(15, 35, 95, 0.08);
+  }
+  .annex-hidden { display: none; }
+  .banner {
+    background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #059669 100%);
+    color: #ffffff;
+    padding: 16px 22px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .banner h2 { font-size: 16px; font-weight: 900; }
+  .banner p { font-size: 10.5px; color: #e2e8f0; margin-top: 2px; }
+  .verdict-pill {
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 900;
+    border: 1px solid;
+    text-transform: uppercase;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .annex-body { padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; }
+  .insight-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .insight { border-radius: 9px; padding: 8px 10px; border: 1px solid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .insight.ok { background: #f0fdf4; border-color: #bbf7d0; }
   .insight.warn { background: #fffbeb; border-color: #fde68a; }
   .insight.alert { background: #fef2f2; border-color: #fecaca; }
-  .insight strong { font-size: 11px; display: block; margin-bottom: 2px; }
-  .insight span { font-size: 10.2px; color: #334155; }
-  .notes-box {
-    background: #f8fafc;
-    border: 1px dashed #cbd5e1;
-    border-radius: 12px;
-    padding: 10px 14px;
-    font-size: 11px;
-  }
-  .sign-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 10px; }
-  .sign-box { border-top: 1.5px solid #475569; padding-top: 6px; }
-  .sign-box .role { font-size: 10px; font-weight: 800; color: #0f172a; }
-  .sign-box .name { font-size: 9.5px; color: #64748b; }
-  .footer-bar {
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
-    padding: 9px 26px;
-    display: flex;
-    justify-content: space-between;
-    font-size: 9.5px;
-    color: #64748b;
-  }
+  .insight strong { font-size: 10.5px; display: block; margin-bottom: 2px; }
+  .insight span { font-size: 9.8px; color: #334155; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  table.audit-tbl { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  table.audit-tbl th { background: #f1f5f9; color: #334155; font-size: 9px; font-weight: 800; text-transform: uppercase; padding: 6px 8px; text-align: left; border-bottom: 1px solid #cbd5e1; }
+  table.audit-tbl td { padding: 5px 8px; border-bottom: 1px solid #f1f5f9; }
+  .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
+  .total-row td { background: #f8fafc; font-weight: 900; border-top: 2px solid #cbd5e1; }
+  .section-title { font-size: 10.5px; font-weight: 900; text-transform: uppercase; color: #1e293b; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 6px; display: flex; justify-content: space-between; }
+
   @media print {
+    @page { size: A4 portrait; margin: 9mm; }
     body { background: #ffffff; padding: 0; }
     .toolbar { display: none !important; }
-    .sheet { box-shadow: none; border: none; border-radius: 0; max-width: 100%; }
+    .summary-sheet, .annex-sheet { box-shadow: none; max-width: 100%; margin: 0 0 10px 0; }
     .break-avoid { break-inside: avoid; page-break-inside: avoid; }
     .page-break { page-break-before: always; }
   }
@@ -392,125 +734,149 @@ export function openPrintableCloseShiftReport(
 <body>
   <div class="toolbar">
     <div>
-      <strong>Close Shift Audit Report Ready · Shift #${escapeHtml(data.pumpShiftId)}</strong>
-      <span style="color:#64748b;font-size:11px;margin-left:8px;">Print or choose "Save as PDF" in your print dialog</span>
+      <strong>Attendant Shift Summary Report Ready · ${escapeHtml(summary.attendantName)} (${summary.nozzles.length} Nozzle${summary.nozzles.length === 1 ? "" : "s"})</strong>
+      <span style="color:#64748b;font-size:11px;margin-left:8px;">Print A4 Sheet or Save PDF</span>
     </div>
-    <div style="display:flex;gap:8px;">
-      <button type="button" class="btn-print" onclick="window.print()">Print / Save PDF Report</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn-toggle" onclick="toggleAnnex()" id="toggle-annex-btn">Include Tank &amp; POS Annex (Page 2)</button>
+      <button type="button" class="btn-print" onclick="window.print()">Print / Save PDF</button>
       <button type="button" class="btn-close" onclick="window.close()">Close</button>
     </div>
   </div>
 
-  <div class="sheet">
-    <!-- Banner -->
-    <div class="banner">
-      <div>
-        <div class="brand-kicker">ALPHA ENERGY PETROLEUM · EXECUTIVE SHIFT CLOSE AUDIT REPORT</div>
-        <h1>${escapeHtml(data.stationName)}${data.stationCode ? ` (${escapeHtml(data.stationCode)})` : ""} · ${escapeHtml(data.pumpName)}</h1>
-        <p>${escapeHtml(data.fuelName)} (${data.exactFuelPrice > 0 ? `${formatExactPrice(data.exactFuelPrice)}/L` : "Rate N/A"}) · ${escapeHtml(data.shiftWindow)} · Attendant: <strong>${escapeHtml(data.attendantName)}</strong></p>
+  <!-- PAGE 1: EXACT ATTENDANT SHIFT SUMMARY REPORT SHEET -->
+  <div class="summary-sheet">
+    <div class="sr-header">
+      <div class="sr-station-row">
+        <span>${escapeHtml(summary.stationName)}${summary.stationCode ? ` (${escapeHtml(summary.stationCode)})` : ""}</span>
+        <span>${data.isClosed ? "FINAL SHIFT HANDOVER" : "SHIFT SUMMARY PREVIEW"} · REF #${escapeHtml(summary.pumpShiftIds.join(","))}</span>
       </div>
-      <div style="text-align:right;">
-        <span class="verdict-pill" style="background:${diag.verdict.bg};color:${diag.verdict.tone};border-color:${diag.verdict.border};">
-          ${escapeHtml(diag.verdict.label)}
-        </span>
-        <div style="margin-top:8px;font-size:11px;color:#e2e8f0;">
-          <div>Shift Ref: <strong style="color:#fff;">#${escapeHtml(data.pumpShiftId)}</strong> · ${data.isClosed ? "FINAL CLOSED" : "DRAFT AUDIT"}</div>
-          <div>Generated: ${escapeHtml(generatedAt)} EAT</div>
+      <div class="sr-title">SHIFT SUMMARY REPORT</div>
+      <div class="sr-meta-line">
+        <div><span>Attendant:</span><strong>${escapeHtml(summary.attendantName)}</strong></div>
+        <div><span>Date:</span><strong>${escapeHtml(summary.shiftDate)}</strong></div>
+        <div><span>SHIFT:</span><strong>${escapeHtml(summary.shiftWindow)}</strong></div>
+        <div><span>TIME IN:</span><strong>${escapeHtml(summary.timeIn)}</strong></div>
+      </div>
+    </div>
+
+    <!-- PRODUCTS & NOZZLES -->
+    ${renderProductsSection(summary)}
+
+    <!-- LUBES & GASES TABLES -->
+    ${renderTwoPairTable(summary.lubesLines, 4, summary.lubesTotal, "LUBES")}
+    ${renderTwoPairTable(summary.gasesLines, 3, summary.gasesTotal, "GASES")}
+
+    <!-- RTT & EXPECTED TOTAL SALES -->
+    <div class="rtt-expected-row break-avoid">
+      <div class="rtt-box">
+        RTT (Return To Tank):
+        <span>${escapeHtml(fmtPlainNum(summary.rttLiters, 2))} LTRS &nbsp;=&nbsp; −KES ${escapeHtml(fmtMoneyVal(summary.rttAmount))}</span>
+      </div>
+      <div class="expected-box">
+        <div class="lbl">Expected Total Sales</div>
+        <div class="val">KES ${escapeHtml(fmtMoneyVal(summary.expectedTotalSales))}</div>
+        <div class="sub">Fuel (${escapeHtml(fmtMoneyVal(summary.fuelTotal))}) + Lubes (${escapeHtml(fmtMoneyVal(summary.lubesTotal))}) + Gases (${escapeHtml(fmtMoneyVal(summary.gasesTotal))}) − RTT (${escapeHtml(fmtMoneyVal(summary.rttAmount))})</div>
+      </div>
+    </div>
+
+    <!-- PAYMENTS -->
+    <div class="payments-panel break-avoid">
+      <div class="pay-title">Payments</div>
+      <div class="pay-row">
+        <span class="pay-label">Invoices Total</span>
+        <span class="pay-detail">Credit / Fleet Customer Invoices</span>
+        <span class="pay-total">KES ${escapeHtml(fmtMoneyVal(summary.invoicesTotal))}</span>
+      </div>
+      <div class="pay-row">
+        <span class="pay-label">M-pesa Total</span>
+        <span class="pay-detail">Safaricom Till / C2B / Express</span>
+        <span class="pay-total">KES ${escapeHtml(fmtMoneyVal(summary.mpesaTotal))}</span>
+      </div>
+      <div class="pay-row">
+        <span class="pay-label">Visa</span>
+        <span class="pay-detail">${escapeHtml(summary.visaDetail || "Card Terminal Batch")}</span>
+        <span class="pay-total">Total: KES ${escapeHtml(fmtMoneyVal(summary.visaTotal))}</span>
+      </div>
+      <div class="pay-row">
+        <span class="pay-label">Expenses</span>
+        <span class="pay-detail">${escapeHtml(summary.expensesDetail || "Approved Petty Cash Vouchers")}</span>
+        <span class="pay-total">Total: KES ${escapeHtml(fmtMoneyVal(summary.expensesTotal))}</span>
+      </div>
+      <div class="pay-row">
+        <span class="pay-label">Cash - Coins / Notes</span>
+        <span class="pay-detail">Coins: <strong>${escapeHtml(fmtMoneyVal(summary.cashCoins))}</strong> &nbsp;|&nbsp; Notes: <strong>${escapeHtml(fmtMoneyVal(summary.cashNotes))}</strong></span>
+        <span class="pay-total">Total: KES ${escapeHtml(fmtMoneyVal(summary.cashTotal))}</span>
+      </div>
+
+      <div class="pay-actual-bar">
+        <span style="font-size:10px;color:#475569;font-weight:700;">Invoices + M-Pesa + Visa + Expenses + Cash</span>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span class="actual-pill">Actual Total sales: KES ${escapeHtml(fmtMoneyVal(summary.actualTotalSales))}</span>
+          <span class="var-pill" style="background:${summary.variance < -0.5 ? "#fee2e2" : summary.variance > 0.5 ? "#eff6ff" : "#dcfce7"};color:${summary.variance < -0.5 ? "#b91c1c" : summary.variance > 0.5 ? "#1d4ed8" : "#15803d"};border-color:${summary.variance < -0.5 ? "#fca5a5" : summary.variance > 0.5 ? "#93c5fd" : "#86efac"};">
+            ${summary.variance >= 0 ? "+" : ""}${escapeHtml(fmtMoneyVal(summary.variance))} ${summary.variance < -0.5 ? "SHORT" : summary.variance > 0.5 ? "OVER" : "BALANCED"}
+          </span>
         </div>
       </div>
     </div>
 
-    <div class="body">
-      <!-- Shift Metadata -->
-      <div class="meta-grid break-avoid">
-        <div class="meta-box">
-          <div class="k">Shift Opened</div>
-          <div class="v">${escapeHtml(formatDateTime(data.openingTime))}</div>
-          <div class="s">Open Float: ${escapeHtml(formatCurrency(data.openingCashFloat))}</div>
-        </div>
-        <div class="meta-box">
-          <div class="k">Shift Closed</div>
-          <div class="v">${escapeHtml(data.closingTime ? formatDateTime(data.closingTime) : "Live Handover Draft")}</div>
-          <div class="s">Close Float: ${escapeHtml(formatCurrency(data.closingCashFloat))}</div>
-        </div>
-        <div class="meta-box">
-          <div class="k">Elapsed &amp; Velocity</div>
-          <div class="v">${escapeHtml(diag.durationLabel)}</div>
-          <div class="s">${diag.throughputLph.toFixed(1)} L/hr avg flow</div>
-        </div>
-        <div class="meta-box">
-          <div class="k">POS Tickets Linked</div>
-          <div class="v">${data.posSalesCount} Sale(s)</div>
-          <div class="s">Avg Ticket: ${escapeHtml(formatCurrency(diag.avgTicketKes))}</div>
-        </div>
+    <!-- SIGN-OFF FOOTER -->
+    <div class="signoff-lines break-avoid">
+      <div class="sign-row">
+        <div class="sign-field"><span>Attendant Name:</span> ${escapeHtml(summary.attendantName)}</div>
+        <div class="sign-field"><span>Sign:</span></div>
+        <div class="sign-field"><span>Date:</span> ${escapeHtml(dateOut)}</div>
+        <div class="sign-field"><span>Time out:</span> ${escapeHtml(summary.timeOut || fmtTimeShort(data.closingTime))}</div>
       </div>
-
-      <!-- 5 Financial & Volume Executive KPI Strip -->
-      <div class="kpi-strip break-avoid">
-        <div class="kpi blue">
-          <div class="lbl">Volume Dispensed</div>
-          <div class="val">${data.meterSoldLiters.toFixed(2)} L</div>
-          <div class="sub">POS: ${data.posRecordedLiters.toFixed(2)} L</div>
-        </div>
-        <div class="kpi purple">
-          <div class="lbl">Total Pump Sales</div>
-          <div class="val">${escapeHtml(formatExactPrice(data.declaredTotalSales))}</div>
-          <div class="sub">Meter Val: ${escapeHtml(formatCurrency(diag.meterTheoreticalValue))}</div>
-        </div>
-        <div class="kpi green">
-          <div class="lbl">M-Pesa + Credit</div>
-          <div class="val">${escapeHtml(formatCurrency(data.mpesaSales + data.creditSales))}</div>
-          <div class="sub">M-Pesa ${diag.mpesaSharePct}% · Credit ${escapeHtml(formatCurrency(data.creditSales))}</div>
-        </div>
-        <div class="kpi amber">
-          <div class="lbl">Expected vs Handed</div>
-          <div class="val">${escapeHtml(formatExactPrice(data.actualCashCollected))}</div>
-          <div class="sub">Expected: ${escapeHtml(formatExactPrice(data.expectedCashSales))}</div>
-        </div>
-        <div class="kpi ${data.cashVariance < -0.5 ? "rose" : data.cashVariance > 0.5 ? "blue" : "green"}">
-          <div class="lbl">Net Cash Variance</div>
-          <div class="val">${escapeHtml(formatExactPrice(data.cashVariance, { signed: true }))}</div>
-          <div class="sub">${data.cashVariance < -0.5 ? "Cash Shortage" : data.cashVariance > 0.5 ? "Cash Surplus" : "Balanced"}</div>
-        </div>
+      <div class="sign-field" style="padding-top:4px;">
+        <span>Remarks/Variance:</span> ${escapeHtml(summary.remarks || stripOpeningAuditTag(data.handoverNotes) || "")}
       </div>
+      <div class="sign-row" style="grid-template-columns: 1.5fr 1fr 1fr;">
+        <div class="sign-field"><span>Checked By:</span> ${escapeHtml(summary.checkedBy || "")}</div>
+        <div class="sign-field"><span>Sign:</span></div>
+        <div class="sign-field"><span>Date:</span> ${escapeHtml(dateOut)}</div>
+      </div>
+    </div>
+  </div>
 
-      <!-- Intelligent Audit Diagnostics -->
-      <div class="break-avoid">
-        <div class="section-title">
-          <span>Intelligent Shift Audit &amp; Anomaly Diagnostics</span>
-          <span style="color:#64748b;font-weight:700;">Automated Telemetry Check</span>
-        </div>
-        <div class="insight-grid">
-          ${diag.insights
-            .map(
-              (ins) => `<div class="insight ${ins.level}">
+  <!-- OPTIONAL PAGE 2: TANK DIP & ITEMIZED POS ANNEX -->
+  <div id="annex-page" class="annex-sheet page-break annex-hidden">
+    <div class="banner">
+      <div>
+        <h2>TECHNICAL TANK DIPSTICK &amp; POS SALES ANNEX</h2>
+        <p>${escapeHtml(data.stationName)} · ${escapeHtml(data.pumpName)} (${escapeHtml(data.fuelName)}) · Printed ${escapeHtml(generatedAt)} EAT</p>
+      </div>
+      <span class="verdict-pill" style="background:${diag.verdict.bg};color:${diag.verdict.tone};border-color:${diag.verdict.border};">
+        ${escapeHtml(diag.verdict.label)}
+      </span>
+    </div>
+
+    <div class="annex-body">
+      <div class="insight-grid break-avoid">
+        ${diag.insights
+          .map(
+            (ins) => `<div class="insight ${ins.level}">
               <strong>${escapeHtml(ins.title)}</strong>
               <span>${escapeHtml(ins.detail)}</span>
             </div>`
-            )
-            .join("")}
-        </div>
+          )
+          .join("")}
       </div>
 
-      <!-- Dual Side-by-Side Reconciliation Tables -->
       <div class="two-col break-avoid">
         <div>
-          <div class="section-title"><span>1. Nozzle Meter &amp; Tank Dip Reconciliation</span></div>
-          <table>
-            <thead>
-              <tr><th>Metric</th><th class="num">Value</th><th class="num">Audit / Note</th></tr>
-            </thead>
+          <div class="section-title"><span>1. Underground Tank &amp; Dip Reconciliation</span></div>
+          <table class="audit-tbl">
+            <thead><tr><th>Metric</th><th class="num">Value</th><th class="num">Note</th></tr></thead>
             <tbody>
-              <tr><td>Opening Meter Reading</td><td class="num">${data.openingMeter.toFixed(2)} L</td><td class="num">${data.openMeterAuditDiff !== undefined ? `Open Δ ${data.openMeterAuditDiff.toFixed(2)} L` : "Baseline"}</td></tr>
-              <tr><td>Physical Closing Meter</td><td class="num">${data.closingMeter.toFixed(2)} L</td><td class="num">${data.autoExpectedClosingMeter !== undefined ? `Auto ${data.autoExpectedClosingMeter.toFixed(2)} L` : "—"}</td></tr>
-              <tr class="total-row"><td>Total Meter Dispensed</td><td class="num">${data.meterSoldLiters.toFixed(2)} L</td><td class="num">vs POS ${diag.meterVsPosDiff >= 0 ? "+" : ""}${diag.meterVsPosDiff.toFixed(2)} L</td></tr>
-              <tr><td>Opening Tank Dipstick</td><td class="num">${data.openingDipstick.toLocaleString()} L</td><td class="num">${data.openDipAuditDiff !== undefined ? `Open Δ ${data.openDipAuditDiff.toFixed(2)} L` : "Stock Open"}</td></tr>
-              <tr><td>+ Mid-Shift Tank Refills</td><td class="num">+${data.midShiftRefillsLiters.toLocaleString()} L</td><td class="num">${escapeHtml((data.midShiftRefillCodes || []).join(", ") || "None")}</td></tr>
-              <tr><td>= Expected Closing Dip</td><td class="num">${data.expectedClosingDipstick.toLocaleString()} L</td><td class="num">Book Closing</td></tr>
+              <tr><td>Opening Dipstick</td><td class="num">${data.openingDipstick.toLocaleString()} L</td><td class="num">${data.openDipAuditDiff !== undefined ? `Δ ${data.openDipAuditDiff.toFixed(2)} L` : "Open"}</td></tr>
+              <tr><td>+ Mid-Shift Refills</td><td class="num">+${data.midShiftRefillsLiters.toLocaleString()} L</td><td class="num">${escapeHtml((data.midShiftRefillCodes || []).join(", ") || "None")}</td></tr>
+              <tr><td>− Meter Dispensed (Combined)</td><td class="num">−${data.meterSoldLiters.toFixed(2)} L</td><td class="num">POS ${data.posRecordedLiters.toFixed(2)} L</td></tr>
+              <tr><td>= Expected Closing Dip</td><td class="num">${data.expectedClosingDipstick.toLocaleString()} L</td><td class="num">Book</td></tr>
               <tr><td>Physical Closing Dipstick</td><td class="num">${data.closingDipstick > 0 ? `${data.closingDipstick.toLocaleString()} L` : "Not Taken"}</td><td class="num">Wet Dip</td></tr>
               <tr class="total-row">
                 <td>Tank Variance (Phys − Book)</td>
-                <td class="num" style="color:${data.tankVarianceLiters < -5 ? "#dc2626" : "#059669"};">${data.closingDipstick > 0 ? `${data.tankVarianceLiters >= 0 ? "+" : ""}${data.tankVarianceLiters.toFixed(2)} L` : "—"}</td>
+                <td class="num">${data.closingDipstick > 0 ? `${data.tankVarianceLiters >= 0 ? "+" : ""}${data.tankVarianceLiters.toFixed(2)} L` : "—"}</td>
                 <td class="num">${data.closingDipstick > 0 ? escapeHtml(formatExactPrice(data.tankVarianceKes, { signed: true })) : "—"}</td>
               </tr>
             </tbody>
@@ -518,24 +884,18 @@ export function openPrintableCloseShiftReport(
         </div>
 
         <div>
-          <div class="section-title"><span>2. Financial Tender &amp; Cash Waterfall</span></div>
-          <table>
-            <thead>
-              <tr><th>Settlement Channel / Item</th><th class="num">Amount (KES)</th><th class="num">Share / Remark</th></tr>
-            </thead>
+          <div class="section-title"><span>2. Digital &amp; POS Verification</span></div>
+          <table class="audit-tbl">
+            <thead><tr><th>Channel</th><th class="num">System POS</th><th class="num">Declared Sheet</th></tr></thead>
             <tbody>
-              <tr><td>Meter Revenue (L × Exact Price)</td><td class="num">${escapeHtml(formatExactPrice(diag.meterTheoreticalValue))}</td><td class="num">@ ${escapeHtml(formatExactPrice(data.exactFuelPrice))}/L</td></tr>
-              <tr><td>Declared Total Pump Sales</td><td class="num">${escapeHtml(formatExactPrice(data.declaredTotalSales))}</td><td class="num">Spread ${escapeHtml(formatExactPrice(diag.revenueGap, { signed: true }))}</td></tr>
-              <tr><td>System POS Sales (${data.posSalesCount} tx)</td><td class="num">${escapeHtml(formatExactPrice(data.posTotalAmount))}</td><td class="num">${data.posRecordedLiters.toFixed(2)} L</td></tr>
-              <tr><td>Less: M-Pesa Digital Collections</td><td class="num" style="color:#059669;">−${escapeHtml(formatExactPrice(data.mpesaSales))}</td><td class="num">${diag.mpesaSharePct}% Digital</td></tr>
-              <tr><td>Less: Fleet / Corporate Credit</td><td class="num" style="color:#7c3aed;">−${escapeHtml(formatExactPrice(data.creditSales))}</td><td class="num">Credit Account</td></tr>
-              <tr><td>Less: Authorized Shift Expenses</td><td class="num" style="color:#dc2626;">−${escapeHtml(formatExactPrice(data.shiftExpenses))}</td><td class="num">Petty Outflow</td></tr>
-              <tr class="total-row"><td>Expected Physical Cash Sales</td><td class="num">${escapeHtml(formatExactPrice(data.expectedCashSales))}</td><td class="num">POS Cash: ${escapeHtml(formatCurrency(data.posCashSales))}</td></tr>
-              <tr><td>Actual Physical Cash Handed In</td><td class="num" style="color:#1d4ed8;">${escapeHtml(formatExactPrice(data.actualCashCollected))}</td><td class="num">Counted Drawer</td></tr>
+              <tr><td>POS Transactions</td><td class="num">${data.posSalesCount} tx</td><td class="num">${data.posRecordedLiters.toFixed(2)} L</td></tr>
+              <tr><td>POS Total Fuel Value</td><td class="num">${escapeHtml(formatExactPrice(data.posTotalAmount))}</td><td class="num">${escapeHtml(formatExactPrice(summary.fuelTotal))}</td></tr>
+              <tr><td>M-Pesa Collections</td><td class="num">${escapeHtml(formatExactPrice(data.mpesaSales))}</td><td class="num">${escapeHtml(formatExactPrice(summary.mpesaTotal))}</td></tr>
+              <tr><td>Credit / Invoices</td><td class="num">${escapeHtml(formatExactPrice(data.creditSales))}</td><td class="num">${escapeHtml(formatExactPrice(summary.invoicesTotal))}</td></tr>
               <tr class="total-row">
-                <td>Final Handover Cash Variance</td>
-                <td class="num" style="color:${data.cashVariance < -0.5 ? "#dc2626" : data.cashVariance > 0.5 ? "#1d4ed8" : "#059669"};">${escapeHtml(formatExactPrice(data.cashVariance, { signed: true }))}</td>
-                <td class="num">${data.cashVariance < -0.5 ? "SHORTAGE" : data.cashVariance > 0.5 ? "SURPLUS" : "EXACT"}</td>
+                <td>Elapsed Shift Duration</td>
+                <td class="num">${escapeHtml(diag.durationLabel)}</td>
+                <td class="num">${diag.throughputLph.toFixed(1)} L/hr</td>
               </tr>
             </tbody>
           </table>
@@ -543,33 +903,14 @@ export function openPrintableCloseShiftReport(
       </div>
 
       ${
-        data.handoverNotes
-          ? `<div class="notes-box break-avoid">
-              <strong>Attendant Handover Observations &amp; Variance Notes:</strong>
-              <p style="margin-top:4px;color:#334155;">${escapeHtml(data.handoverNotes)}</p>
-            </div>`
-          : ""
-      }
-
-      ${
         hasSales
           ? `<div class="break-avoid">
               <div class="section-title">
-                <span>3. Itemized POS Transactions &amp; M-Pesa Receipts Annex (${salesRows.length}${
-              (data.salesAnnex?.length || 0) > 120 ? "+" : ""
-            } Shown)</span>
-                <span style="color:#64748b;font-weight:700;">Verified Against DB Sales</span>
+                <span>3. Itemized POS Transactions &amp; M-Pesa Receipts (${salesRows.length}${(data.salesAnnex?.length || 0) > 120 ? "+" : ""})</span>
               </div>
-              <table>
+              <table class="audit-tbl">
                 <thead>
-                  <tr>
-                    <th>POS Receipt</th>
-                    <th>Time</th>
-                    <th>Method</th>
-                    <th>M-Pesa Code / Customer</th>
-                    <th class="num">Volume</th>
-                    <th class="num">Amount</th>
-                  </tr>
+                  <tr><th>Receipt</th><th>Time</th><th>Method</th><th>M-Pesa Code / Customer</th><th class="num">Volume</th><th class="num">Amount</th></tr>
                 </thead>
                 <tbody>
                   ${salesRows
@@ -598,38 +939,29 @@ export function openPrintableCloseShiftReport(
             </div>`
           : ""
       }
-
-      <!-- Formal Sign-Off -->
-      <div class="break-avoid">
-        <div class="section-title"><span>4. Formal Handover Sign-Off &amp; Verification</span></div>
-        <div class="sign-grid">
-          <div class="sign-box">
-            <div class="role">Outgoing Pump Attendant</div>
-            <div class="name">${escapeHtml(data.attendantName)} · Sig &amp; Date: ____________________</div>
-          </div>
-          <div class="sign-box">
-            <div class="role">Incoming Relieving Attendant</div>
-            <div class="name">Name &amp; Signature: ____________________________</div>
-          </div>
-          <div class="sign-box">
-            <div class="role">Station Manager / Auditor</div>
-            <div class="name">Verified By &amp; Stamp: _________________________</div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="footer-bar">
-      <span>Alpha Energy Forecourt Management System · Shift #${escapeHtml(data.pumpShiftId)}</span>
-      <span>Printed ${escapeHtml(generatedAt)} EAT</span>
     </div>
   </div>
 
-  ${autoPrint ? `<script>window.addEventListener('load', () => { setTimeout(() => { window.print(); }, 250); });</script>` : ""}
+  <script>
+    function toggleAnnex() {
+      var el = document.getElementById('annex-page');
+      var btn = document.getElementById('toggle-annex-btn');
+      if (!el || !btn) return;
+      var hidden = el.classList.contains('annex-hidden');
+      if (hidden) {
+        el.classList.remove('annex-hidden');
+        btn.textContent = 'Hide Tank & POS Annex (1 Page Only)';
+      } else {
+        el.classList.add('annex-hidden');
+        btn.textContent = 'Include Tank & POS Annex (Page 2)';
+      }
+    }
+    ${autoPrint ? "window.addEventListener('load', function() { setTimeout(function() { window.print(); }, 250); });" : ""}
+  </script>
 </body>
 </html>`
 
-  const win = window.open("", "_blank", "width=1050,height=860")
+  const win = window.open("", "_blank", "width=1050,height=880")
   if (!win) return false
   win.document.open()
   win.document.write(html)
@@ -637,9 +969,12 @@ export function openPrintableCloseShiftReport(
   return true
 }
 
-
 export interface PrintableShiftRecordLike {
   pump_shift_id: number
+  pump_id?: number
+  shift_id?: number
+  attendant_id?: number | null
+  station_id?: number | null
   is_closed: boolean
   opening_reading: number
   closing_reading?: number | null
@@ -667,33 +1002,364 @@ export interface PrintableShiftRecordLike {
 }
 
 /**
- * Shared helper used by ShiftDetailsModal, ShiftsPage, and ShiftHistoryPage:
- * fetches itemized POS sales for the given shift and opens the ultra printable Close Shift report.
+ * Shared helper used by ShiftDetailsModal, ShiftsPage, ShiftHistoryPage, and AttendantsPage:
+ * automatically replays saved [SHIFT_SUMMARY] multi-nozzle report OR aggregates sibling shifts + live Lubes/Gases for that attendant.
  */
 export async function printShiftAuditFromRecord(
   client: SupabaseClient | null,
-  shift: PrintableShiftRecordLike
+  shift: PrintableShiftRecordLike,
+  siblingShiftsHint?: PrintableShiftRecordLike[]
 ): Promise<boolean> {
   const openAudit = parseOpeningAuditNotes(shift.handover_notes)
   const closeAudit = parseClosingAuditNotes(shift.handover_notes)
+  let savedSummary = parseShiftSummaryNotes(shift.handover_notes)
   const cleanNote = stripOpeningAuditTag(shift.handover_notes)
 
-  let salesAnnex: PrintableShiftSaleItem[] = []
-  if (client) {
-    const { data } = await client
-      .from("sales")
+  // If this shift doesn't have a multi-nozzle summary yet and we have DB access, check siblings in the same shift window
+  let relatedShifts: PrintableShiftRecordLike[] = siblingShiftsHint && siblingShiftsHint.length > 0 ? siblingShiftsHint : [shift]
+  if (!savedSummary && client && shift.attendant_id && shift.station_id && relatedShifts.length === 1) {
+    const openMs = new Date(shift.opening_time).getTime()
+    const winStart = new Date(openMs - 3 * 3_600_000).toISOString()
+    const winEnd = new Date(openMs + 3 * 3_600_000).toISOString()
+    const { data: sibs } = await client
+      .from("pump_shifts")
       .select(
-        "sale_id_no, created_at, sale_time, payment_method, transaction_status, mpesa_receipt_number, customer_mobile_no, liters_sold, price_per_liter, amount, total_amount"
+        "*, pump:pumps(pump_name, fuel_type:fuel_types(fuel_name, color_code, price_per_liter)), shift:shifts(*), attendant:users_new(full_name), station:stations(station_name, station_code)"
       )
-      .eq("pump_shift_id", shift.pump_shift_id)
-      .order("created_at", { ascending: true })
-    salesAnnex = (data || []) as PrintableShiftSaleItem[]
+      .eq("attendant_id", shift.attendant_id)
+      .eq("station_id", shift.station_id)
+      .eq("shift_id", shift.shift_id || 0)
+      .eq("is_closed", shift.is_closed)
+      .gte("opening_time", winStart)
+      .lte("opening_time", winEnd)
+    if (sibs && sibs.length > 1) {
+      relatedShifts = sibs as PrintableShiftRecordLike[]
+      for (const s of relatedShifts) {
+        const parsed = parseShiftSummaryNotes(s.handover_notes)
+        if (parsed) {
+          savedSummary = parsed
+          break
+        }
+      }
+    }
   }
 
-  const validSales = salesAnnex.filter((s) => {
+  const targetShiftIds = savedSummary?.pumpShiftIds?.length
+    ? savedSummary.pumpShiftIds
+    : relatedShifts.map((s) => s.pump_shift_id)
+
+  let salesAnnex: PrintableShiftSaleItem[] = []
+  let rawSalesRows: Array<PrintableShiftSaleItem & { sale_id?: number; pump_shift_id?: number | null }> = []
+  let fetchedLubes: NonFuelLineItem[] = []
+  let fetchedGases: NonFuelLineItem[] = []
+  let fetchedExpenses: Array<{ amount: number; description?: string | null; category?: string | null }> = []
+
+  if (client) {
+    const earliestOpen = relatedShifts.reduce(
+      (min, s) => (new Date(s.opening_time).getTime() < new Date(min).getTime() ? s.opening_time : min),
+      shift.opening_time
+    )
+    const latestClose = shift.closing_time || new Date().toISOString()
+
+    const [salesByShiftRes, orphanSalesRes, lubesRes, gasesRes, expensesRes] = await Promise.all([
+      client
+        .from("sales")
+        .select(
+          "sale_id, pump_shift_id, sale_id_no, created_at, sale_time, payment_method, transaction_status, mpesa_receipt_number, customer_mobile_no, liters_sold, price_per_liter, amount, total_amount"
+        )
+        .in("pump_shift_id", targetShiftIds)
+        .order("created_at", { ascending: true }),
+      !savedSummary && shift.attendant_id && shift.station_id
+        ? client
+            .from("sales")
+            .select(
+              "sale_id, pump_shift_id, sale_id_no, created_at, sale_time, payment_method, transaction_status, mpesa_receipt_number, customer_mobile_no, liters_sold, price_per_liter, amount, total_amount"
+            )
+            .eq("attendant_id", shift.attendant_id)
+            .eq("station_id", shift.station_id)
+            .is("pump_shift_id", null)
+            .gte("created_at", earliestOpen)
+            .lte("created_at", latestClose)
+            .order("created_at", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      !savedSummary && shift.attendant_id
+        ? client
+            .from("lubricant_sales")
+            .select("quantity, total_amount, payment_method, lubricant:lubricants(lubricant_name)")
+            .eq("attendant_id", shift.attendant_id)
+            .gte("created_at", earliestOpen)
+            .lte("created_at", latestClose)
+        : Promise.resolve({ data: [] }),
+      !savedSummary && shift.attendant_id
+        ? client
+            .from("gas_sales")
+            .select("quantity, total_amount, payment_method, gas:gases(gas_name)")
+            .eq("attendant_id", shift.attendant_id)
+            .gte("created_at", earliestOpen)
+            .lte("created_at", latestClose)
+        : Promise.resolve({ data: [] }),
+      !savedSummary && shift.attendant_id
+        ? client
+            .from("expenses")
+            .select("amount, description, category")
+            .eq("created_by", shift.attendant_id)
+            .gte("created_at", earliestOpen)
+            .lte("created_at", latestClose)
+        : Promise.resolve({ data: [] }),
+    ])
+
+    const seenSaleIds = new Set<number>()
+    const combinedSales: Array<PrintableShiftSaleItem & { sale_id?: number; pump_shift_id?: number | null }> = []
+    for (const row of [...(salesByShiftRes.data || []), ...(orphanSalesRes.data || [])] as Array<
+      PrintableShiftSaleItem & { sale_id?: number; pump_shift_id?: number | null }
+    >) {
+      if (row.sale_id && seenSaleIds.has(row.sale_id)) continue
+      if (row.sale_id) seenSaleIds.add(row.sale_id)
+      combinedSales.push(row)
+    }
+    rawSalesRows = combinedSales
+    salesAnnex = combinedSales
+
+    if (!savedSummary) {
+      fetchedLubes = ((lubesRes.data || []) as Array<Record<string, unknown>>).map((row, idx) => {
+        const lubObj = row.lubricant as { lubricant_name?: string } | Array<{ lubricant_name?: string }> | null
+        const lubName = Array.isArray(lubObj) ? lubObj[0]?.lubricant_name : lubObj?.lubricant_name
+        return {
+          id: `db-lube-${idx}`,
+          qty: Number(row.quantity || 1),
+          item: lubName || "Lubricant",
+          amount: Number(row.total_amount || 0),
+          paymentMethod: String(row.payment_method || "cash"),
+          source: "db" as const,
+        }
+      })
+      fetchedGases = ((gasesRes.data || []) as Array<Record<string, unknown>>).map((row, idx) => {
+        const gasObj = row.gas as { gas_name?: string } | Array<{ gas_name?: string }> | null
+        const gasName = Array.isArray(gasObj) ? gasObj[0]?.gas_name : gasObj?.gas_name
+        return {
+          id: `db-gas-${idx}`,
+          qty: Number(row.quantity || 1),
+          item: gasName || "LPG Cylinder",
+          amount: Number(row.total_amount || 0),
+          paymentMethod: String(row.payment_method || "mpesa"),
+          source: "db" as const,
+        }
+      })
+      fetchedExpenses = ((expensesRes.data || []) as Array<Record<string, unknown>>).map((row) => ({
+        amount: Number(row.amount || 0),
+        description: row.description ? String(row.description) : null,
+        category: row.category ? String(row.category) : null,
+      }))
+    }
+  }
+
+  const validSales = rawSalesRows.filter((s) => {
     const st = (s.transaction_status || "").toUpperCase()
     return st !== "FAILED" && st !== "CANCELLED" && st !== "PENDING"
   })
+
+  // Always auto-construct a full DB-autofilled AttendantShiftSummaryRecord with Dual Nozzles (N1 & N2 per Pump) if no saved [SHIFT_SUMMARY] exists yet
+  let resolvedSummary: AttendantShiftSummaryRecord | null = savedSummary
+  if (!resolvedSummary) {
+    const nozzles: NozzleSummaryLine[] = relatedShifts.flatMap((s) => {
+      const price = Number(s.fuel_price_per_liter || s.pump?.fuel_type?.price_per_liter || 0)
+      const shiftSales = validSales.filter(
+        (v) => v.pump_shift_id === s.pump_shift_id || (!v.pump_shift_id && s.pump_shift_id === shift.pump_shift_id)
+      )
+      const posLiters = shiftSales.reduce((acc, v) => {
+        const ltrs = Number(v.liters_sold || 0)
+        if (ltrs > 0) return acc + ltrs
+        const amt = Number(v.total_amount ?? v.amount ?? 0)
+        const rate = Number(v.price_per_liter || price || 0)
+        return acc + (amt > 0 && rate > 0 ? amt / rate : 0)
+      }, 0)
+      const posAmt = shiftSales.reduce((acc, v) => acc + Number(v.total_amount ?? v.amount ?? 0), 0)
+
+      const configured = getNozzlesForPump(s.pump_id || 0, {
+        fuel_name: s.pump?.fuel_type?.fuel_name,
+        price_per_liter: price,
+        color_code: s.pump?.fuel_type?.color_code,
+      })
+      const [openN1, openN2] = resolvePumpDualNozzles({
+        pumpShiftId: s.pump_shift_id,
+        pumpId: s.pump_id || 0,
+        openingReading: Number(s.opening_reading || 0),
+        closingReading: s.closing_reading,
+        fuelPrice: price,
+        fuelName: s.pump?.fuel_type?.fuel_name,
+        handoverNotes: s.handover_notes,
+        configuredLabels: [configured[0].nozzleLabel, configured[1].nozzleLabel],
+        configuredFuelNames: [configured[0].fuelName, configured[1].fuelName],
+        configuredPrices: [configured[0].pricePerLiter, configured[1].pricePerLiter],
+      })
+      const shCloseAudit = parseClosingAuditNotes(s.handover_notes)
+      const clsN1 = shCloseAudit?.nozzles?.find((n) => n.nozzleNumber === 1) || shCloseAudit?.nozzles?.[0]
+      const clsN2 = shCloseAudit?.nozzles?.find((n) => n.nozzleNumber === 2) || shCloseAudit?.nozzles?.[1]
+
+      const n1Stop = clsN1
+        ? Number(clsN1.stopMeter)
+        : s.is_closed && s.closing_reading != null && !clsN2
+        ? Number(s.closing_reading) - openN2.physicalMeter
+        : Number((openN1.physicalMeter + posLiters).toFixed(3))
+      const n2Stop = clsN2 ? Number(clsN2.stopMeter) : openN2.physicalMeter
+
+      const n1Liters = Math.max(0, exactDecimalDiff(n1Stop, openN1.physicalMeter))
+      const n2Liters = Math.max(0, exactDecimalDiff(n2Stop, openN2.physicalMeter))
+      const n1Price = Number(clsN1?.pricePerLiter || openN1.pricePerLiter || price)
+      const n2Price = Number(clsN2?.pricePerLiter || openN2.pricePerLiter || price)
+
+      return [
+        {
+          lineKey: `${s.pump_shift_id}-n1`,
+          pumpShiftId: s.pump_shift_id,
+          pumpId: s.pump_id || 0,
+          nozzleNumber: 1,
+          nozzleLabel: openN1.nozzleLabel,
+          pumpName: s.pump?.pump_name || `Pump ${s.pump_shift_id}`,
+          fuelName: openN1.fuelName || s.pump?.fuel_type?.fuel_name || "Fuel",
+          fuelColor: s.pump?.fuel_type?.color_code,
+          startMeter: openN1.physicalMeter,
+          stopMeter: n1Stop,
+          totalLiters: n1Liters,
+          pricePerLiter: n1Price,
+          totalAmount: Number((n1Price > 0 && n1Liters > 0 ? n1Liters * n1Price : posAmt).toFixed(2)),
+          openingTime: s.opening_time,
+          posLiters,
+          posAmount: posAmt,
+        },
+        {
+          lineKey: `${s.pump_shift_id}-n2`,
+          pumpShiftId: s.pump_shift_id,
+          pumpId: s.pump_id || 0,
+          nozzleNumber: 2,
+          nozzleLabel: openN2.nozzleLabel,
+          pumpName: s.pump?.pump_name || `Pump ${s.pump_shift_id}`,
+          fuelName: openN2.fuelName || s.pump?.fuel_type?.fuel_name || "Fuel",
+          fuelColor: s.pump?.fuel_type?.color_code,
+          startMeter: openN2.physicalMeter,
+          stopMeter: n2Stop,
+          totalLiters: n2Liters,
+          pricePerLiter: n2Price,
+          totalAmount: Number((n2Liters * n2Price).toFixed(2)),
+          openingTime: s.opening_time,
+          posLiters: 0,
+          posAmount: 0,
+        },
+      ]
+    })
+    const fuelTotal = Number(nozzles.reduce((acc, n) => acc + n.totalAmount, 0).toFixed(2))
+    const lubesTotal = Number(fetchedLubes.reduce((acc, l) => acc + l.amount, 0).toFixed(2))
+    const gasesTotal = Number(fetchedGases.reduce((acc, g) => acc + g.amount, 0).toFixed(2))
+    const expectedTotalSales = Number((fuelTotal + lubesTotal + gasesTotal).toFixed(2))
+
+    const creditFuel = validSales
+      .filter((s) => (s.payment_method || "").toLowerCase() === "credit")
+      .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
+    const mpesaFuel = validSales
+      .filter((s) => (s.payment_method || "").toLowerCase() === "mpesa")
+      .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
+    const visaFuel = validSales
+      .filter((s) => {
+        const m = (s.payment_method || "").toLowerCase()
+        return m === "visa" || m === "card"
+      })
+      .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
+    const cashFuel = validSales
+      .filter((s) => {
+        const m = (s.payment_method || "").toLowerCase()
+        return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+      })
+      .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
+
+    const mpesaLubes = fetchedLubes.filter((l) => (l.paymentMethod || "").toLowerCase() === "mpesa").reduce((s, l) => s + l.amount, 0)
+    const mpesaGases = fetchedGases.filter((g) => (g.paymentMethod || "").toLowerCase() === "mpesa").reduce((s, g) => s + g.amount, 0)
+    const visaLubes = fetchedLubes
+      .filter((l) => {
+        const m = (l.paymentMethod || "").toLowerCase()
+        return m === "visa" || m === "card"
+      })
+      .reduce((s, l) => s + l.amount, 0)
+    const visaGases = fetchedGases
+      .filter((g) => {
+        const m = (g.paymentMethod || "").toLowerCase()
+        return m === "visa" || m === "card"
+      })
+      .reduce((s, g) => s + g.amount, 0)
+    const cashLubes = fetchedLubes
+      .filter((l) => {
+        const m = (l.paymentMethod || "").toLowerCase()
+        return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+      })
+      .reduce((s, l) => s + l.amount, 0)
+    const cashGases = fetchedGases
+      .filter((g) => {
+        const m = (g.paymentMethod || "").toLowerCase()
+        return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+      })
+      .reduce((s, g) => s + g.amount, 0)
+
+    const savedCreditSum = relatedShifts.reduce((acc, s) => acc + Number(s.credit_sales || 0), 0)
+    const savedMpesaSum = relatedShifts.reduce((acc, s) => acc + Number(s.mpesa_sales || 0), 0)
+    const savedExpenseSum = relatedShifts.reduce((acc, s) => acc + Number(s.shift_expenses || 0), 0)
+    const savedCashSum = relatedShifts.reduce(
+      (acc, s) => acc + Number(s.actual_cash_collected ?? s.amount_received ?? 0),
+      0
+    )
+
+    const dbExpTotal = fetchedExpenses.reduce((acc, e) => acc + e.amount, 0)
+    const dbExpDetail = fetchedExpenses
+      .filter((e) => e.amount > 0)
+      .map((e) => String(e.amount))
+      .join(" + ")
+
+    const invoicesTotal = Number((savedCreditSum > 0 ? savedCreditSum : creditFuel).toFixed(2))
+    const mpesaTotal = Number((savedMpesaSum > 0 ? savedMpesaSum : mpesaFuel + mpesaLubes + mpesaGases).toFixed(2))
+    const visaTotal = Number((visaFuel + visaLubes + visaGases).toFixed(2))
+    const expensesTotal = Number((savedExpenseSum > 0 ? savedExpenseSum : dbExpTotal).toFixed(2))
+    const cashTotal = Number((savedCashSum > 0 ? savedCashSum : cashFuel + cashLubes + cashGases).toFixed(2))
+    const actualTotalSales = Number((invoicesTotal + mpesaTotal + visaTotal + expensesTotal + cashTotal).toFixed(2))
+    const shiftNameUpper = (shift.shift?.shift_name || "SHIFT").replace(/\s*shift\s*/i, "").trim().toUpperCase() || "SHIFT"
+
+    resolvedSummary = {
+      version: 1,
+      attendantId: shift.attendant_id || 0,
+      attendantName: shift.attendant?.full_name || "Attendant",
+      stationId: shift.station_id || 0,
+      stationName: shift.station?.station_name || "Station",
+      stationCode: shift.station?.station_code,
+      shiftId: shift.shift_id || null,
+      shiftWindow: shiftNameUpper,
+      shiftDate: fmtDateShort(shift.opening_time),
+      timeIn: fmtTimeShort(shift.opening_time),
+      timeOut: shift.closing_time ? fmtTimeShort(shift.closing_time) : "Live Open",
+      pumpShiftIds: targetShiftIds,
+      nozzles,
+      fuelTotal,
+      lubesLines: fetchedLubes,
+      lubesTotal,
+      gasesLines: fetchedGases,
+      gasesTotal,
+      rttLiters: 0,
+      rttPricePerLiter: nozzles[0]?.pricePerLiter || 0,
+      rttAmount: 0,
+      grossTotalSales: expectedTotalSales,
+      expectedTotalSales,
+      invoicesTotal,
+      mpesaTotal,
+      visaDetail: visaTotal > 0 ? String(visaTotal) : "",
+      visaTotal,
+      expensesDetail: dbExpDetail || (expensesTotal > 0 ? String(expensesTotal) : ""),
+      expensesTotal,
+      cashCoins: 0,
+      cashNotes: cashTotal,
+      cashTotal,
+      actualTotalSales,
+      variance: exactDecimalDiff(actualTotalSales, expectedTotalSales),
+      checkedBy: "",
+      remarks: cleanNote,
+      recordedAt: shift.closing_time || new Date().toISOString(),
+    }
+  }
 
   const exactPrice = Number(
     closeAudit?.exactFuelPrice ||
@@ -702,22 +1368,20 @@ export async function printShiftAuditFromRecord(
       0
   )
   const closingMeter = Number(shift.closing_reading ?? closeAudit?.physicalClosingMeter ?? shift.opening_reading)
-  const meterSoldLiters = Number(
-    shift.total_liters ?? closeAudit?.meterSoldLiters ?? Math.max(0, closingMeter - shift.opening_reading)
-  )
+  const meterSoldLiters = resolvedSummary
+    ? resolvedSummary.nozzles.reduce((acc, n) => acc + n.totalLiters, 0)
+    : Number(shift.total_liters ?? closeAudit?.meterSoldLiters ?? Math.max(0, closingMeter - shift.opening_reading))
   const posRecordedLiters = Number(
-    closeAudit?.posRecordedLiters ??
-      validSales.reduce((sum, s) => {
-        const ltrs = Number(s.liters_sold || 0)
-        if (ltrs > 0) return sum + ltrs
-        const amt = Number(s.total_amount ?? s.amount ?? 0)
-        const rate = Number(s.price_per_liter || exactPrice || 0)
-        return sum + (amt > 0 && rate > 0 ? amt / rate : 0)
-      }, 0)
+    validSales.reduce((sum, s) => {
+      const ltrs = Number(s.liters_sold || 0)
+      if (ltrs > 0) return sum + ltrs
+      const amt = Number(s.total_amount ?? s.amount ?? 0)
+      const rate = Number(s.price_per_liter || exactPrice || 0)
+      return sum + (amt > 0 && rate > 0 ? amt / rate : 0)
+    }, 0)
   )
   const posTotalAmount = Number(
-    closeAudit?.posTotalAmount ??
-      validSales.reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
+    validSales.reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
   )
   const mpesaFromSales = validSales
     .filter((s) => (s.payment_method || "").toLowerCase() === "mpesa")
@@ -728,21 +1392,25 @@ export async function printShiftAuditFromRecord(
   const cashFromSales = validSales
     .filter((s) => {
       const m = (s.payment_method || "").toLowerCase()
-      return m !== "mpesa" && m !== "credit"
+      return m !== "mpesa" && m !== "credit" && m !== "visa"
     })
     .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
 
-  const mpesaSales = Number(shift.mpesa_sales ?? mpesaFromSales)
-  const creditSales = Number(shift.credit_sales ?? creditFromSales)
-  const shiftExpenses = Number(shift.shift_expenses ?? 0)
-  const declaredTotalSales = Number(shift.total_sales ?? (posTotalAmount || meterSoldLiters * exactPrice))
-  const expectedCashSales = Number(
-    shift.cash_sales ??
-      closeAudit?.expectedCashSales ??
-      Math.max(0, declaredTotalSales - mpesaSales - creditSales - shiftExpenses)
-  )
-  const actualCashCollected = Number(shift.actual_cash_collected ?? shift.amount_received ?? 0)
-  const cashVariance = Number(shift.cash_variance ?? closeAudit?.cashVariance ?? actualCashCollected - expectedCashSales)
+  const mpesaSales = resolvedSummary ? resolvedSummary.mpesaTotal : Number(shift.mpesa_sales ?? mpesaFromSales)
+  const creditSales = resolvedSummary ? resolvedSummary.invoicesTotal : Number(shift.credit_sales ?? creditFromSales)
+  const shiftExpenses = resolvedSummary ? resolvedSummary.expensesTotal : Number(shift.shift_expenses ?? 0)
+  const declaredTotalSales = resolvedSummary
+    ? resolvedSummary.expectedTotalSales
+    : Number(shift.total_sales ?? (posTotalAmount || meterSoldLiters * exactPrice))
+  const expectedCashSales = resolvedSummary
+    ? Math.max(0, Number((resolvedSummary.expectedTotalSales - resolvedSummary.mpesaTotal - resolvedSummary.invoicesTotal - resolvedSummary.visaTotal - resolvedSummary.expensesTotal).toFixed(2)))
+    : Number(shift.cash_sales ?? closeAudit?.expectedCashSales ?? Math.max(0, declaredTotalSales - mpesaSales - creditSales - shiftExpenses))
+  const actualCashCollected = resolvedSummary
+    ? resolvedSummary.cashTotal
+    : Number(shift.actual_cash_collected ?? shift.amount_received ?? 0)
+  const cashVariance = resolvedSummary
+    ? resolvedSummary.variance
+    : Number(shift.cash_variance ?? closeAudit?.cashVariance ?? actualCashCollected - expectedCashSales)
 
   const openingDipstick = Number(shift.opening_dipstick_reading ?? openAudit?.physicalDipLiters ?? 0)
   const closingDipstick = Number(shift.closing_dipstick_reading ?? closeAudit?.physicalClosingDipLiters ?? 0)
@@ -759,7 +1427,7 @@ export async function printShiftAuditFromRecord(
     isClosed: shift.is_closed,
     stationName: shift.station?.station_name || "Station",
     stationCode: shift.station?.station_code,
-    pumpName: shift.pump?.pump_name || "Pump",
+    pumpName: resolvedSummary ? `${resolvedSummary.nozzles.length} Nozzle(s)` : shift.pump?.pump_name || "Pump",
     fuelName: shift.pump?.fuel_type?.fuel_name || "Fuel",
     fuelColor: shift.pump?.fuel_type?.color_code,
     shiftWindow: shift.shift?.shift_name || "Shift",
@@ -771,7 +1439,7 @@ export async function printShiftAuditFromRecord(
     autoExpectedClosingMeter: closeAudit?.autoClosingMeter,
     meterSoldLiters,
     posRecordedLiters,
-    posSalesCount: closeAudit?.posSalesCount ?? validSales.length,
+    posSalesCount: validSales.length || closeAudit?.posSalesCount || 0,
     exactFuelPrice: exactPrice,
     openingDipstick,
     closingDipstick,
@@ -793,6 +1461,7 @@ export async function printShiftAuditFromRecord(
     cashVariance,
     openingCashFloat: Number(shift.opening_cash_float || 0),
     closingCashFloat: Number(shift.closing_cash_float || 0),
+    attendantSummary: resolvedSummary,
     handoverNotes: cleanNote,
     salesAnnex,
   })

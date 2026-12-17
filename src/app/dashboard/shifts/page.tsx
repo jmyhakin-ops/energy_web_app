@@ -33,12 +33,14 @@ import { fmtShort } from "@/components/dashboard/ultra-charts"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime } from "@/lib/utils"
 import { DipReadingRow, TankRefillRow, TankSaleRow } from "@/lib/shift-intelligence"
+import { loadUndergroundTanks, resolveTankForPump, appendTankTagToNotes, type UndergroundTank } from "@/lib/underground-tanks"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { loadCreditorC2BSettings, saveCreditorC2BSettings } from "@/lib/creditor-c2b-settings"
 import {
   StartShiftModal,
   EndShiftModal,
   ShiftDetailsModal,
+  type ShiftBatchCloseItem,
   Station,
   Pump,
   Shift,
@@ -72,8 +74,18 @@ function UltraShiftCard({
   onEnd: () => void
   onInspect: () => void
 }) {
+  const [nowMs, setNowMs] = useState(0)
+  useEffect(() => {
+    const syncNow = () => setNowMs(Date.now())
+    const initTimer = setTimeout(syncNow, 0)
+    const interval = setInterval(syncNow, 60000)
+    return () => {
+      clearTimeout(initTimer)
+      clearInterval(interval)
+    }
+  }, [])
   const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
-  const durationMs = shift.opening_time ? Math.max(0, Date.now() - new Date(shift.opening_time).getTime()) : 0
+  const durationMs = shift.opening_time && nowMs > 0 ? Math.max(0, nowMs - new Date(shift.opening_time).getTime()) : 0
   const hrs = Math.floor(durationMs / (1000 * 60 * 60))
   const mins = Math.floor((durationMs % (1000 * 60 * 60)) / (1000 * 60))
   const fuelColor = shift.pump?.fuel_type?.color_code || "#3b82f6"
@@ -187,6 +199,7 @@ export default function ShiftsPage() {
   const [dipReadings, setDipReadings] = useState<DipReadingRow[]>([])
   const [refills, setRefills] = useState<TankRefillRow[]>([])
   const [tankSales, setTankSales] = useState<TankSaleRow[]>([])
+  const [undergroundTanks, setUndergroundTanks] = useState<UndergroundTank[]>([])
   const [liveSalesMap, setLiveSalesMap] = useState<Record<number, LiveShiftSalesSummary>>({})
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -253,7 +266,7 @@ export default function ShiftsPage() {
           .limit(300),
         supabase
           .from("fuel_refills")
-          .select("refill_id, refill_code, station_id, fuel_type_id, pump_id, quantity_liters, delivery_date, created_at, supplier_name")
+          .select("refill_id, refill_code, station_id, fuel_type_id, pump_id, quantity_liters, delivery_date, created_at, supplier_name, notes")
           .order("delivery_date", { ascending: false })
           .limit(500),
         supabase
@@ -264,14 +277,37 @@ export default function ShiftsPage() {
       ])
 
       const psData = (pumpShiftsRes.data || []) as PumpShift[]
-      setStations(stationsRes.data || [])
-      setPumps(pumpsRes.data || [])
+      const stData = stationsRes.data || []
+      const pmData = pumpsRes.data || []
+      setStations(stData)
+      setPumps(pmData)
       setShifts(shiftsRes.data || [])
       setUsers(usersRes.data || [])
       setPumpShifts(psData)
       setDipReadings((dipRes.data || []) as DipReadingRow[])
       setRefills((refRes.data || []) as TankRefillRow[])
       setTankSales((tankSalesRes.data || []) as TankSaleRow[])
+
+      const loadedTanks = await loadUndergroundTanks({
+        stations: stData.map((s) => ({ station_id: s.station_id, station_name: s.station_name })),
+        pumps: pmData.map((p) => ({
+          pump_id: p.pump_id,
+          pump_name: p.pump_name,
+          station_id: p.station_id,
+          fuel_type_id: p.fuel_type_id,
+          is_active: p.is_active,
+        })),
+        fuelTypes: pmData
+          .filter((p) => p.fuel_type)
+          .map((p) => ({
+            fuel_type_id: p.fuel_type_id || p.fuel_type?.fuel_type_id || 0,
+            fuel_name: p.fuel_type?.fuel_name || "Fuel",
+            price_per_liter: p.fuel_type?.price_per_liter,
+            color_code: p.fuel_type?.color_code,
+          }))
+          .filter((f) => f.fuel_type_id > 0),
+      })
+      setUndergroundTanks(loadedTanks.tanks)
 
       // Fetch real-time POS sales for currently open pump_shifts
       const openIds = psData.filter((s) => !s.is_closed).map((s) => s.pump_shift_id)
@@ -343,6 +379,37 @@ export default function ShiftsPage() {
     fetchData()
   }
 
+  const handleStartShiftBatch = async (
+    shiftPayloads: Array<Record<string, unknown>>,
+    dipPayloads: Array<Record<string, unknown>>
+  ) => {
+    if (!supabase || shiftPayloads.length === 0) throw new Error("No shifts selected")
+    const { error } = await supabase.from("pump_shifts").insert(shiftPayloads)
+    if (error) throw error
+
+    if (dipPayloads.length > 0) {
+      await supabase.from("dip_readings").insert(dipPayloads)
+    }
+
+    const attId = Number(shiftPayloads[0]?.attendant_id || 0)
+    let unlockedAttendant = false
+    if (attId > 0) {
+      const targetUser = users.find((u) => u.user_id === attId)
+      if (!targetUser || targetUser.is_active === false) {
+        await supabase.from("users_new").update({ is_active: true }).eq("user_id", attId)
+        unlockedAttendant = true
+      }
+    }
+
+    toast.success(
+      unlockedAttendant
+        ? `${shiftPayloads.length} Pump Shift${shiftPayloads.length > 1 ? "s" : ""} Started · Attendant Unlocked`
+        : `${shiftPayloads.length} Pump Shift${shiftPayloads.length > 1 ? "s" : ""} Started`,
+      `${shiftPayloads.length} pump(s) (${shiftPayloads.length * 2} nozzles) opened & tank dips logged`
+    )
+    fetchData()
+  }
+
   const handleEndShift = async (data: Record<string, unknown>) => {
     if (!supabase || !selectedShift) throw new Error("Invalid shift selection")
     const { error } = await supabase
@@ -351,12 +418,19 @@ export default function ShiftsPage() {
       .eq("pump_shift_id", selectedShift.pump_shift_id)
     if (error) throw error
 
-    // Also sync closing physical dipstick reading to dip_readings for seamless next shift baseline
+    // Also sync closing physical dipstick reading to dip_readings tagged with exact Underground Tank
     const closeDip = Number(data.closing_dipstick_reading || 0)
     if (closeDip > 0) {
       const matchedPump = pumps.find((p) => p.pump_id === selectedShift.pump_id)
       const ftId = matchedPump?.fuel_type_id || matchedPump?.fuel_type?.fuel_type_id
       if (ftId) {
+        const linkedTk = resolveTankForPump(
+          undergroundTanks,
+          selectedShift.pump_id,
+          selectedShift.station_id,
+          ftId
+        )
+        const baseNote = `Shift #${selectedShift.pump_shift_id} close (${linkedTk ? linkedTk.tankName : matchedPump?.pump_name || "Pump"})`
         await supabase.from("dip_readings").insert([
           {
             station_id: selectedShift.station_id,
@@ -364,7 +438,7 @@ export default function ShiftsPage() {
             reading_liters: closeDip,
             reading_type: "shift_close",
             recorded_by: selectedShift.attendant_id,
-            notes: `Shift #${selectedShift.pump_shift_id} close (${matchedPump?.pump_name || "Pump"})`,
+            notes: linkedTk ? appendTankTagToNotes(baseNote, linkedTk) : baseNote,
           },
         ])
       }
@@ -404,6 +478,68 @@ export default function ShiftsPage() {
     fetchData()
   }
 
+  const handleEndShiftBatch = async (items: ShiftBatchCloseItem[]) => {
+    if (!supabase || items.length === 0) throw new Error("No shifts selected to close")
+    for (const item of items) {
+      const { error } = await supabase
+        .from("pump_shifts")
+        .update(item.payload)
+        .eq("pump_shift_id", item.pumpShiftId)
+      if (error) throw error
+
+      if (item.closingDip && item.closingDip > 0 && item.fuelTypeId) {
+        const linkedTk = resolveTankForPump(
+          undergroundTanks,
+          item.pumpId,
+          item.stationId,
+          item.fuelTypeId
+        )
+        const baseNote = `Shift #${item.pumpShiftId} close (${linkedTk ? linkedTk.tankName : item.pumpName})`
+        await supabase.from("dip_readings").insert([
+          {
+            station_id: item.stationId,
+            fuel_type_id: item.fuelTypeId,
+            reading_liters: item.closingDip,
+            reading_type: "shift_close",
+            recorded_by: item.attendantId,
+            notes: linkedTk ? appendTankTagToNotes(baseNote, linkedTk) : baseNote,
+          },
+        ])
+      }
+    }
+
+    const attId = items[0].attendantId
+    let lockedMessage = ""
+    if (autoLockOnClose && attId) {
+      const { data: openRemaining } = await supabase
+        .from("pump_shifts")
+        .select("pump_shift_id")
+        .eq("attendant_id", attId)
+        .eq("is_closed", false)
+        .limit(1)
+
+      if (!openRemaining || openRemaining.length === 0) {
+        const { data: userRow } = await supabase
+          .from("users_new")
+          .select("user_id, role_id, full_name")
+          .eq("user_id", attId)
+          .single()
+
+        if (userRow && userRow.role_id === 2) {
+          await supabase.from("users_new").update({ is_active: false }).eq("user_id", attId)
+          lockedMessage = ` · ${userRow.full_name} locked from POS & pop-ups until next shift`
+        }
+      }
+    }
+
+    const totalCashRecorded = items.reduce((sum, it) => sum + Number(it.payload.amount_received || 0), 0)
+    toast.success(
+      `${items.length} Pump Shift${items.length === 1 ? "" : "s"} Reconciled`,
+      `Cash ${formatCurrency(totalCashRecorded)} recorded${lockedMessage}`
+    )
+    fetchData()
+  }
+
   // Matches shared station + shift window + search filters
   const matchesFilter = useCallback(
     (s: PumpShift) => {
@@ -429,6 +565,22 @@ export default function ShiftsPage() {
   )
 
   const activeShifts = useMemo(() => pumpShifts.filter((s) => !s.is_closed && matchesFilter(s)), [pumpShifts, matchesFilter])
+
+  const activeAttendantGroups = useMemo(() => {
+    const map = new Map<string, { attendantName: string; shiftWindow: string; stationName: string; shifts: PumpShift[] }>()
+    for (const sh of activeShifts) {
+      const key = `${sh.attendant_id}-${sh.station_id}-${sh.shift_id}`
+      const cur = map.get(key) || {
+        attendantName: sh.attendant?.full_name || "Attendant",
+        shiftWindow: sh.shift?.shift_name || "Shift",
+        stationName: sh.station?.station_name || "Station",
+        shifts: [],
+      }
+      cur.shifts.push(sh)
+      map.set(key, cur)
+    }
+    return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }))
+  }, [activeShifts])
   const completedShifts = useMemo(
     () => pumpShifts.filter((s) => s.is_closed && matchesFilter(s)),
     [pumpShifts, matchesFilter]
@@ -937,19 +1089,76 @@ export default function ShiftsPage() {
                 </Button>
               </div>
             ) : (
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {activeShifts.map((shift) => (
-                  <UltraShiftCard
-                    key={shift.pump_shift_id}
-                    shift={shift}
-                    liveSales={liveSalesMap[shift.pump_shift_id]}
-                    onEnd={() => {
-                      setSelectedShift(shift)
-                      setShowEndModal(true)
-                    }}
-                    onInspect={() => setInspectShift(shift)}
-                  />
-                ))}
+              <div className="space-y-4">
+                {activeAttendantGroups.length > 0 && (
+                  <div className="rounded-2xl bg-gradient-to-r from-[#f8faff] via-white to-[#f0fdf4] border border-blue-200/80 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                        Active Pump Attendants — Multi-Nozzle Close &amp; Shift Summary ({activeAttendantGroups.length})
+                      </span>
+                      <span className="text-[10.5px] text-slate-500 font-medium">
+                        Auto-fills Fuel + Dual Nozzles + Lubes + Gases + M-Pesa + Invoices from DB
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                      {activeAttendantGroups.map((grp) => (
+                        <div
+                          key={grp.key}
+                          className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-xs flex flex-col justify-between gap-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-slate-900 truncate">{grp.attendantName}</p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {grp.stationName} · {grp.shiftWindow} · {grp.shifts.length} pump(s) ({grp.shifts.length * 2} nozzles)
+                              </p>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-black shrink-0">
+                              {grp.shifts.map((s) => s.pump?.pump_name).filter(Boolean).join(", ")}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await printShiftAuditFromRecord(supabase, grp.shifts[0], grp.shifts)
+                                if (!ok) toast.error("Popup Blocked", "Allow popups to open Shift Summary Report")
+                              }}
+                              className="px-2.5 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10.5px] font-bold text-indigo-700 inline-flex items-center gap-1 transition"
+                            >
+                              <Printer size={12} /> Live Summary Sheet
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedShift(grp.shifts[0])
+                                setShowEndModal(true)
+                              }}
+                              className="flex-1 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-rose-600 to-red-600 hover:opacity-95 text-white text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition"
+                            >
+                              <Pause size={12} /> Close All &amp; Print
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {activeShifts.map((shift) => (
+                    <UltraShiftCard
+                      key={shift.pump_shift_id}
+                      shift={shift}
+                      liveSales={liveSalesMap[shift.pump_shift_id]}
+                      onEnd={() => {
+                        setSelectedShift(shift)
+                        setShowEndModal(true)
+                      }}
+                      onInspect={() => setInspectShift(shift)}
+                    />
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -1242,6 +1451,7 @@ export default function ShiftsPage() {
           refills={refills}
           sales={tankSales}
           onSave={handleStartShift}
+          onSaveBatch={handleStartShiftBatch}
           onClose={() => setShowStartModal(false)}
         />
       )}
@@ -1250,7 +1460,9 @@ export default function ShiftsPage() {
       {showEndModal && selectedShift && (
         <EndShiftModal
           shift={selectedShift}
+          allShifts={pumpShifts}
           onSave={handleEndShift}
+          onSaveBatch={handleEndShiftBatch}
           onClose={() => {
             setShowEndModal(false)
             setSelectedShift(null)

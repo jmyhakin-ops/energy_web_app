@@ -40,6 +40,7 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatExactPrice, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { getNozzlesForPump, saveNozzlesForPump, type PumpNozzleConfig } from "@/lib/pump-nozzles"
 
 // ==================== DOMAIN INTERFACES ====================
 
@@ -199,7 +200,7 @@ function PumpFormModal({
   stations: Station[]
   fuelTypes: FuelType[]
   allPumps: Pump[]
-  onSave: (data: Partial<Pump>) => Promise<void>
+  onSave: (data: Partial<Pump>, nozzles: PumpNozzleConfig[]) => Promise<void>
   onClose: () => void
 }) {
   const isEditing = !!pump
@@ -231,6 +232,14 @@ function PumpFormModal({
     fuel_type_id: defaultFuelTypeId,
     is_active: pump?.is_active ?? true,
   })
+  const [nozzlesConfig, setNozzlesConfig] = useState<[PumpNozzleConfig, PumpNozzleConfig]>(() =>
+    getNozzlesForPump(pump?.pump_id || 0, {
+      fuel_type_id: defaultFuelTypeId,
+      fuel_name: initialFuel?.fuel_name,
+      price_per_liter: initialFuel?.price_per_liter,
+      color_code: initialFuel?.color_code,
+    })
+  )
 
   const buildSuggestedFor = (
     stationId: number,
@@ -267,6 +276,7 @@ function PumpFormModal({
   }
 
   const handleFuelChange = (newFuelTypeId: number | null) => {
+    const newFuelObj = fuelTypes.find((f) => f.fuel_type_id === newFuelTypeId)
     if (!hasCustomName) {
       const { suggestedName: nextAuto } = buildSuggestedFor(
         formData.station_id,
@@ -277,6 +287,22 @@ function PumpFormModal({
     } else {
       setFormData({ ...formData, fuel_type_id: newFuelTypeId })
     }
+    setNozzlesConfig(([n1, n2]) => [
+      {
+        ...n1,
+        fuelTypeId: newFuelTypeId,
+        fuelName: newFuelObj?.fuel_name || n1.fuelName,
+        pricePerLiter: newFuelObj?.price_per_liter ?? n1.pricePerLiter,
+        colorCode: newFuelObj?.color_code || n1.colorCode,
+      },
+      {
+        ...n2,
+        fuelTypeId: newFuelTypeId,
+        fuelName: newFuelObj?.fuel_name || n2.fuelName,
+        pricePerLiter: newFuelObj?.price_per_liter ?? n2.pricePerLiter,
+        colorCode: newFuelObj?.color_code || n2.colorCode,
+      },
+    ])
   }
 
   const handleStyleChange = (nextStyle: PumpNameStyle) => {
@@ -341,7 +367,7 @@ function PumpFormModal({
     }
     setLoading(true)
     try {
-      await onSave({ ...formData, pump_name: cleanName })
+      await onSave({ ...formData, pump_name: cleanName }, nozzlesConfig)
       onClose()
     } catch (error: unknown) {
       toast.error("Error", getErrorMessage(error, "Failed to save pump"))
@@ -545,6 +571,67 @@ function PumpFormModal({
                 First {currentFuelLabel} pump at this station — starts cleanly at #1 ({suggestedName}).
               </p>
             )}
+          </div>
+
+          {/* Dual Nozzles Setup (Each Pump Has 2 Nozzles: Nozzle 1 & Nozzle 2) */}
+          <div className="p-3.5 rounded-2xl bg-[#f8fbff] border border-blue-200/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                <Gauge className="w-3.5 h-3.5 text-blue-600" /> Dual Dispenser Nozzles (2 Nozzles)
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-bold">
+                Start &amp; Close Split Enabled
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {nozzlesConfig.map((nz, idx) => (
+                <div key={nz.nozzleNumber} className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                    <span>NOZZLE #{nz.nozzleNumber}</span>
+                    <span className="text-blue-700">{nz.fuelName || currentFuelLabel}</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={nz.nozzleLabel}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setNozzlesConfig((prev) => {
+                        const copy = [...prev] as [PumpNozzleConfig, PumpNozzleConfig]
+                        copy[idx] = { ...copy[idx], nozzleLabel: val }
+                        return copy
+                      })
+                    }}
+                    placeholder={`Nozzle ${nz.nozzleNumber}`}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-[#f8faff] text-xs font-bold text-slate-800 focus:border-blue-500 outline-none"
+                  />
+                  <select
+                    value={nz.fuelTypeId || formData.fuel_type_id || ""}
+                    onChange={(e) => {
+                      const ftId = parseInt(e.target.value, 10) || null
+                      const ftObj = fuelTypes.find((f) => f.fuel_type_id === ftId)
+                      setNozzlesConfig((prev) => {
+                        const copy = [...prev] as [PumpNozzleConfig, PumpNozzleConfig]
+                        copy[idx] = {
+                          ...copy[idx],
+                          fuelTypeId: ftId,
+                          fuelName: ftObj?.fuel_name || copy[idx].fuelName,
+                          pricePerLiter: ftObj?.price_per_liter ?? copy[idx].pricePerLiter,
+                          colorCode: ftObj?.color_code || copy[idx].colorCode,
+                        }
+                        return copy
+                      })
+                    }}
+                    className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 outline-none"
+                  >
+                    {fuelTypes.map((ft) => (
+                      <option key={ft.fuel_type_id} value={ft.fuel_type_id}>
+                        {ft.fuel_name} {ft.price_per_liter ? `(KES ${ft.price_per_liter}/L)` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -759,7 +846,7 @@ function UltraPumpCard({
               <p className="text-xs text-slate-500 flex items-center gap-1 truncate mt-0.5">
                 <Building2 className="w-3 h-3 text-blue-500 shrink-0" />
                 {pump.station?.station_name || "Unassigned"}{" "}
-                {pump.station?.station_code ? `(${pump.station.station_code})` : ""}
+                {pump.station?.station_code ? `(${pump.station.station_code})` : ""} · 2 Nozzles
               </p>
             </div>
           </div>
@@ -895,7 +982,12 @@ export default function PumpsPage() {
 
         setStations(stationsRes.data || [])
         setFuelTypes(fuelTypesRes.data || [])
-        const normalizedPumps = (pumpsRes.data || []).map((p: any) => ({
+        const normalizedPumps = ((pumpsRes.data || []) as Array<
+          Pump & {
+            station?: Pump["station"] | Array<Pump["station"]>
+            fuel_type?: Pump["fuel_type"] | Array<Pump["fuel_type"]>
+          }
+        >).map((p) => ({
           ...p,
           station: Array.isArray(p.station) ? p.station[0] : p.station,
           fuel_type: Array.isArray(p.fuel_type) ? p.fuel_type[0] : p.fuel_type,
@@ -921,17 +1013,25 @@ export default function PumpsPage() {
     fetchData(false)
   }, [fetchData])
 
-  const handleSavePump = async (data: Partial<Pump>) => {
+  const handleSavePump = async (data: Partial<Pump>, nozzles: PumpNozzleConfig[]) => {
     if (!supabase) throw new Error("Database not configured")
 
     if (selectedPump) {
       const { error } = await supabase.from("pumps").update(data).eq("pump_id", selectedPump.pump_id)
       if (error) throw error
-      toast.success("Pump Updated", `${data.pump_name} updated cleanly`)
+      saveNozzlesForPump(selectedPump.pump_id, nozzles)
+      toast.success("Pump & 2 Nozzles Updated", `${data.pump_name} updated cleanly`)
     } else {
-      const { error } = await supabase.from("pumps").insert([data])
+      const { data: createdRow, error } = await supabase
+        .from("pumps")
+        .insert([data])
+        .select("pump_id")
+        .single()
       if (error) throw error
-      toast.success("Pump Created", `${data.pump_name} added cleanly`)
+      if (createdRow?.pump_id) {
+        saveNozzlesForPump(Number(createdRow.pump_id), nozzles)
+      }
+      toast.success("Pump & 2 Nozzles Created", `${data.pump_name} (${nozzles[0]?.nozzleLabel} & ${nozzles[1]?.nozzleLabel}) added cleanly`)
     }
     fetchData(true)
   }
@@ -1201,6 +1301,12 @@ export default function PumpsPage() {
               <Button variant="outline" size="sm" onClick={() => fetchData(true)} loading={refreshing}>
                 <RefreshCw className="w-3.5 h-3.5" />
               </Button>
+              <Link
+                href="/dashboard/tanks"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 hover:bg-sky-100 text-xs font-bold transition"
+              >
+                Underground Tanks
+              </Link>
               <Button
                 variant="aurora"
                 size="sm"

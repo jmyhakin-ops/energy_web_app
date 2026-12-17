@@ -36,6 +36,7 @@ import { exportStyledExcel } from "@/lib/credit-export"
 import { activeDbSchema, isSupabaseConfigured, supabase } from "@/lib/supabase"
 import { formatCurrency, formatDateTime, formatExactPrice, getErrorMessage } from "@/lib/utils"
 import type { ClosedShiftBaselineSource, TankSaleRow } from "@/lib/shift-intelligence"
+import { loadUndergroundTanks, resolveTankForRefill, resolveTankForPump, type UndergroundTank } from "@/lib/underground-tanks"
 import {
   DIP_TYPE_META,
   VARIANCE_STATUS_STYLES,
@@ -79,6 +80,7 @@ export default function DipReadingsPage() {
   const [fuelTypes, setFuelTypes] = useState<DipFuelType[]>([])
   const [fuelPrices, setFuelPrices] = useState<DipFuelPriceRow[]>([])
   const [pumps, setPumps] = useState<DipPumpRow[]>([])
+  const [undergroundTanks, setUndergroundTanks] = useState<UndergroundTank[]>([])
   const [pumpShifts, setPumpShifts] = useState<ClosedShiftBaselineSource[]>([])
   const [refills, setRefills] = useState<DipRefillRow[]>([])
   const [sales, setSales] = useState<TankSaleRow[]>([])
@@ -107,7 +109,12 @@ export default function DipReadingsPage() {
   // Modals
   const [showFormModal, setShowFormModal] = useState(false)
   const [editingRecord, setEditingRecord] = useState<EnrichedDipRecord | null>(null)
-  const [prefillTank, setPrefillTank] = useState<{ stationId?: number; fuelTypeId?: number }>({})
+  const [prefillTank, setPrefillTank] = useState<{
+    stationId?: number
+    fuelTypeId?: number
+    tankId?: number | null
+    readingType?: DipNormalizedType
+  }>({})
   const [inspectRecord, setInspectRecord] = useState<EnrichedDipRecord | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<EnrichedDipRecord | null>(null)
 
@@ -164,7 +171,7 @@ export default function DipReadingsPage() {
         supabase
           .from("fuel_refills")
           .select(
-            "refill_id, refill_code, station_id, fuel_type_id, pump_id, supplier_name, quantity_liters, cost_per_liter, total_cost, delivery_date, created_at"
+            "refill_id, refill_code, station_id, fuel_type_id, pump_id, supplier_name, quantity_liters, cost_per_liter, total_cost, notes, delivery_date, created_at"
           )
           .order("delivery_date", { ascending: false })
           .limit(800),
@@ -231,15 +238,25 @@ export default function DipReadingsPage() {
         }
       })
 
+      const stLoaded = (stRes.data || []) as DipStation[]
+      const ftLoaded = (ftRes.data || []) as DipFuelType[]
+      const pumpLoaded = (pumpsRes.data || []) as DipPumpRow[]
       setRawDips(normalizedDips)
-      setStations((stRes.data || []) as DipStation[])
-      setFuelTypes((ftRes.data || []) as DipFuelType[])
-      setPumps((pumpsRes.data || []) as DipPumpRow[])
+      setStations(stLoaded)
+      setFuelTypes(ftLoaded)
+      setPumps(pumpLoaded)
       setPumpShifts(normalizedShifts)
       setRefills((refillsRes.data || []) as DipRefillRow[])
       setSales((salesRes.data || []) as TankSaleRow[])
       setUsers(!usersRes.error && usersRes.data ? (usersRes.data as DipUserRow[]) : [])
       setFuelPrices(!fpRes.error && fpRes.data ? (fpRes.data as DipFuelPriceRow[]) : [])
+
+      const loadedTanks = await loadUndergroundTanks({
+        stations: stLoaded,
+        pumps: pumpLoaded,
+        fuelTypes: ftLoaded,
+      })
+      setUndergroundTanks(loadedTanks.tanks)
 
       if (sessionRes?.authenticated && sessionRes?.user?.id) {
         setCurrentUserId(Number(sessionRes.user.id) || null)
@@ -258,7 +275,7 @@ export default function DipReadingsPage() {
     fetchData(false)
   }, [fetchData])
 
-  // Enrich all dip records with live price, interval inflows/outflows, and exact book variance
+  // Enrich all dip records with live price, interval inflows/outflows, and exact book variance per Tank
   const enrichedDips = useMemo(
     () =>
       buildEnrichedDipRecords({
@@ -269,8 +286,10 @@ export default function DipReadingsPage() {
         refills,
         sales,
         users,
+        undergroundTanks,
+        pumps,
       }),
-    [rawDips, stations, fuelTypes, fuelPrices, refills, sales, users]
+    [rawDips, stations, fuelTypes, fuelPrices, refills, sales, users, undergroundTanks, pumps]
   )
 
   // Live underground tank inventory summaries via shared computeStartShiftBaseline anchor engine
@@ -286,8 +305,9 @@ export default function DipReadingsPage() {
         enrichedDips,
         refills,
         sales,
+        undergroundTanks,
       }),
-    [stations, fuelTypes, fuelPrices, pumps, pumpShifts, rawDips, enrichedDips, refills, sales]
+    [stations, fuelTypes, fuelPrices, pumps, pumpShifts, rawDips, enrichedDips, refills, sales, undergroundTanks]
   )
 
   const filteredTanks = useMemo(() => {
@@ -313,7 +333,10 @@ export default function DipReadingsPage() {
     return enrichedDips.filter((d) => {
       if (stationFilter !== "" && d.station_id !== Number(stationFilter)) return false
       if (fuelFilter !== "" && d.fuel_type_id !== Number(fuelFilter)) return false
-      if (focusedTankKey && `${d.station_id}-${d.fuel_type_id}` !== focusedTankKey) return false
+      if (focusedTankKey) {
+        const recordKey = d.tankKey || `${d.station_id}-${d.fuel_type_id}`
+        if (recordKey !== focusedTankKey) return false
+      }
       if (cutoff > 0 && new Date(d.created_at).getTime() < cutoff) return false
       return true
     })
@@ -370,16 +393,30 @@ export default function DipReadingsPage() {
 
   // Daily chart series matching station & fuel filters
   const dailyChartSeries = useMemo(() => {
+    const focusedUt =
+      focusedTankKey && focusedTankKey.startsWith("tank-")
+        ? undergroundTanks.find((t) => `tank-${t.tankId}` === focusedTankKey) || null
+        : null
     const scopedRefills = refills.filter((r) => {
       if (stationFilter !== "" && r.station_id !== Number(stationFilter)) return false
       if (fuelFilter !== "" && r.fuel_type_id !== Number(fuelFilter)) return false
-      if (focusedTankKey && `${r.station_id}-${r.fuel_type_id}` !== focusedTankKey) return false
+      if (focusedUt) {
+        const rt = resolveTankForRefill(r, undergroundTanks)
+        if (rt?.tankId !== focusedUt.tankId) return false
+      } else if (focusedTankKey && `${r.station_id}-${r.fuel_type_id}` !== focusedTankKey) {
+        return false
+      }
       return true
     })
     const scopedSales = sales.filter((s) => {
       if (stationFilter !== "" && s.station_id !== Number(stationFilter)) return false
       if (fuelFilter !== "" && s.fuel_type_id !== Number(fuelFilter)) return false
-      if (focusedTankKey && `${s.station_id}-${s.fuel_type_id}` !== focusedTankKey) return false
+      if (focusedUt) {
+        const stTk = resolveTankForPump(undergroundTanks, s.pump_id, s.station_id, s.fuel_type_id)
+        if (stTk?.tankId !== focusedUt.tankId) return false
+      } else if (focusedTankKey && `${s.station_id}-${s.fuel_type_id}` !== focusedTankKey) {
+        return false
+      }
       return true
     })
     return buildDailyDipChartSeries({
@@ -388,7 +425,7 @@ export default function DipReadingsPage() {
       sales: scopedSales,
       daysLimit: dateWindow === "7d" ? 7 : 14,
     })
-  }, [dateScopedDips, refills, sales, stationFilter, fuelFilter, focusedTankKey, dateWindow])
+  }, [dateScopedDips, refills, sales, stationFilter, fuelFilter, focusedTankKey, dateWindow, undergroundTanks])
 
   // Top KPI Hero summary metrics (live DB computed)
   const kpis = useMemo(() => {
@@ -485,15 +522,19 @@ export default function DipReadingsPage() {
     }
   }
 
-  const openQuickDip = (stationId?: number, fuelTypeId?: number) => {
+  const openQuickDip = (
+    stationId?: number,
+    fuelTypeId?: number,
+    tankId?: number | null,
+    readingType?: DipNormalizedType
+  ) => {
     setEditingRecord(null)
-    setPrefillTank({ stationId, fuelTypeId })
+    setPrefillTank({ stationId, fuelTypeId, tankId, readingType })
     setShowFormModal(true)
   }
 
-  const toggleFocusTank = (stationId: number, fuelTypeId: number) => {
-    const key = `${stationId}-${fuelTypeId}`
-    setFocusedTankKey((prev) => (prev === key ? null : key))
+  const toggleFocusTank = (tankKey: string) => {
+    setFocusedTankKey((prev) => (prev === tankKey ? null : tankKey))
     setCurrentPage(1)
   }
 
@@ -689,16 +730,33 @@ export default function DipReadingsPage() {
                 <RefreshCw className="w-3.5 h-3.5" />
               </Button>
               <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  openQuickDip(
+                    stationFilter !== "" ? Number(stationFilter) : undefined,
+                    fuelFilter !== "" ? Number(fuelFilter) : undefined,
+                    undefined,
+                    "shift_open"
+                  )
+                }
+                className="border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold"
+              >
+                Opening Dip
+              </Button>
+              <Button
                 variant="aurora"
                 size="sm"
                 onClick={() =>
                   openQuickDip(
                     stationFilter !== "" ? Number(stationFilter) : undefined,
-                    fuelFilter !== "" ? Number(fuelFilter) : undefined
+                    fuelFilter !== "" ? Number(fuelFilter) : undefined,
+                    undefined,
+                    "shift_close"
                   )
                 }
               >
-                <Plus className="w-4 h-4" /> Record Dip
+                <Plus className="w-4 h-4" /> Closing Dip
               </Button>
             </div>
           </div>
@@ -779,6 +837,12 @@ export default function DipReadingsPage() {
                 ))}
               </select>
 
+              <Link
+                href="/dashboard/tanks"
+                className="px-2.5 py-1.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100 transition inline-flex items-center gap-1"
+              >
+                Underground Tanks
+              </Link>
               <Link
                 href="/dashboard/refills"
                 className="px-2.5 py-1.5 rounded-full text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100 transition inline-flex items-center gap-1"
@@ -1066,10 +1130,14 @@ export default function DipReadingsPage() {
                               </td>
 
                               <td className="py-3 px-4">
-                                <p className="font-bold text-slate-900">{d.stationName}</p>
-                                {d.stationCode && (
+                                <p className="font-bold text-slate-900">
+                                  {d.tankName || d.stationName}
+                                </p>
+                                {d.tankName ? (
+                                  <p className="text-[10.5px] font-medium text-slate-500">{d.stationName}</p>
+                                ) : d.stationCode ? (
                                   <p className="text-[10.5px] font-mono text-slate-400">{d.stationCode}</p>
-                                )}
+                                ) : null}
                               </td>
 
                               <td className="py-3 px-4 whitespace-nowrap">
@@ -1217,8 +1285,11 @@ export default function DipReadingsPage() {
           stations={stations}
           fuelTypes={fuelTypes}
           tanks={allTankSummaries}
+          undergroundTanks={undergroundTanks}
           initialStationId={prefillTank.stationId}
           initialFuelTypeId={prefillTank.fuelTypeId}
+          initialTankId={prefillTank.tankId}
+          initialReadingType={prefillTank.readingType}
           onSave={handleSaveDip}
           onClose={() => {
             setShowFormModal(false)
