@@ -130,6 +130,7 @@ fun PumpManagementScreen(
             title = "Add New Pump",
             initialName = "",
             initialType = "Petrol",
+            existingPumps = uiState.pumps,
             onDismiss = { viewModel.hideAddDialog() },
             onConfirm = { name, type -> viewModel.createPump(name, type) }
         )
@@ -141,6 +142,8 @@ fun PumpManagementScreen(
             title = "Edit Pump",
             initialName = uiState.editingPump!!.pumpName,
             initialType = uiState.editingPump!!.pumpType ?: "Petrol",
+            existingPumps = uiState.pumps,
+            editingPumpId = uiState.editingPump!!.pumpId,
             isActive = uiState.editingPump!!.isActive,
             showActiveToggle = true,
             onDismiss = { viewModel.hideEditDialog() },
@@ -303,42 +306,69 @@ fun PumpCard(
     }
 }
 
+private fun nextPumpNameForType(
+    existingPumps: List<PumpResponse>,
+    pumpType: String,
+    excludePumpId: Int? = null
+): String {
+    val cleanType = pumpType.trim().ifBlank { "Petrol" }
+    val sameTypePumps = existingPumps.filter {
+        it.pumpId != excludePumpId &&
+            (it.pumpType ?: "").equals(cleanType, ignoreCase = true)
+    }
+    val regex = Regex("""^${Regex.escape(cleanType)}(?:\s+Pump)?\s+(\d+)$""", RegexOption.IGNORE_CASE)
+    val maxNum = sameTypePumps.maxOfOrNull { p ->
+        regex.find(p.pumpName.trim())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    } ?: 0
+    val usedNames = existingPumps
+        .filter { it.pumpId != excludePumpId }
+        .map { it.pumpName.trim().lowercase() }
+        .toSet()
+    var next = maxOf(sameTypePumps.size, maxNum) + 1
+    while ("${cleanType.lowercase()} $next" in usedNames || "${cleanType.lowercase()} pump $next" in usedNames) {
+        next++
+    }
+    return "$cleanType $next"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddEditPumpDialog(
     title: String,
     initialName: String,
     initialType: String = "Petrol",
+    existingPumps: List<PumpResponse> = emptyList(),
+    editingPumpId: Int? = null,
     isActive: Boolean = true,
     showActiveToggle: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit
 ) {
-    var name by remember { mutableStateOf(initialName) }
     var type by remember { mutableStateOf(initialType) }
+    var hasCustomName by remember { mutableStateOf(initialName.isNotBlank()) }
+    var name by remember {
+        mutableStateOf(
+            initialName.ifBlank { nextPumpNameForType(existingPumps, initialType, editingPumpId) }
+        )
+    }
     var expanded by remember { mutableStateOf(false) }
-    val pumpTypes = listOf("Petrol", "Diesel", "Super", "Premium", "LPG")
+    val pumpTypes = listOf("Petrol", "Diesel", "Kerosene", "Super", "Premium", "LPG")
+    val suggestedName = remember(existingPumps, type, editingPumpId) {
+        nextPumpNameForType(existingPumps, type, editingPumpId)
+    }
+    val sameTypeCount = remember(existingPumps, type, editingPumpId) {
+        existingPumps.count {
+            it.pumpId != editingPumpId && (it.pumpType ?: "").equals(type, ignoreCase = true)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Pump Name") },
-                    placeholder = { Text("e.g., Pump 1") },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LightPrimary
-                    ),
-                    singleLine = true
-                )
-                
                 ExposedDropdownMenuBox(
                     expanded = expanded,
                     onExpandedChange = { expanded = it }
@@ -347,7 +377,7 @@ fun AddEditPumpDialog(
                         value = type,
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("Pump Type") },
+                        label = { Text("Fuel / Pump Type") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -366,17 +396,62 @@ fun AddEditPumpDialog(
                                 text = { Text(pumpType) },
                                 onClick = {
                                     type = pumpType
+                                    if (!hasCustomName) {
+                                        name = nextPumpNameForType(existingPumps, pumpType, editingPumpId)
+                                    }
                                     expanded = false
                                 }
                             )
                         }
                     }
                 }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        hasCustomName = true
+                        name = it
+                    },
+                    label = { Text("Pump Name (Per Fuel Type)") },
+                    placeholder = { Text("e.g., $suggestedName") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = LightPrimary
+                    ),
+                    singleLine = true
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$type pumps: $sameTypeCount existing",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                    TextButton(
+                        onClick = {
+                            hasCustomName = false
+                            name = suggestedName
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Auto: $suggestedName",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LightPrimary
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(name, type) },
+                onClick = { onConfirm(name.trim(), type) },
                 enabled = name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = LightPrimary)
             ) {
