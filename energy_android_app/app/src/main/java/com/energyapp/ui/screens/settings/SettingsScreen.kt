@@ -64,9 +64,14 @@ fun SettingsScreen(
                 )
             }
 
-            // 58mm P58E Printer & 16% VAT Receipts Section
+            // 58mm P58E Printer & VAT Receipts Section
             item {
-                SettingsSectionHeader(title = "P58E Thermal Printer & 16% VAT Receipts")
+                val vatRateLabel = if (uiState.vatRatePct % 1.0 == 0.0) {
+                    uiState.vatRatePct.toInt().toString()
+                } else {
+                    String.format(java.util.Locale.US, "%.1f", uiState.vatRatePct)
+                }
+                SettingsSectionHeader(title = "P58E Thermal Printer & $vatRateLabel% VAT Receipts")
             }
 
             item {
@@ -86,6 +91,7 @@ fun SettingsScreen(
                         onClick = viewModel::openPrinterPicker
                     )
                     VatReceiptConfigCard(
+                        vatRatePct = uiState.vatRatePct,
                         vatFuel = uiState.vatFuelEnabled,
                         vatLubes = uiState.vatLubesEnabled,
                         vatGases = uiState.vatGasesEnabled,
@@ -143,13 +149,15 @@ fun SettingsScreen(
 
 @Composable
 fun VatReceiptConfigCard(
+    vatRatePct: Double,
     vatFuel: Boolean,
     vatLubes: Boolean,
     vatGases: Boolean,
     kraPin: String,
     companyHeader: String,
-    onUpdate: (vatFuel: Boolean, vatLubes: Boolean, vatGases: Boolean, kraPin: String, companyHeader: String) -> Unit
+    onUpdate: (vatFuel: Boolean, vatLubes: Boolean, vatGases: Boolean, kraPin: String, companyHeader: String, vatRatePct: Double) -> Unit
 ) {
+    val rateLabel = if (vatRatePct % 1.0 == 0.0) vatRatePct.toInt().toString() else String.format(java.util.Locale.US, "%.1f", vatRatePct)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -161,21 +169,41 @@ fun VatReceiptConfigCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "16% VAT Inclusive on 58mm Thermal Receipts",
+                text = "$rateLabel% VAT Inclusive on 58mm Thermal Receipts",
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
                 color = OnSurface
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "VAT Rate:",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSecondary
+                )
+                listOf(8.0, 16.0, 0.0).forEach { preset ->
+                    val presetText = if (preset == 0.0) "0% Exempt" else "${preset.toInt()}%"
+                    FilterChip(
+                        selected = kotlin.math.abs(vatRatePct - preset) < 0.01,
+                        onClick = { onUpdate(vatFuel, vatLubes, vatGases, kraPin, companyHeader, preset) },
+                        label = { Text(presetText) }
+                    )
+                }
+            }
             OutlinedTextField(
                 value = companyHeader,
-                onValueChange = { onUpdate(vatFuel, vatLubes, vatGases, kraPin, it) },
+                onValueChange = { onUpdate(vatFuel, vatLubes, vatGases, kraPin, it, vatRatePct) },
                 label = { Text("Company Header (Optional)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = kraPin,
-                onValueChange = { onUpdate(vatFuel, vatLubes, vatGases, it, companyHeader) },
+                onValueChange = { onUpdate(vatFuel, vatLubes, vatGases, it, companyHeader, vatRatePct) },
                 label = { Text("Station KRA PIN (Printed on 58mm Receipt)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -187,18 +215,18 @@ fun VatReceiptConfigCard(
             ) {
                 FilterChip(
                     selected = vatFuel,
-                    onClick = { onUpdate(!vatFuel, vatLubes, vatGases, kraPin, companyHeader) },
-                    label = { Text("Fuel 16%") }
+                    onClick = { onUpdate(!vatFuel, vatLubes, vatGases, kraPin, companyHeader, vatRatePct) },
+                    label = { Text("Fuel $rateLabel%") }
                 )
                 FilterChip(
                     selected = vatLubes,
-                    onClick = { onUpdate(vatFuel, !vatLubes, vatGases, kraPin, companyHeader) },
-                    label = { Text("Lubes 16%") }
+                    onClick = { onUpdate(vatFuel, !vatLubes, vatGases, kraPin, companyHeader, vatRatePct) },
+                    label = { Text("Lubes $rateLabel%") }
                 )
                 FilterChip(
                     selected = vatGases,
-                    onClick = { onUpdate(vatFuel, vatLubes, !vatGases, kraPin, companyHeader) },
-                    label = { Text("Gases 16%") }
+                    onClick = { onUpdate(vatFuel, vatLubes, !vatGases, kraPin, companyHeader, vatRatePct) },
+                    label = { Text("Gases $rateLabel%") }
                 )
             }
         }

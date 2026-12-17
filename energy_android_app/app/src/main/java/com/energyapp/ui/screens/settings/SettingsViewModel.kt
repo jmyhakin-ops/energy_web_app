@@ -18,6 +18,7 @@ data class SettingsUiState(
     val appVersion: String = "1.0.0",
     val isLoading: Boolean = false,
     val printer: PrinterUiState = PrinterUiState(),
+    val vatRatePct: Double = 8.0,
     val vatFuelEnabled: Boolean = true,
     val vatLubesEnabled: Boolean = true,
     val vatGasesEnabled: Boolean = true,
@@ -34,6 +35,7 @@ class SettingsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         SettingsUiState(
             printer = PrinterUiState(savedPrinterName = thermalPrinterManager.getSavedPrinterName()),
+            vatRatePct = thermalPrinterManager.getVatRatePct(),
             vatFuelEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.FUEL),
             vatLubesEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.LUBES),
             vatGasesEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.GASES),
@@ -78,11 +80,14 @@ class SettingsViewModel @Inject constructor(
         vatLubes: Boolean = _uiState.value.vatLubesEnabled,
         vatGases: Boolean = _uiState.value.vatGasesEnabled,
         kraPin: String = _uiState.value.kraPin,
-        companyHeader: String = _uiState.value.companyHeader
+        companyHeader: String = _uiState.value.companyHeader,
+        vatRatePct: Double = _uiState.value.vatRatePct
     ) {
-        thermalPrinterManager.saveTaxPreferencesState(vatFuel, vatLubes, vatGases, kraPin, companyHeader)
+        val safeRate = vatRatePct.coerceIn(0.0, 50.0)
+        thermalPrinterManager.saveTaxPreferencesState(vatFuel, vatLubes, vatGases, kraPin, companyHeader, safeRate)
         _uiState.update {
             it.copy(
+                vatRatePct = safeRate,
                 vatFuelEnabled = vatFuel,
                 vatLubesEnabled = vatLubes,
                 vatGasesEnabled = vatGases,

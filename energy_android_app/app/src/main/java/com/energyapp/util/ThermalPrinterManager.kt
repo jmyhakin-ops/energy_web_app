@@ -110,7 +110,8 @@ class ThermalPrinterManager @Inject constructor(
         private const val PREFS_NAME = "alpha_p58e_printer_prefs"
         private const val KEY_SAVED_ADDRESS = "saved_printer_address"
         private const val KEY_SAVED_NAME = "saved_printer_name"
-        private const val KEY_VAT_RATE = "vat_rate_pct"
+        private const val KEY_VAT_RATE = "vat_rate_pct_v2"
+        private const val DEFAULT_VAT_RATE_PCT = 8.0f
         private const val KEY_VAT_FUEL = "vat_enabled_fuel"
         private const val KEY_VAT_LUBES = "vat_enabled_lubes"
         private const val KEY_VAT_GASES = "vat_enabled_gases"
@@ -169,9 +170,10 @@ class ThermalPrinterManager @Inject constructor(
             .apply()
     }
 
-    // ==================== 16% VAT INCLUSIVE LOCAL PREFERENCES ====================
+    // ==================== 8% VAT INCLUSIVE LOCAL PREFERENCES ====================
 
-    fun getVatRatePct(): Double = prefs.getFloat(KEY_VAT_RATE, 16f).toDouble().coerceIn(0.0, 50.0)
+    fun getVatRatePct(): Double =
+        prefs.getFloat(KEY_VAT_RATE, DEFAULT_VAT_RATE_PCT).toDouble().coerceIn(0.0, 50.0)
 
     fun isVatEnabledFor(category: ReceiptTaxCategory): Boolean {
         return when (category) {
@@ -190,9 +192,12 @@ class ThermalPrinterManager @Inject constructor(
         vatEnabledLubes: Boolean,
         vatEnabledGases: Boolean,
         kraPin: String,
-        companyHeader: String
+        companyHeader: String,
+        vatRatePct: Double = getVatRatePct()
     ) {
+        val safeRate = vatRatePct.coerceIn(0.0, 50.0).toFloat()
         prefs.edit()
+            .putFloat(KEY_VAT_RATE, safeRate)
             .putBoolean(KEY_VAT_FUEL, vatEnabledFuel)
             .putBoolean(KEY_VAT_LUBES, vatEnabledLubes)
             .putBoolean(KEY_VAT_GASES, vatEnabledGases)
@@ -629,7 +634,7 @@ class ThermalPrinterManager @Inject constructor(
             }
         }
 
-        // 7. 16% VAT INCLUSIVE BREAKDOWN
+        // 7. VAT INCLUSIVE BREAKDOWN (8% Default)
         val vatRate = getVatRatePct()
         if (isVatEnabledFor(receipt.taxCategory) && vatRate > 0.0 && receipt.totalAmount > 0.0) {
             val divisor = 1.0 + (vatRate / 100.0)
@@ -809,6 +814,7 @@ class ThermalPrinterManager @Inject constructor(
         vatLubes: Boolean,
         vatGases: Boolean,
         kraPin: String,
-        companyHeader: String
-    ) = saveTaxPreferences(vatFuel, vatLubes, vatGases, kraPin, companyHeader)
+        companyHeader: String,
+        vatRatePct: Double = getVatRatePct()
+    ) = saveTaxPreferences(vatFuel, vatLubes, vatGases, kraPin, companyHeader, vatRatePct)
 }
