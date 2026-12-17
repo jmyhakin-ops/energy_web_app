@@ -18,6 +18,7 @@ import {
     getPermissionsByCategory,
     DefaultRolePermissions,
     getPermissionsForRole,
+    isSuperUser,
     Permission,
 } from "@/lib/permissions"
 
@@ -52,25 +53,19 @@ const categoryInfo: Record<PermissionCategory, { icon: React.ReactNode; label: s
     [PermissionCategory.LICENSING]: { icon: <Key className="w-4 h-4" />, label: "🔑 Licensing", color: "bg-red-100 text-red-700" },
 }
 
-// Role colors based on role_id
+// Role colors matching DB user_roles (1=Admin, 2=Attendant, 3=Manager, 4=Supervisor, 5=Super Admin, 6=Director)
 const roleColors: Record<number, { bg: string; text: string; icon: string }> = {
-    1: { bg: "bg-purple-100", text: "text-purple-700", icon: "👑" },
-    2: { bg: "bg-pink-100", text: "text-pink-700", icon: "🎯" },
+    1: { bg: "bg-pink-100", text: "text-pink-700", icon: "🎯" },
+    2: { bg: "bg-green-100", text: "text-green-700", icon: "⛽" },
     3: { bg: "bg-cyan-100", text: "text-cyan-700", icon: "💼" },
     4: { bg: "bg-orange-100", text: "text-orange-700", icon: "👔" },
-    5: { bg: "bg-green-100", text: "text-green-700", icon: "⛽" },
+    5: { bg: "bg-purple-100", text: "text-purple-700", icon: "👑" },
+    6: { bg: "bg-blue-100", text: "text-blue-700", icon: "🏛️" },
 }
 
-// Get default permissions for a role
-function getDefaultPermissionsForRoleId(roleId: number): Set<string> {
-    switch (roleId) {
-        case 1: return DefaultRolePermissions.SUPER_ADMIN.permissions
-        case 2: return DefaultRolePermissions.ADMIN.permissions
-        case 3: return DefaultRolePermissions.MANAGER.permissions
-        case 4: return DefaultRolePermissions.SUPERVISOR.permissions
-        case 5: return DefaultRolePermissions.PUMP_ATTENDANT.permissions
-        default: return new Set()
-    }
+// Get default permissions matching DB role_id + role_name
+function getDefaultPermissionsForRoleId(roleId: number, roleName?: string): Set<string> {
+    return new Set(getPermissionsForRole(roleName, roleId))
 }
 
 // Role Card Component
@@ -246,30 +241,36 @@ export default function UserRolesPage() {
                 }
             }
 
-            // If no roles from DB, use defaults
+            // If no roles from DB, use defaults matching Supabase user_roles table
             if (dbRoles.length === 0) {
                 dbRoles = [
-                    { role_id: 1, role_name: "Super Admin" },
-                    { role_id: 2, role_name: "Admin" },
+                    { role_id: 1, role_name: "Admin" },
+                    { role_id: 2, role_name: "Pump Attendant" },
                     { role_id: 3, role_name: "Manager" },
                     { role_id: 4, role_name: "Supervisor" },
-                    { role_id: 5, role_name: "Pump Attendant" },
+                    { role_id: 5, role_name: "Super Admin" },
+                    { role_id: 6, role_name: "Director" },
                 ]
             }
 
             // Map to roles with permissions
             const rolesWithPermissions: RoleWithPermissions[] = dbRoles.map((r) => {
-                const defaultPerms = getDefaultPermissionsForRoleId(r.role_id)
+                const defaultPerms = getDefaultPermissionsForRoleId(r.role_id, r.role_name)
                 const colors = roleColors[r.role_id] || { bg: "bg-gray-100", text: "text-gray-700", icon: "🔰" }
+                const superRole = isSuperUser(r.role_name, r.role_id)
 
                 let description = ""
-                switch (r.role_id) {
-                    case 1: description = "Full system access with all permissions including licensing"; break
-                    case 2: description = "Full access except licensing and superuser management"; break
-                    case 3: description = "Full operational control - manage stations, pumps, users"; break
-                    case 4: description = "Oversee attendants and shifts - can logout pump attendants"; break
-                    case 5: description = "Record sales only - no dashboard access"; break
-                    default: description = "Custom role with configurable permissions"
+                if (superRole) {
+                    description = "Developer / Superuser exclusive — full system access including Settings & Licensing"
+                } else {
+                    switch (r.role_id) {
+                        case 1: description = "Station Admin — operational control excluding Settings, Superuser & Licensing"; break
+                        case 2: description = "Pump Attendant — forecourt POS sales only (no Settings / Dashboard admin)"; break
+                        case 3: description = "Station Manager — manage pumps, shifts, credit & staff (no System Settings)"; break
+                        case 4: description = "Supervisor — oversee attendants & shifts (no System Settings)"; break
+                        case 6: description = "Director — executive reports & audit oversight (no System Settings)"; break
+                        default: description = "Custom role with configurable permissions (Settings reserved for Super Admin)"
+                    }
                 }
 
                 return {
@@ -279,8 +280,8 @@ export default function UserRolesPage() {
                     colorHex: "#6366F1",
                     icon: colors.icon,
                     permissions: defaultPerms,
-                    isEditable: r.role_id !== 1, // Super Admin is not editable
-                    isSystemRole: r.role_id <= 5,
+                    isEditable: !superRole, // Super Admin / Developer role is protected
+                    isSystemRole: r.role_id <= 6,
                 }
             })
 
@@ -297,6 +298,17 @@ export default function UserRolesPage() {
 
     const handleTogglePermission = (permissionId: string) => {
         if (!selectedRole || !selectedRole.isEditable) return
+        if (
+            (permissionId === 'view_settings' ||
+                permissionId === 'system_config' ||
+                permissionId === 'manage_licenses' ||
+                permissionId === 'view_licenses' ||
+                permissionId === 'revoke_licenses') &&
+            !isSuperUser(selectedRole.role_name, selectedRole.role_id)
+        ) {
+            toast.error("Super Admin / Developer Only", "Settings & Licensing permissions are permanently locked to Super Admin / Superuser only.")
+            return
+        }
 
         setRoles((prev) =>
             prev.map((r) => {
@@ -319,7 +331,11 @@ export default function UserRolesPage() {
     const handleToggleCategory = (category: PermissionCategory, enable: boolean) => {
         if (!selectedRole || !selectedRole.isEditable) return
 
-        const categoryPerms = getPermissionsByCategory(category).map((p) => p.id)
+        const lockedSuperOnlyIds = new Set(['view_settings', 'system_config', 'manage_licenses', 'view_licenses', 'revoke_licenses'])
+        const roleIsSuper = isSuperUser(selectedRole.role_name, selectedRole.role_id)
+        const categoryPerms = getPermissionsByCategory(category)
+            .map((p) => p.id)
+            .filter((id) => roleIsSuper || !lockedSuperOnlyIds.has(id))
 
         setRoles((prev) =>
             prev.map((r) => {

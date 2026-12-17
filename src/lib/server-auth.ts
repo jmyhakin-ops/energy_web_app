@@ -171,12 +171,31 @@ export function isAdminOrManagerRole(roleId: number, roleName?: string | null): 
 }
 
 /**
+ * Strict Super Admin / Superuser / Developer check used for Settings, System Config & Tenant Schema endpoints.
+ * Regular Admin (role_id=1), Manager (3), Supervisor (4), Director (6) & Pump Attendant (2) are EXCLUDED.
+ */
+export function isSuperAdminAccess(opts: {
+  roleId?: number | null
+  roleName?: string | null
+  username?: string | null
+}): boolean {
+  const rn = String(opts.roleName || "").toLowerCase().trim()
+  const usr = String(opts.username || "").toLowerCase().trim()
+  if (usr === "superadmin" || usr === "superuser") return true
+  if (rn.includes("super") || rn.includes("developer")) return true
+  if (rn && (rn === "admin" || rn.includes("manager") || rn.includes("supervisor") || rn.includes("attendant") || rn.includes("director"))) {
+    return false
+  }
+  return opts.roleId === 5
+}
+
+/**
  * Live DB guard ensuring the caller's session exists, the account is still active (`is_active`),
- * and optionally enforces Admin/Manager privileges against `<schema>.users_new`.
+ * and optionally enforces Admin/Manager or strict Super Admin / Developer privileges against `<schema>.users_new`.
  */
 export async function requireAuthenticatedApi(
   request: NextRequest,
-  opts: { requireAdmin?: boolean; schemaOverride?: string } = {}
+  opts: { requireAdmin?: boolean; requireSuperAdmin?: boolean; schemaOverride?: string } = {}
 ): Promise<{ ok: true; session: SessionPayload } | { ok: false; status: number; message: string }> {
   const session = await getSessionFromRequest(request)
   if (!session) {
@@ -192,7 +211,7 @@ export async function requireAuthenticatedApi(
     const db = createClient(supabaseUrl, supabaseKey, { db: { schema } })
     const { data: liveUser, error } = await db
       .from("users_new")
-      .select("user_id, role_id, is_active, role:user_roles(role_name)")
+      .select("user_id, username, role_id, is_active, role:user_roles(role_name)")
       .eq("user_id", session.uid)
       .maybeSingle()
 
@@ -206,7 +225,24 @@ export async function requireAuthenticatedApi(
       }
       const roleRel = (liveUser as { role?: { role_name?: string } | Array<{ role_name?: string }> }).role
       const liveRoleName = Array.isArray(roleRel) ? roleRel[0]?.role_name : roleRel?.role_name
-      if (opts.requireAdmin && !isAdminOrManagerRole(liveUser.role_id, liveRoleName || session.rname)) {
+      const effectiveRoleName = liveRoleName || session.rname
+      const effectiveUsername = liveUser.username || session.usr
+
+      if (
+        opts.requireSuperAdmin &&
+        !isSuperAdminAccess({
+          roleId: liveUser.role_id,
+          roleName: effectiveRoleName,
+          username: effectiveUsername,
+        })
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          message: "Forbidden: Settings are restricted to Super Admin / Superuser only.",
+        }
+      }
+      if (opts.requireAdmin && !isAdminOrManagerRole(liveUser.role_id, effectiveRoleName)) {
         return {
           ok: false,
           status: 403,
@@ -217,6 +253,20 @@ export async function requireAuthenticatedApi(
     }
   }
 
+  if (
+    opts.requireSuperAdmin &&
+    !isSuperAdminAccess({
+      roleId: session.rid,
+      roleName: session.rname,
+      username: session.usr,
+    })
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      message: "Forbidden: Settings are restricted to Super Admin / Superuser only.",
+    }
+  }
   if (opts.requireAdmin && !isAdminOrManagerRole(session.rid, session.rname)) {
     return {
       ok: false,

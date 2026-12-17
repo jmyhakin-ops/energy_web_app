@@ -48,6 +48,7 @@ import {
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { canAccessSettings } from "@/lib/permissions"
 import { PosBottomTaskbar } from "./pos-bottom-taskbar"
 import { AlphaEnergyBrandIcon } from "@/components/ui/alpha-energy-icon"
 
@@ -214,15 +215,28 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       router.replace("/login")
     }
 
-    // Verify HttpOnly server session cookie on mount (prevents localStorage-only session spoofing)
+    // Verify HttpOnly server session cookie on mount and sync authoritative role/username
     fetch("/api/session", { cache: "no-store" })
-      .then((res) => {
+      .then(async (res) => {
         if (res.status === 401) {
           try {
             localStorage.removeItem("currentUser")
             localStorage.removeItem("user_session")
           } catch {}
           router.replace("/login")
+          return
+        }
+        if (res.ok) {
+          const data = await res.json().catch(() => null)
+          if (data?.authenticated && data?.user) {
+            setUser((prev) => ({
+              ...(prev || {}),
+              id: data.user.id ?? prev?.id,
+              username: data.user.username ?? prev?.username,
+              roleId: data.user.roleId ?? prev?.roleId,
+              roleName: data.user.roleName || ROLE_MAP[data.user.roleId] || prev?.roleName,
+            }))
+          }
         }
       })
       .catch(() => {})
@@ -359,7 +373,21 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     router.push("/login")
   }
 
-  const allItems = useMemo(() => MENU_GROUPS.flatMap((g) => g.items), [])
+  const canOpenSettings = useMemo(
+    () => canAccessSettings(user?.roleName, user?.roleId, user?.username),
+    [user?.roleName, user?.roleId, user?.username]
+  )
+
+  const visibleMenuGroups = useMemo(
+    () =>
+      MENU_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => item.href !== "/dashboard/settings" || canOpenSettings),
+      })).filter((group) => group.items.length > 0),
+    [canOpenSettings]
+  )
+
+  const allItems = useMemo(() => visibleMenuGroups.flatMap((g) => g.items), [visibleMenuGroups])
   const paletteItems = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase()
     if (!q) return allItems
@@ -490,7 +518,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
             </div>
           )}
 
-          {MENU_GROUPS.map((group) => {
+          {visibleMenuGroups.map((group) => {
             const isExpanded = expandedGroups[group.name]
             const GroupIcon = group.icon
             const isGroupActive = group.items.some((item) => isActive(item.href))
@@ -748,14 +776,16 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                   </span>
                 </Link>
 
-                {/* Settings Button */}
-                <Link
-                  href="/dashboard/settings"
-                  className="w-9 h-9 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-600 hover:text-blue-600 flex items-center justify-center shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:scale-105 transition-all"
-                  title="Settings"
-                >
-                  <Settings size={16} strokeWidth={2.2} />
-                </Link>
+                {/* Settings Button — Developer / Super Admin ONLY */}
+                {canOpenSettings && (
+                  <Link
+                    href="/dashboard/settings"
+                    className="w-9 h-9 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-600 hover:text-blue-600 flex items-center justify-center shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:scale-105 transition-all"
+                    title="Settings (Super Admin Only)"
+                  >
+                    <Settings size={16} strokeWidth={2.2} />
+                  </Link>
+                )}
 
                 <div className="hidden sm:block h-6 w-[1px] bg-slate-200/90 mx-0.5" />
 
@@ -880,13 +910,15 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                         </div>
                       </div>
                       <div className="p-2 space-y-0.5">
-                        <Link
-                          href="/dashboard/settings"
-                          onClick={() => setShowUserMenu(false)}
-                          className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold"
-                        >
-                          <User size={14} /> Station Settings
-                        </Link>
+                        {canOpenSettings && (
+                          <Link
+                            href="/dashboard/settings"
+                            onClick={() => setShowUserMenu(false)}
+                            className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold"
+                          >
+                            <User size={14} /> Station Settings (Super Admin)
+                          </Link>
+                        )}
                         <Link
                           href="/dashboard/users"
                           onClick={() => setShowUserMenu(false)}

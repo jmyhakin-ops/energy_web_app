@@ -19,6 +19,7 @@ import {
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
+import { canAccessSettings } from "@/lib/permissions"
 import {
   DEFAULT_TAX_CONFIG,
   computeInclusiveVat,
@@ -139,6 +140,7 @@ function SettingsContent() {
   const tabParam = searchParams.get("tab")
 
   const [activeSchema, setActiveSchema] = useState("public")
+  const [authStatus, setAuthStatus] = useState<"checking" | "allowed" | "denied">("checking")
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() => {
     if (tabParam === "database") return "database"
     if (tabParam === "policy") return "policy"
@@ -149,7 +151,32 @@ function SettingsContent() {
 
   useEffect(() => {
     setActiveSchema(getActiveDbSchema())
-  }, [])
+    let active = true
+    fetch("/api/session", { cache: "no-store" })
+      .then(async (res) => {
+        if (!active) return
+        if (!res.ok) {
+          setAuthStatus("denied")
+          router.replace("/dashboard?restricted=settings")
+          return
+        }
+        const data = await res.json().catch(() => null)
+        const u = data?.user
+        const ok = Boolean(u && canAccessSettings(u.roleName, u.roleId, u.username))
+        if (!ok) {
+          setAuthStatus("denied")
+          router.replace("/dashboard?restricted=settings")
+          return
+        }
+        setAuthStatus("allowed")
+      })
+      .catch(() => {
+        if (active) setAuthStatus("denied")
+      })
+    return () => {
+      active = false
+    }
+  }, [router])
 
   useEffect(() => {
     if (
@@ -301,6 +328,40 @@ function SettingsContent() {
       icon: <SettingsIcon className="w-4 h-4" />,
     },
   ]
+
+  if (authStatus === "checking") {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <div className="px-6 py-4 rounded-2xl bg-white border border-blue-200 shadow-sm text-xs font-bold text-[#0A224E]">
+          Verifying Super Admin / Developer privileges...
+        </div>
+      </div>
+    )
+  }
+
+  if (authStatus !== "allowed") {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-[24px] bg-white border-[1.5px] border-rose-200 shadow-lg p-6 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-black text-slate-900">Restricted Access · Super Admin Only</h2>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            System Settings (Daraja API keys, Tenant Database isolation, VAT &amp; Policy controls) are strictly reserved for the{" "}
+            <strong>Super Admin / Developer</strong> account only.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.replace("/dashboard")}
+            className="px-5 py-2.5 rounded-full bg-slate-900 text-white text-xs font-extrabold hover:bg-slate-800"
+          >
+            Return to Dashboard
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div

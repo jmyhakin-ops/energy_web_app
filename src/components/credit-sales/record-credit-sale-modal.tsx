@@ -769,23 +769,37 @@ export function RecordCreditSaleModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
               {isCredit ? (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[10px] font-bold uppercase text-slate-600">
-                      Paid Amount Now (KES)
+                <div className="sm:col-span-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="text-[10.5px] font-black uppercase text-purple-900">
+                      Customer Paid Now / Partial Deposit (KES)
                     </label>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setPaidInput("0")}
-                        className="px-1.5 py-0.5 rounded bg-slate-200/80 text-[9.5px] font-bold text-slate-700 hover:bg-slate-300"
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
+                          effectivePaidKes === 0 ? "bg-purple-700 text-white" : "bg-slate-200/80 text-slate-700 hover:bg-slate-300"
+                        }`}
                       >
-                        0%
+                        Full Credit (0)
                       </button>
+                      {[2000, 5000, 10000].map((presetAmt) => (
+                        <button
+                          key={presetAmt}
+                          type="button"
+                          disabled={computedAmount > 0 && presetAmt > computedAmount}
+                          onClick={() => setPaidInput(String(presetAmt))}
+                          className="px-2 py-0.5 rounded-lg bg-emerald-100 text-[10px] font-bold text-emerald-800 hover:bg-emerald-200 disabled:opacity-40"
+                        >
+                          +{presetAmt.toLocaleString("en-KE")}
+                        </button>
+                      ))}
                       <button
                         type="button"
+                        disabled={computedAmount <= 0}
                         onClick={() => setPaidInput(String(Math.round(computedAmount * 0.5)))}
-                        className="px-1.5 py-0.5 rounded bg-emerald-100 text-[9.5px] font-bold text-emerald-800 hover:bg-emerald-200"
+                        className="px-2 py-0.5 rounded-lg bg-blue-100 text-[10px] font-bold text-blue-800 hover:bg-blue-200 disabled:opacity-40"
                       >
                         50%
                       </button>
@@ -798,7 +812,7 @@ export function RecordCreditSaleModal({
                     max={computedAmount > 0 ? computedAmount : undefined}
                     value={paidInput}
                     onChange={(e) => setPaidInput(e.target.value)}
-                    placeholder="0.00 (partial deposit optional)"
+                    placeholder="Enter partial payment e.g. 5000 (leave 0 for full credit)"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-white font-mono text-sm font-black text-emerald-800 outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -813,15 +827,16 @@ export function RecordCreditSaleModal({
                 </div>
               )}
 
-              {isCredit && effectivePaidKes > 0 && (
+              {isCredit && (
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    Deposit Paid Via
+                    {effectivePaidKes > 0 ? "Deposit Paid Via" : "Deposit Channel (If Paying Part)"}
                   </label>
                   <select
                     value={upfrontMethod}
+                    disabled={effectivePaidKes <= 0}
                     onChange={(e) => setUpfrontMethod(e.target.value as UpfrontTenderMode)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 outline-none focus:border-emerald-500 disabled:opacity-50"
                   >
                     <option value="cash">Cash Counter</option>
                     <option value="mpesa">M-Pesa Code</option>
@@ -831,7 +846,7 @@ export function RecordCreditSaleModal({
               )}
 
               {(needsMpesaCode || paymentMethod === "card" || (isCredit && effectivePaidKes > 0 && upfrontMethod === "card")) && (
-                <div className={!isCredit || effectivePaidKes <= 0 ? "sm:col-span-2" : ""}>
+                <div className="sm:col-span-3">
                   <label className="block text-[10px] font-bold uppercase text-emerald-700 mb-1">
                     {needsMpesaCode ? "M-Pesa Confirmation Code *" : "Visa / Card Auth Slip Ref (Opt)"}
                   </label>
@@ -846,6 +861,23 @@ export function RecordCreditSaleModal({
                 </div>
               )}
             </div>
+
+            {isCredit && computedAmount > 0 && (
+              <div className="p-2.5 rounded-xl bg-white border border-purple-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-slate-700">
+                  Sold: <strong className="font-mono text-slate-900">{formatCurrency(computedAmount)}</strong>
+                  {" − "}
+                  Paid Now: <strong className="font-mono text-emerald-700">{formatCurrency(effectivePaidKes)}</strong>
+                  {" = "}
+                  Today&apos;s Added Debt: <strong className="font-mono text-rose-700">{formatCurrency(todayDebtKes)}</strong>
+                </span>
+                {selectedCustomer && (
+                  <span className="font-black text-purple-900 font-mono">
+                    New Total Debt: {formatCurrency(projectedBalance)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">

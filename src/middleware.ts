@@ -4,6 +4,7 @@ import {
   SESSION_COOKIE_NAME,
   checkSlidingRateLimit,
   getClientIp,
+  isSuperAdminAccess,
   verifySessionToken,
 } from "@/lib/server-auth"
 
@@ -39,6 +40,20 @@ export async function middleware(request: NextRequest) {
       const loginUrl = new URL("/login", request.url)
       loginUrl.searchParams.set("next", pathname)
       return NextResponse.redirect(loginUrl)
+    }
+
+    // Strict Super Admin / Superuser / Developer ONLY lock on System Settings
+    if (pathname === "/dashboard/settings" || pathname.startsWith("/dashboard/settings/")) {
+      const allowed = isSuperAdminAccess({
+        roleId: session.rid,
+        roleName: session.rname,
+        username: session.usr,
+      })
+      if (!allowed) {
+        const denyUrl = new URL("/dashboard", request.url)
+        denyUrl.searchParams.set("restricted", "settings")
+        return NextResponse.redirect(denyUrl)
+      }
     }
   }
 

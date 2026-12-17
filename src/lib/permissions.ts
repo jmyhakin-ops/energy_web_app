@@ -61,10 +61,10 @@ export const AppPermissions: Record<string, Permission> = {
     CLOSE_SHIFT: { id: 'close_shift', name: 'Close Shift', description: 'End a shift', category: PermissionCategory.SHIFT_MANAGEMENT, icon: '⏹️' },
     MANAGE_SHIFT_DEFINITIONS: { id: 'manage_shift_definitions', name: 'Manage Shift Definitions', description: 'Define shift times', category: PermissionCategory.SHIFT_MANAGEMENT, icon: '⏰' },
 
-    // Settings Permissions
-    VIEW_SETTINGS: { id: 'view_settings', name: 'View Settings', description: 'Access settings', category: PermissionCategory.SETTINGS, icon: '⚙️' },
+    // Settings Permissions (SUPERUSER / SUPERADMIN / DEVELOPER ONLY)
+    VIEW_SETTINGS: { id: 'view_settings', name: 'View Settings (Superuser Only)', description: 'Developer & Super Admin exclusive Settings page access', category: PermissionCategory.SETTINGS, icon: '⚙️' },
     MANAGE_ROLES: { id: 'manage_roles', name: 'Manage Roles', description: 'Configure user roles', category: PermissionCategory.SETTINGS, icon: '🛡️' },
-    SYSTEM_CONFIG: { id: 'system_config', name: 'System Configuration', description: 'Advanced settings', category: PermissionCategory.SETTINGS, icon: '🔧' },
+    SYSTEM_CONFIG: { id: 'system_config', name: 'System Configuration (Superuser Only)', description: 'Daraja C2B/STK keys, Tax/VAT & Tenant DB provisioning', category: PermissionCategory.SETTINGS, icon: '🔧' },
 
     // Transaction Permissions
     VIEW_TRANSACTIONS: { id: 'view_transactions', name: 'View Transactions', description: 'See all transactions', category: PermissionCategory.TRANSACTIONS, icon: '📝' },
@@ -96,12 +96,12 @@ export interface RolePermissionTemplate {
     isSystemRole: boolean
 }
 
-// Default Role Permissions - matches mobile app exactly
+// Default Role Permissions — aligned to live Postgres user_roles (1=Admin, 2=Attendant, 3=Manager, 4=Supervisor, 5=Super Admin, 6=Director)
 export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
     SUPER_ADMIN: {
-        roleId: 1,
+        roleId: 5,
         roleName: 'Super Admin',
-        description: 'Full system access with all permissions including licensing',
+        description: 'Developer / Superuser exclusive — full access including System Settings, Daraja API & Licensing',
         colorHex: '#7C3AED',
         icon: '👑',
         permissions: new Set(getAllPermissions().map(p => p.id)),
@@ -109,9 +109,9 @@ export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
         isSystemRole: true,
     },
     ADMIN: {
-        roleId: 2,
+        roleId: 1,
         roleName: 'Admin',
-        description: 'Full access except licensing and superuser management',
+        description: 'Station Admin — full operational access excluding System Settings, Licensing & Superuser tools',
         colorHex: '#EC4899',
         icon: '🎯',
         permissions: new Set([
@@ -121,7 +121,7 @@ export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
             'view_users', 'create_user', 'edit_user', 'delete_user', 'manage_attendants', 'manage_login',
             'view_pumps', 'create_pump', 'edit_pump', 'delete_pump',
             'view_shifts', 'open_shift', 'close_shift', 'manage_shift_definitions',
-            'view_settings', 'manage_roles', 'system_config',
+            'manage_roles',
             'view_transactions', 'edit_transaction',
         ]),
         isEditable: true,
@@ -130,7 +130,7 @@ export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
     MANAGER: {
         roleId: 3,
         roleName: 'Manager',
-        description: 'Full operational control - manage stations, pumps, users, shifts',
+        description: 'Full operational control - manage stations, pumps, users, shifts (no System Settings)',
         colorHex: '#06B6D4',
         icon: '💼',
         permissions: new Set([
@@ -140,7 +140,6 @@ export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
             'view_users', 'create_user', 'edit_user', 'manage_attendants', 'manage_login',
             'view_pumps', 'create_pump', 'edit_pump',
             'view_shifts', 'open_shift', 'close_shift', 'manage_shift_definitions',
-            'view_settings',
             'view_transactions',
         ]),
         isEditable: true,
@@ -165,13 +164,27 @@ export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
         isSystemRole: true,
     },
     PUMP_ATTENDANT: {
-        roleId: 5,
+        roleId: 2,
         roleName: 'Pump Attendant',
-        description: 'Record sales only - no dashboard access',
+        description: 'Record sales only - no dashboard or settings access',
         colorHex: '#22C55E',
         icon: '⛽',
         permissions: new Set([
             'make_sale', 'view_sales',
+        ]),
+        isEditable: true,
+        isSystemRole: true,
+    },
+    DIRECTOR: {
+        roleId: 6,
+        roleName: 'Director',
+        description: 'Executive oversight, reports & approvals (no System Settings)',
+        colorHex: '#2563EB',
+        icon: '🏛️',
+        permissions: new Set([
+            'view_dashboard', 'view_dashboard_stats',
+            'view_sales', 'view_reports', 'export_reports', 'view_analytics',
+            'view_users', 'view_pumps', 'view_shifts', 'view_transactions',
         ]),
         isEditable: true,
         isSystemRole: true,
@@ -182,13 +195,13 @@ export const DefaultRolePermissions: Record<string, RolePermissionTemplate> = {
  * Get permissions for a role by name or ID
  */
 export function getPermissionsForRole(roleName?: string | null, roleId: number = 0): Set<string> {
-    // First try by role name
     const normalizedName = roleName?.toLowerCase()?.trim()
 
     switch (normalizedName) {
         case 'super admin':
         case 'superadmin':
         case 'superuser':
+        case 'developer':
             return DefaultRolePermissions.SUPER_ADMIN.permissions
         case 'admin':
             return DefaultRolePermissions.ADMIN.permissions
@@ -196,18 +209,22 @@ export function getPermissionsForRole(roleName?: string | null, roleId: number =
             return DefaultRolePermissions.MANAGER.permissions
         case 'supervisor':
             return DefaultRolePermissions.SUPERVISOR.permissions
+        case 'director':
+            return DefaultRolePermissions.DIRECTOR.permissions
         case 'pump attendant':
         case 'attendant':
             return DefaultRolePermissions.PUMP_ATTENDANT.permissions
         default:
-            // Fallback to roleId
+            // Matches Supabase DB user_roles IDs: 1=Admin, 2=Pump Attendant, 3=Manager, 4=Supervisor, 5=Super Admin, 6=Director
             switch (roleId) {
-                case 1: return DefaultRolePermissions.SUPER_ADMIN.permissions
-                case 2: return DefaultRolePermissions.ADMIN.permissions
+                case 5: return DefaultRolePermissions.SUPER_ADMIN.permissions
+                case 1: return DefaultRolePermissions.ADMIN.permissions
                 case 3: return DefaultRolePermissions.MANAGER.permissions
                 case 4: return DefaultRolePermissions.SUPERVISOR.permissions
-                case 5: return DefaultRolePermissions.PUMP_ATTENDANT.permissions
-                default: return DefaultRolePermissions.PUMP_ATTENDANT.permissions
+                case 6: return DefaultRolePermissions.DIRECTOR.permissions
+                case 2:
+                default:
+                    return DefaultRolePermissions.PUMP_ATTENDANT.permissions
             }
     }
 }
@@ -221,11 +238,39 @@ export function hasPermission(roleName: string | null | undefined, permissionId:
 }
 
 /**
- * Check if a role is a superuser/superadmin (owner/developer only)
+ * Check if a role/user is a superuser/superadmin/developer
  */
-export function isSuperUser(roleName: string | null | undefined): boolean {
-    const normalizedName = roleName?.toLowerCase()?.trim()
-    return normalizedName === 'super admin' || normalizedName === 'superadmin' || normalizedName === 'superuser'
+export function isSuperUser(
+    roleName: string | null | undefined,
+    roleId?: number | null,
+    username?: string | null
+): boolean {
+    const normalizedName = roleName?.toLowerCase()?.trim() || ''
+    const normalizedUser = username?.toLowerCase()?.trim() || ''
+    if (normalizedUser === 'superadmin' || normalizedUser === 'superuser') return true
+    if (normalizedName.includes('super') || normalizedName.includes('developer')) return true
+    if (
+        normalizedName &&
+        (normalizedName === 'admin' ||
+            normalizedName.includes('manager') ||
+            normalizedName.includes('supervisor') ||
+            normalizedName.includes('attendant') ||
+            normalizedName.includes('director'))
+    ) {
+        return false
+    }
+    return roleId === 5
+}
+
+/**
+ * Can access Settings page (SUPERUSER / SUPERADMIN / DEVELOPER ONLY)
+ */
+export function canAccessSettings(
+    roleName?: string | null,
+    roleId?: number | null,
+    username?: string | null
+): boolean {
+    return isSuperUser(roleName, roleId, username)
 }
 
 /**

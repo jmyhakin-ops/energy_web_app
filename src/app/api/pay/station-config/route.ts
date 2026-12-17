@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
     )
 
     const auth = await requireAuthenticatedApi(request, {
-      requireAdmin: true,
+      requireSuperAdmin: true,
       schemaOverride: activeSchema,
     })
     if (!auth.ok) {
