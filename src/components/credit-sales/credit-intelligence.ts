@@ -101,7 +101,7 @@ export interface EnrichedCreditSale {
   isRegisteredAccount: boolean
 }
 
-export type AccountHealthTier = "cleared" | "active" | "near_limit" | "over_limit"
+export type AccountHealthTier = "overpaid" | "cleared" | "active" | "near_limit" | "over_limit"
 
 export interface EnrichedCreditAccount {
   customer: CreditCustomerRow
@@ -114,6 +114,7 @@ export interface EnrichedCreditAccount {
   lastPaymentAt: string | null
   daysSinceLastPayment: number | null
   netComputedBalance: number
+  /** Signed balance: >0 = Customer Owes Business (Debt), 0 = Settled, <0 = Customer Prepayment / Overpayment */
   effectiveBalance: number
   dbStoredBalance: number
   syncDeltaKes: number
@@ -325,16 +326,21 @@ export function buildEnrichedCreditAccounts(
       : null
 
     const dbStoredBalance = Number(c.outstanding_balance || 0)
-    const netComputedBalance = Math.max(0, totalCreditSalesKes - totalPaidKes)
-    // Reconcile stale DB balance against actual POS sales minus payments
-    const effectiveBalance = Math.max(dbStoredBalance, netComputedBalance)
-    const syncDeltaKes = netComputedBalance - dbStoredBalance
-    const isOutOfSync = netComputedBalance > dbStoredBalance + 0.5
+    // Negative dbStoredBalance (< 0) = Customer Prepayment / Overpayment (Business owes customer)
+    // Positive dbStoredBalance (> 0) = Customer Owes Business (Receivable / Debt)
+    const netComputedBalance = totalCreditSalesKes - totalPaidKes
+    const effectiveBalance =
+      dbStoredBalance < 0
+        ? dbStoredBalance
+        : Math.max(dbStoredBalance, Math.max(0, netComputedBalance))
+    const syncDeltaKes = dbStoredBalance < 0 ? 0 : Math.max(0, netComputedBalance) - dbStoredBalance
+    const isOutOfSync = dbStoredBalance >= 0 && Math.max(0, netComputedBalance) > dbStoredBalance + 0.5
     const limit = Number(c.credit_limit || 0)
-    const utilizationPct = limit > 0 ? (effectiveBalance / limit) * 100 : 0
+    const utilizationPct = limit > 0 && effectiveBalance > 0 ? (effectiveBalance / limit) * 100 : 0
 
     let healthTier: AccountHealthTier = "active"
-    if (effectiveBalance <= 0) healthTier = "cleared"
+    if (effectiveBalance < -0.01) healthTier = "overpaid"
+    else if (effectiveBalance <= 0.01) healthTier = "cleared"
     else if (limit > 0 && effectiveBalance > limit) healthTier = "over_limit"
     else if (limit > 0 && utilizationPct >= 80) healthTier = "near_limit"
 
@@ -503,13 +509,13 @@ export function buildCustomerStatement(params: {
     })
   }
 
-  // Reconcile opening brought-forward balance vs net POS ledger
+  // Reconcile opening brought-forward balance / overpayment vs net POS ledger
   const ledgerNet = Math.max(
     0,
     events.reduce((acc, ev) => acc + (ev.entryType === "debit" ? ev.amount : -ev.amount), 0)
   )
   const dbBal = Number(customer.outstanding_balance || 0)
-  const closingBalance = Math.max(dbBal, ledgerNet)
+  const closingBalance = dbBal < 0 ? dbBal : Math.max(dbBal, ledgerNet)
 
   return {
     lines,

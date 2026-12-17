@@ -263,8 +263,10 @@ export default function CreditCustomersPage() {
   const kpis = useMemo(() => {
     const accounts = ledgerSummary.accounts
     const activeAccounts = customers.filter((c) => c.is_active).length
-    const owingAccounts = accounts.filter((a) => a.effectiveBalance > 0).length
-    const totalReceivables = accounts.reduce((s, a) => s + a.effectiveBalance, 0)
+    const owingAccounts = accounts.filter((a) => a.effectiveBalance > 0.01).length
+    const overpaidAccounts = accounts.filter((a) => a.effectiveBalance < -0.01).length
+    const totalReceivables = accounts.reduce((s, a) => s + Math.max(0, a.effectiveBalance), 0)
+    const totalPrepayments = accounts.reduce((s, a) => s + Math.max(0, -a.effectiveBalance), 0)
     const totalSalesKes = filteredSales.reduce((s, r) => s + r.amountKes, 0)
     const totalLiters = filteredSales.reduce((s, r) => s + r.litersSold, 0)
     const totalPaidKes = filteredPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
@@ -278,7 +280,9 @@ export default function CreditCustomersPage() {
       totalAccounts: customers.length,
       activeAccounts,
       owingAccounts,
+      overpaidAccounts,
       totalReceivables,
+      totalPrepayments,
       totalSalesKes,
       totalLiters,
       totalPaidKes,
@@ -402,7 +406,7 @@ export default function CreditCustomersPage() {
 
     if (payErr) throw payErr
 
-    const newBalance = Math.max(0, Number((payload.effectiveCurrentBalance - payload.amount).toFixed(2)))
+    const newBalance = Number((payload.effectiveCurrentBalance - payload.amount).toFixed(2))
     const { error: custErr } = await supabase
       .from("credit_customers")
       .update({
@@ -898,7 +902,7 @@ export default function CreditCustomersPage() {
         </div>
 
         {/* 2. 6-CARD DATA-DRIVEN ULTRA HERO KPI STRIP */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-3.5">
           <UltraHeroCard
             variant="purple"
             icon={<Users className="w-4 h-4" />}
@@ -913,8 +917,12 @@ export default function CreditCustomersPage() {
             icon={<Wallet className="w-4 h-4" />}
             label="True Receivables"
             value={formatCurrency(kpis.totalReceivables)}
-            badge={`${kpis.owingAccounts} Owing`}
-            sublabel="Live POS sales - payments"
+            badge={kpis.overpaidAccounts > 0 ? `${kpis.owingAccounts} Owing · ${kpis.overpaidAccounts} Cr` : `${kpis.owingAccounts} Owing`}
+            sublabel={
+              kpis.totalPrepayments > 0
+                ? `Customer Overpayments: Cr ${formatCurrency(kpis.totalPrepayments)}`
+                : "Live POS sales - payments"
+            }
             trendSeries={kpiSeries.receivables}
             onClick={() => {
               const firstOwing = ledgerSummary.accounts.find((a) => a.effectiveBalance > 0)?.customer || null
@@ -963,24 +971,20 @@ export default function CreditCustomersPage() {
 
         {/* 3. ANALYTICS & TOP DEBTORS ROW */}
         {(viewSection === "all" || viewSection === "analytics") && (
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            <div className="xl:col-span-7">
-              <CreditFlowTrendChart data={dailyFlow} />
-            </div>
-            <div className="xl:col-span-5">
-              <ReceivablesHealthAndDebtorsCard
-                accounts={ledgerSummary.accounts}
-                totalIssuedAll={kpis.totalSalesKes}
-                totalCollectedAll={kpis.totalPaidKes}
-                activeHealth={activeHealth}
-                onSelectHealth={(t) => setActiveHealth(t)}
-                onReceivePayment={(cust) => {
-                  setPaymentModalCustomer(cust)
-                  setShowReceivePaymentModal(true)
-                }}
-                onOpenStatement={(cust) => setStatementCustomer(cust)}
-              />
-            </div>
+          <div className="space-y-5">
+            <CreditFlowTrendChart data={dailyFlow} />
+            <ReceivablesHealthAndDebtorsCard
+              accounts={ledgerSummary.accounts}
+              totalIssuedAll={kpis.totalSalesKes}
+              totalCollectedAll={kpis.totalPaidKes}
+              activeHealth={activeHealth}
+              onSelectHealth={(t) => setActiveHealth(t)}
+              onReceivePayment={(cust) => {
+                setPaymentModalCustomer(cust)
+                setShowReceivePaymentModal(true)
+              }}
+              onOpenStatement={(cust) => setStatementCustomer(cust)}
+            />
           </div>
         )}
 

@@ -170,19 +170,19 @@ export function UltraHeroCard({
 
   const content = (
     <div
-      className={`group relative border ${v.cardBorder} rounded-[20px] px-3.5 py-3 shadow-[0_4px_22px_rgba(20,50,120,0.06),0_1px_3px_rgba(0,0,0,0.03)] ${v.hoverShadow} hover:-translate-y-0.5 transition-all duration-200 overflow-hidden flex flex-col justify-between gap-2 min-h-[96px]`}
+      className={`group relative border ${v.cardBorder} rounded-[20px] px-3.5 py-3 shadow-[0_4px_22px_rgba(20,50,120,0.06),0_1px_3px_rgba(0,0,0,0.03)] ${v.hoverShadow} hover:-translate-y-0.5 transition-all duration-200 overflow-hidden flex flex-col justify-between gap-2 min-h-[98px] min-w-0`}
       style={{ background: v.cardBg }}
     >
       {/* Top Row: Compact Glowing Orb + Concise Label + Non-Overlapping Badge */}
-      <div className="flex items-center justify-between gap-2 relative z-10 min-w-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-start justify-between gap-1.5 relative z-10 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <div
-            className="w-9 h-9 rounded-full flex items-center justify-center text-white flex-shrink-0 transition-transform duration-200 group-hover:scale-105"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-white flex-shrink-0 transition-transform duration-200 group-hover:scale-105"
             style={{ background: v.orbBg, boxShadow: v.orbShadow }}
           >
             {icon}
           </div>
-          <p className="text-[11px] font-bold text-slate-600 truncate leading-tight">{label}</p>
+          <p className="text-[11px] font-bold text-slate-600 leading-tight line-clamp-2">{label}</p>
         </div>
 
         {badge && (

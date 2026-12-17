@@ -522,7 +522,9 @@ export function CreditMassiveDataGrid({
               {accounts.map((acc) => {
                 const c = acc.customer
                 const tierCls =
-                  acc.healthTier === "over_limit"
+                  acc.healthTier === "overpaid"
+                    ? "bg-teal-100 text-teal-800"
+                    : acc.healthTier === "over_limit"
                     ? "bg-rose-100 text-rose-700"
                     : acc.healthTier === "near_limit"
                     ? "bg-amber-100 text-amber-800"
@@ -549,8 +551,10 @@ export function CreditMassiveDataGrid({
                     <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
                       {formatCurrency(acc.totalPaidKes)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono font-black text-rose-700">
-                      {formatCurrency(acc.effectiveBalance)}
+                    <td className={`py-3 px-4 text-right font-mono font-black ${acc.effectiveBalance < -0.01 ? "text-teal-700" : "text-rose-700"}`}>
+                      {acc.effectiveBalance < -0.01
+                        ? `Cr ${formatCurrency(Math.abs(acc.effectiveBalance))}`
+                        : formatCurrency(acc.effectiveBalance)}
                       {acc.isOutOfSync && (
                         <p className="text-[9.5px] font-bold text-amber-700">DB: {formatCurrency(acc.dbStoredBalance)}</p>
                       )}

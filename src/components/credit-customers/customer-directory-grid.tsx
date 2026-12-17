@@ -36,13 +36,19 @@ import type {
   EnrichedCreditAccount,
 } from "@/components/credit-sales/credit-intelligence"
 
-type DirectoryFilter = "all" | "owing" | "out_of_sync" | "risk" | "active" | "inactive"
+type DirectoryFilter = "all" | "owing" | "overpaid" | "out_of_sync" | "risk" | "active" | "inactive"
 type SortField = "name" | "limit" | "sales" | "paid" | "balance" | "orders"
+type BalanceDirection = "zero" | "owes_business" | "business_owes"
 
 const HEALTH_BADGES: Record<
   AccountHealthTier,
   { label: string; cls: string; dotCls: string }
 > = {
+  overpaid: {
+    label: "Prepaid / Overpaid",
+    cls: "bg-teal-50 text-teal-700 border-teal-200",
+    dotCls: "bg-teal-500",
+  },
   cleared: {
     label: "Cleared",
     cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
@@ -84,16 +90,30 @@ export function UltraCustomerFormModal({
   }) => Promise<void>
   onClose: () => void
 }) {
+  const initialBal = Number(customer?.outstanding_balance || 0)
   const [saving, setSaving] = useState(false)
+  const [balanceDirection, setBalanceDirection] = useState<BalanceDirection>(() =>
+    initialBal > 0.009 ? "owes_business" : initialBal < -0.009 ? "business_owes" : "zero"
+  )
+  const [absOpeningAmount, setAbsOpeningAmount] = useState<string>(() =>
+    Math.abs(initialBal) > 0.009 ? String(Number(Math.abs(initialBal).toFixed(2))) : ""
+  )
   const [formData, setFormData] = useState({
     customer_name: customer?.customer_name || "",
     phone: customer?.phone || "",
     email: customer?.email || "",
     address: customer?.address || "",
     credit_limit: Number(customer?.credit_limit || 0),
-    opening_balance: Number(customer?.outstanding_balance || 0),
     is_active: customer ? customer.is_active : true,
   })
+
+  const parsedAbsAmount = Math.max(0, parseFloat(absOpeningAmount) || 0)
+  const signedOpeningBalance =
+    balanceDirection === "owes_business"
+      ? Number(parsedAbsAmount.toFixed(2))
+      : balanceDirection === "business_owes"
+      ? Number((-parsedAbsAmount).toFixed(2))
+      : 0
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -109,7 +129,7 @@ export function UltraCustomerFormModal({
         email: formData.email.trim() || null,
         address: formData.address.trim() || null,
         credit_limit: Number(formData.credit_limit || 0),
-        opening_balance: Number(formData.opening_balance || 0),
+        opening_balance: signedOpeningBalance,
         is_active: formData.is_active,
       })
       onClose()
@@ -267,26 +287,114 @@ export function UltraCustomerFormModal({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-          <div>
-            <label className="block text-[10.5px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
-              {customer ? "DB Stored Balance (KES)" : "Opening Balance (KES)"}
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={formData.opening_balance || ""}
-              onChange={(e) => setFormData({ ...formData, opening_balance: parseFloat(e.target.value) || 0 })}
-              placeholder="0.00"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-purple-500 outline-none"
-            />
+        {/* Opening Balance / Overpayment Direction Selector */}
+        <div className="p-3.5 rounded-2xl bg-[#f8fbff] border border-blue-200/80 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label className="block text-[10.5px] font-black uppercase tracking-wider text-slate-700">
+                {customer ? "Account Balance Type (Owes vs Overpayment)" : "Opening Balance / Overpayment Direction *"}
+              </label>
+              <p className="text-[10.5px] text-slate-500">
+                Indicate whether this customer owes the station or has credit / overpayment money with the station
+              </p>
+            </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {[
+              {
+                id: "zero" as const,
+                title: "Settled (KES 0)",
+                sub: "No opening debt or credit",
+                activeCls: "border-slate-700 bg-slate-900 text-white shadow-sm",
+                idleCls: "border-slate-200 bg-white text-slate-700 hover:border-slate-300",
+              },
+              {
+                id: "owes_business" as const,
+                title: "Owes Business (+)",
+                sub: "Customer owes station money",
+                activeCls: "border-rose-600 bg-rose-600 text-white shadow-sm",
+                idleCls: "border-rose-200 bg-white text-rose-700 hover:bg-rose-50",
+              },
+              {
+                id: "business_owes" as const,
+                title: "Has Credit / Overpayment (−)",
+                sub: "Station owes customer (prepaid)",
+                activeCls: "border-emerald-600 bg-emerald-600 text-white shadow-sm",
+                idleCls: "border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50",
+              },
+            ].map((opt) => {
+              const active = balanceDirection === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setBalanceDirection(opt.id)
+                    if (opt.id === "zero") setAbsOpeningAmount("")
+                  }}
+                  className={`p-2.5 rounded-xl border text-left transition ${active ? opt.activeCls : opt.idleCls}`}
+                >
+                  <p className="text-xs font-black leading-tight">{opt.title}</p>
+                  <p className={`text-[10px] mt-0.5 leading-tight ${active ? "text-white/85" : "text-slate-500"}`}>
+                    {opt.sub}
+                  </p>
+                </button>
+              )
+            })}
+          </div>
+
+          {balanceDirection !== "zero" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
+                  {balanceDirection === "owes_business"
+                    ? "Amount Customer Owes Station (KES)"
+                    : "Customer Credit / Overpayment Held (KES)"}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={absOpeningAmount}
+                  onChange={(e) => setAbsOpeningAmount(e.target.value)}
+                  placeholder="e.g. 5000"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border bg-white text-sm font-mono font-black outline-none ${
+                    balanceDirection === "owes_business"
+                      ? "border-rose-300 text-rose-700 focus:ring-2 focus:ring-rose-500"
+                      : "border-emerald-300 text-emerald-700 focus:ring-2 focus:ring-emerald-500"
+                  }`}
+                />
+              </div>
+
+              <div
+                className={`p-3 rounded-xl border text-xs ${
+                  balanceDirection === "owes_business"
+                    ? "bg-rose-50 border-rose-200 text-rose-800"
+                    : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                }`}
+              >
+                <p className="text-[10px] font-black uppercase">
+                  {balanceDirection === "owes_business" ? "Debtor (Asset Receivable)" : "Prepayment / Overpayment (Customer Credit)"}
+                </p>
+                <p className="font-mono font-black text-sm mt-0.5">
+                  {balanceDirection === "owes_business"
+                    ? `+${formatCurrency(parsedAbsAmount)} Owed to Station`
+                    : `${formatCurrency(parsedAbsAmount)} In Customer's Favor`}
+                </p>
+                <p className="text-[10px] opacity-85 mt-0.5">
+                  {balanceDirection === "owes_business"
+                    ? "Added to customer's debt & Accounts Receivable."
+                    : "Future fuel credit dispatches automatically deduct from this money first."}
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="p-3 rounded-2xl bg-white border border-slate-200 flex items-center justify-between">
             <div>
-              <p className="text-xs font-bold text-slate-800">Account Access</p>
-              <p className="text-[10px] text-slate-400">Visible in APK Fleet list</p>
+              <p className="text-xs font-bold text-slate-800">Account Access Status</p>
+              <p className="text-[10px] text-slate-400">Visible in Web Office &amp; APK Fleet list</p>
             </div>
             <button
               type="button"
@@ -358,7 +466,8 @@ export function CustomerDirectoryGrid({
     const q = quickSearch.trim().toLowerCase()
     const filtered = accounts.filter((acc) => {
       const c = acc.customer
-      if (filter === "owing" && acc.effectiveBalance <= 0) return false
+      if (filter === "owing" && acc.effectiveBalance <= 0.01) return false
+      if (filter === "overpaid" && acc.effectiveBalance >= -0.01) return false
       if (filter === "out_of_sync" && !acc.isOutOfSync) return false
       if (filter === "risk" && acc.healthTier !== "near_limit" && acc.healthTier !== "over_limit") return false
       if (filter === "active" && !c.is_active) return false
@@ -507,7 +616,8 @@ export function CustomerDirectoryGrid({
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: "all" as const, label: `All (${accounts.length})` },
-            { id: "owing" as const, label: `Owing (${accounts.filter((a) => a.effectiveBalance > 0).length})` },
+            { id: "owing" as const, label: `Owes Business (${accounts.filter((a) => a.effectiveBalance > 0.01).length})` },
+            { id: "overpaid" as const, label: `Overpaid / Has Credit (${accounts.filter((a) => a.effectiveBalance < -0.01).length})` },
             { id: "out_of_sync" as const, label: `Out of Sync (${accounts.filter((a) => a.isOutOfSync).length})` },
             {
               id: "risk" as const,
@@ -677,25 +787,38 @@ export function CustomerDirectoryGrid({
                       </td>
 
                       <td className={`${pad} text-right font-mono bg-rose-50/15`}>
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-black ${
-                            acc.effectiveBalance > 0
-                              ? "bg-rose-100 text-rose-700"
-                              : "bg-emerald-100 text-emerald-700"
-                          }`}
-                        >
-                          {formatCurrency(acc.effectiveBalance)}
-                        </span>
-                        {acc.isOutOfSync ? (
-                          <p className="text-[9.5px] font-bold text-amber-600 mt-0.5 flex items-center justify-end gap-1 font-sans">
-                            <AlertTriangle className="w-3 h-3" />
-                            DB Stored: {formatCurrency(acc.dbStoredBalance)}
-                          </p>
+                        {acc.effectiveBalance < -0.01 ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-black bg-teal-100 text-teal-800 border border-teal-200">
+                              Cr {formatCurrency(Math.abs(acc.effectiveBalance))}
+                            </span>
+                            <p className="text-[9.5px] font-bold text-teal-700 font-sans">
+                              Overpayment · Business owes customer
+                            </p>
+                          </div>
                         ) : (
-                          <p className="text-[9.5px] text-slate-400 mt-0.5 font-sans flex items-center justify-end gap-1">
-                            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />
-                            {c.updated_at ? formatDateTime(c.updated_at).split(",")[0] : "Synced"}
-                          </p>
+                          <>
+                            <span
+                              className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-black ${
+                                acc.effectiveBalance > 0.01
+                                  ? "bg-rose-100 text-rose-700"
+                                  : "bg-emerald-100 text-emerald-700"
+                              }`}
+                            >
+                              {acc.effectiveBalance > 0.01 ? `Owes ${formatCurrency(acc.effectiveBalance)}` : formatCurrency(0)}
+                            </span>
+                            {acc.isOutOfSync ? (
+                              <p className="text-[9.5px] font-bold text-amber-600 mt-0.5 flex items-center justify-end gap-1 font-sans">
+                                <AlertTriangle className="w-3 h-3" />
+                                DB Stored: {formatCurrency(acc.dbStoredBalance)}
+                              </p>
+                            ) : (
+                              <p className="text-[9.5px] text-slate-400 mt-0.5 font-sans flex items-center justify-end gap-1">
+                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />
+                                {c.updated_at ? formatDateTime(c.updated_at).split(",")[0] : "Synced"}
+                              </p>
+                            )}
+                          </>
                         )}
                       </td>
 

@@ -805,7 +805,7 @@ export default function C2BPaymentsPage() {
         .single()
 
       if (custNow) {
-        const nextBalance = Math.max(0, Number(custNow.outstanding_balance || 0) - txn.amountKes)
+        const nextBalance = Number((Number(custNow.outstanding_balance || 0) - txn.amountKes).toFixed(2))
         await supabase
           .from("credit_customers")
           .update({ outstanding_balance: nextBalance })

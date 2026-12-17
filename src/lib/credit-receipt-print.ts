@@ -128,10 +128,16 @@ export function buildReceiptDataFromSale(
     : Number(cust?.outstanding_balance || 0)
 
   const totalOutstandingDebt = isCredit
-    ? Math.max(currentAcctDebt, todayDebt)
+    ? Number(
+        (
+          currentAcctDebt < 0
+            ? currentAcctDebt + todayDebt
+            : Math.max(currentAcctDebt, todayDebt)
+        ).toFixed(2)
+      )
     : currentAcctDebt
   const previousDebt = isCredit
-    ? Math.max(0, totalOutstandingDebt - todayDebt)
+    ? Number((totalOutstandingDebt - todayDebt).toFixed(2))
     : currentAcctDebt
 
   const addressParts = [st?.physical_address, st?.city, st?.county].filter(Boolean)
@@ -747,8 +753,12 @@ export function printCreditThermalReceipt(
       <div class="debt-highlight">
         <div class="hdr">CUSTOMER DEBT &amp; SETTLEMENT SUMMARY</div>
         <div class="kv-row">
-          <span class="k">Previous Debt B/F:</span>
-          <span class="v mono">${esc(money(data.previousDebt))}</span>
+          <span class="k">${data.previousDebt < -0.01 ? "Prepaid Credit B/F:" : "Previous Debt B/F:"}</span>
+          <span class="v mono">${
+            data.previousDebt < -0.01
+              ? `Cr ${esc(money(Math.abs(data.previousDebt)))}`
+              : esc(money(data.previousDebt))
+          }</span>
         </div>
         <div class="kv-row">
           <span class="k">Sale Amount Today:</span>
@@ -759,12 +769,20 @@ export function printCreditThermalReceipt(
           <span class="v mono">${esc(money(data.paidAmount))}</span>
         </div>
         <div class="kv-row">
-          <span class="k"><strong>Today's Debt Added:</strong></span>
+          <span class="k"><strong>Today's Net Charge:</strong></span>
           <span class="v mono"><strong>${esc(money(data.todayDebt))}</strong></span>
         </div>
         <div class="debt-total-row">
-          <span>TOTAL OUTSTANDING DEBT:</span>
-          <span class="mono">${esc(money(data.totalOutstandingDebt))}</span>
+          <span>${
+            data.totalOutstandingDebt < -0.01
+              ? "CUSTOMER CREDIT (OVERPAID):"
+              : "TOTAL OUTSTANDING DEBT:"
+          }</span>
+          <span class="mono">${
+            data.totalOutstandingDebt < -0.01
+              ? `Cr ${esc(money(Math.abs(data.totalOutstandingDebt)))}`
+              : esc(money(data.totalOutstandingDebt))
+          }</span>
         </div>
         ${
           availCredit !== null
@@ -1143,10 +1161,22 @@ export function printCreditA5Invoice(
             ${
               isCredit
                 ? `
-              <div class="t-row"><span>Previous Debt B/F</span><span style="font-family:monospace;font-weight:700;">${esc(money(data.previousDebt))}</span></div>
+              <div class="t-row"><span>${
+                data.previousDebt < -0.01 ? "Prepaid Credit B/F" : "Previous Debt B/F"
+              }</span><span style="font-family:monospace;font-weight:700;">${
+                data.previousDebt < -0.01
+                  ? `Cr ${esc(money(Math.abs(data.previousDebt)))}`
+                  : esc(money(data.previousDebt))
+              }</span></div>
               <div class="t-row emph"><span>Paid Now</span><span style="font-family:monospace;">− ${esc(money(data.paidAmount))}</span></div>
-              <div class="t-row debt"><span>Today's Debt Added</span><span style="font-family:monospace;">${esc(money(data.todayDebt))}</span></div>
-              <div class="t-row grand"><span>TOTAL OUTSTANDING DEBT</span><span style="font-family:monospace;">${esc(money(data.totalOutstandingDebt))}</span></div>`
+              <div class="t-row debt"><span>Today's Net Charge</span><span style="font-family:monospace;">${esc(money(data.todayDebt))}</span></div>
+              <div class="t-row grand"><span>${
+                data.totalOutstandingDebt < -0.01 ? "REMAINING CREDIT (OVERPAID)" : "TOTAL OUTSTANDING DEBT"
+              }</span><span style="font-family:monospace;">${
+                data.totalOutstandingDebt < -0.01
+                  ? `Cr ${esc(money(Math.abs(data.totalOutstandingDebt)))}`
+                  : esc(money(data.totalOutstandingDebt))
+              }</span></div>`
                 : `
               <div class="t-row emph"><span>Paid (${method === "mpesa" ? "M-Pesa" : method === "card" ? "Visa/Card" : "Cash"})</span><span style="font-family:monospace;">${esc(money(data.paidAmount))}</span></div>
               <div class="t-row grand"><span>INVOICE BALANCE DUE</span><span style="font-family:monospace;">KES 0.00</span></div>`

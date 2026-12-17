@@ -422,7 +422,7 @@ function ReceiveCreditPaymentContent() {
 
     const parsedAmount = parseFloat(formData.amount) || 0
     const effectiveBalance = selectedCustomer ? selectedCustomer.outstanding_balance : 0
-    const projectedBalance = Math.max(0, effectiveBalance - parsedAmount)
+    const projectedBalance = Number((effectiveBalance - parsedAmount).toFixed(2))
 
     const handleQuickRegisterAndSelect = async (name: string, totalDebt: number) => {
         if (!supabase) return
@@ -479,7 +479,7 @@ function ReceiveCreditPaymentContent() {
 
             if (payErr) throw payErr
 
-            const newBalance = Math.max(0, selectedCustomer.outstanding_balance - parsedAmount)
+            const newBalance = Number((selectedCustomer.outstanding_balance - parsedAmount).toFixed(2))
             const { error: updateErr } = await supabase
                 .from("credit_customers")
                 .update({

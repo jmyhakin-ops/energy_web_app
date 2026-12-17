@@ -200,6 +200,7 @@ export default function CreditSalesPage() {
     customerName: string
     phone: string
     creditLimit: number
+    openingBalance?: number
   }): Promise<CreditCustomerRow | null> => {
     if (!supabase) return null
     try {
@@ -210,7 +211,7 @@ export default function CreditSalesPage() {
             customer_name: input.customerName.trim(),
             phone: input.phone.trim() || null,
             credit_limit: input.creditLimit || 0,
-            outstanding_balance: 0,
+            outstanding_balance: Number(input.openingBalance || 0),
             is_active: true,
           },
         ])
@@ -508,8 +509,8 @@ export default function CreditSalesPage() {
   )
 
   const heroStats = useMemo(() => {
-    const totalReceivables = allAccounts.reduce((s, a) => s + a.effectiveBalance, 0)
-    const owingAccounts = allAccounts.filter((a) => a.effectiveBalance > 0).length
+    const totalReceivables = allAccounts.reduce((s, a) => s + Math.max(0, a.effectiveBalance), 0)
+    const owingAccounts = allAccounts.filter((a) => a.effectiveBalance > 0.01).length
     const periodSalesKes = filteredSales.reduce((s, x) => s + x.amountKes, 0)
     const periodSalesLiters = filteredSales.reduce((s, x) => s + x.litersSold, 0)
     const periodCollected = filteredPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
@@ -568,7 +569,7 @@ export default function CreditSalesPage() {
 
     if (payErr) throw payErr
 
-    const newBalance = Math.max(0, Number((payload.effectiveCurrentBalance - payload.amount).toFixed(2)))
+    const newBalance = Number((payload.effectiveCurrentBalance - payload.amount).toFixed(2))
     const { error: custErr } = await supabase
       .from("credit_customers")
       .update({

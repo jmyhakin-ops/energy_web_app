@@ -91,6 +91,8 @@ function downloadWorkbook(wb: ExcelJS.Workbook, filename: string): Promise<void>
 
 function healthLabel(tier: EnrichedCreditAccount["healthTier"]): string {
   switch (tier) {
+    case "overpaid":
+      return "OVERPAID / PREPAID CR"
     case "over_limit":
       return "OVER LIMIT"
     case "near_limit":
@@ -108,6 +110,7 @@ function buildFilterChips(meta?: CreditCustomerExportFilterMeta): Array<{ label:
   const tierMap: Record<string, string> = {
     all: "All Account Tiers",
     owing: "Owing Accounts (> 0 KES)",
+    overpaid: "Overpaid / Customer Credit (< 0 KES)",
     over_limit: "Over Credit Limit",
     near_limit: "Near Limit (80%+)",
     cleared: "Cleared Accounts",

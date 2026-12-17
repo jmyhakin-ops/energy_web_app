@@ -119,6 +119,7 @@ export function RecordCreditSaleModal({
     customerName: string
     phone: string
     creditLimit: number
+    openingBalance?: number
   }) => Promise<CreditCustomerRow | null>
   onSubmit: (payload: CreateOfficeCreditSalePayload) => Promise<CreditReceiptDocumentData | null>
   onClose: () => void
@@ -136,6 +137,8 @@ export function RecordCreditSaleModal({
   const [newCustName, setNewCustName] = useState("")
   const [newCustPhone, setNewCustPhone] = useState("")
   const [newCustLimit, setNewCustLimit] = useState("")
+  const [newCustBalMode, setNewCustBalMode] = useState<"zero" | "owes_business" | "business_owes">("zero")
+  const [newCustBalAmt, setNewCustBalAmt] = useState("")
   const [creatingCustomer, setCreatingCustomer] = useState(false)
 
   const [stationId, setStationId] = useState<number>(() => stations[0]?.station_id || 0)
@@ -261,10 +264,19 @@ export function RecordCreditSaleModal({
     if (!onQuickAddCustomer || !newCustName.trim()) return
     setCreatingCustomer(true)
     try {
+      const absAmt = Math.max(0, parseFloat(newCustBalAmt) || 0)
+      const signedOpening =
+        newCustBalMode === "owes_business"
+          ? Number(absAmt.toFixed(2))
+          : newCustBalMode === "business_owes"
+          ? Number((-absAmt).toFixed(2))
+          : 0
+
       const created = await onQuickAddCustomer({
         customerName: newCustName.trim(),
         phone: newCustPhone.trim(),
         creditLimit: parseFloat(newCustLimit) || 0,
+        openingBalance: signedOpening,
       })
       if (created) {
         setCustomerId(created.credit_customer_id)
@@ -272,6 +284,8 @@ export function RecordCreditSaleModal({
         setNewCustName("")
         setNewCustPhone("")
         setNewCustLimit("")
+        setNewCustBalMode("zero")
+        setNewCustBalAmt("")
       }
     } finally {
       setCreatingCustomer(false)
@@ -393,9 +407,17 @@ export function RecordCreditSaleModal({
               </p>
             </div>
             <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200">
-              <p className="text-[10px] font-bold uppercase text-rose-700">Total Outstanding Debt</p>
-              <p className="font-black font-mono text-rose-800 text-sm mt-0.5">
-                {formatCurrency(savedReceipt.totalOutstandingDebt)}
+              <p className="text-[10px] font-bold uppercase text-rose-700">
+                {savedReceipt.totalOutstandingDebt < -0.01 ? "Remaining Credit (Cr)" : "Total Outstanding Debt"}
+              </p>
+              <p
+                className={`font-black font-mono text-sm mt-0.5 ${
+                  savedReceipt.totalOutstandingDebt < -0.01 ? "text-teal-700" : "text-rose-800"
+                }`}
+              >
+                {savedReceipt.totalOutstandingDebt < -0.01
+                  ? `Cr ${formatCurrency(Math.abs(savedReceipt.totalOutstandingDebt))}`
+                  : formatCurrency(savedReceipt.totalOutstandingDebt)}
               </p>
             </div>
           </div>
@@ -506,6 +528,32 @@ export function RecordCreditSaleModal({
                     className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold outline-none focus:border-purple-500"
                   />
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center pt-1">
+                  <select
+                    value={newCustBalMode}
+                    onChange={(e) => setNewCustBalMode(e.target.value as "zero" | "owes_business" | "business_owes")}
+                    className="sm:col-span-2 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/50 text-xs font-bold text-slate-800 outline-none focus:border-purple-500"
+                  >
+                    <option value="zero">Opening Balance: Settled (KES 0)</option>
+                    <option value="owes_business">Owes Business (+) — Customer owes station</option>
+                    <option value="business_owes">Has Overpayment / Credit (−) — Station owes customer</option>
+                  </select>
+                  {newCustBalMode !== "zero" && (
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={newCustBalAmt}
+                      onChange={(e) => setNewCustBalAmt(e.target.value)}
+                      placeholder={newCustBalMode === "business_owes" ? "Credit held (e.g. 5000)" : "Amount owed (KES)"}
+                      className={`sm:col-span-2 px-3 py-2 rounded-xl border text-xs font-mono font-bold outline-none ${
+                        newCustBalMode === "business_owes"
+                          ? "border-emerald-300 bg-emerald-50/50 text-emerald-800"
+                          : "border-rose-300 bg-rose-50/50 text-rose-800"
+                      }`}
+                    />
+                  )}
+                </div>
                 <div className="flex justify-end">
                   <button
                     type="button"
@@ -528,12 +576,18 @@ export function RecordCreditSaleModal({
               {filteredCustomers.length === 0 ? (
                 <option value={0}>No active credit customers yet — click &quot;+ New Customer&quot; above</option>
               ) : (
-                filteredCustomers.map((c) => (
-                  <option key={c.credit_customer_id} value={c.credit_customer_id}>
-                    {c.customer_name.trim()} {c.phone ? `(${c.phone})` : ""} · Balance:{" "}
-                    {formatCurrency(Number(c.outstanding_balance || 0))}
-                  </option>
-                ))
+                filteredCustomers.map((c) => {
+                  const bal = Number(c.outstanding_balance || 0)
+                  const balText =
+                    bal < -0.01
+                      ? `Has Credit: Cr ${formatCurrency(Math.abs(bal))}`
+                      : `Owes: ${formatCurrency(bal)}`
+                  return (
+                    <option key={c.credit_customer_id} value={c.credit_customer_id}>
+                      {c.customer_name.trim()} {c.phone ? `(${c.phone})` : ""} · {balText}
+                    </option>
+                  )
+                })
               )}
             </select>
 
@@ -541,21 +595,39 @@ export function RecordCreditSaleModal({
             {selectedCustomer && (
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
                 <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                  <p className="text-[9.5px] font-bold uppercase text-slate-400">Previous Debt</p>
-                  <p className="font-black font-mono text-slate-800 mt-0.5">{formatCurrency(currentBalance)}</p>
+                  <p className="text-[9.5px] font-bold uppercase text-slate-400">
+                    {currentBalance < -0.01 ? "Previous Credit (Cr)" : "Previous Debt"}
+                  </p>
+                  <p className={`font-black font-mono mt-0.5 ${currentBalance < -0.01 ? "text-teal-700" : "text-slate-800"}`}>
+                    {currentBalance < -0.01
+                      ? `Cr ${formatCurrency(Math.abs(currentBalance))}`
+                      : formatCurrency(currentBalance)}
+                  </p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-emerald-200">
                   <p className="text-[9.5px] font-bold uppercase text-emerald-700">Paid Today</p>
                   <p className="font-black font-mono text-emerald-700 mt-0.5">{formatCurrency(effectivePaidKes)}</p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-amber-200">
-                  <p className="text-[9.5px] font-bold uppercase text-amber-700">Today&apos;s Debt</p>
+                  <p className="text-[9.5px] font-bold uppercase text-amber-700">Today&apos;s Charge</p>
                   <p className="font-black font-mono text-amber-800 mt-0.5">{formatCurrency(todayDebtKes)}</p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-rose-200">
-                  <p className="text-[9.5px] font-bold uppercase text-rose-700">Total Outstanding</p>
-                  <p className={`font-black font-mono mt-0.5 ${overLimit ? "text-amber-700" : "text-rose-700"}`}>
-                    {formatCurrency(projectedBalance)}
+                  <p className="text-[9.5px] font-bold uppercase text-rose-700">
+                    {projectedBalance < -0.01 ? "Remaining Credit (Cr)" : "Total Outstanding"}
+                  </p>
+                  <p
+                    className={`font-black font-mono mt-0.5 ${
+                      projectedBalance < -0.01
+                        ? "text-teal-700"
+                        : overLimit
+                        ? "text-amber-700"
+                        : "text-rose-700"
+                    }`}
+                  >
+                    {projectedBalance < -0.01
+                      ? `Cr ${formatCurrency(Math.abs(projectedBalance))}`
+                      : formatCurrency(projectedBalance)}
                   </p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-purple-200">
@@ -872,8 +944,10 @@ export function RecordCreditSaleModal({
                   Today&apos;s Added Debt: <strong className="font-mono text-rose-700">{formatCurrency(todayDebtKes)}</strong>
                 </span>
                 {selectedCustomer && (
-                  <span className="font-black text-purple-900 font-mono">
-                    New Total Debt: {formatCurrency(projectedBalance)}
+                  <span className={`font-black font-mono ${projectedBalance < -0.01 ? "text-teal-700" : "text-purple-900"}`}>
+                    {projectedBalance < -0.01
+                      ? `Remaining Customer Credit: Cr ${formatCurrency(Math.abs(projectedBalance))}`
+                      : `New Total Debt: ${formatCurrency(projectedBalance)}`}
                   </span>
                 )}
               </div>

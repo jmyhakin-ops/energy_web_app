@@ -201,12 +201,14 @@ export function ReceivablesHealthAndDebtorsCard({
   onReceivePayment: (c: CreditCustomerRow) => void
   onOpenStatement: (c: CreditCustomerRow) => void
 }) {
+  const overpaidCount = accounts.filter((a) => a.healthTier === "overpaid").length
   const clearedCount = accounts.filter((a) => a.healthTier === "cleared").length
   const activeCount = accounts.filter((a) => a.healthTier === "active").length
   const nearCount = accounts.filter((a) => a.healthTier === "near_limit").length
   const overCount = accounts.filter((a) => a.healthTier === "over_limit").length
 
-  const totalDebt = accounts.reduce((s, a) => s + a.effectiveBalance, 0)
+  const totalDebt = accounts.reduce((s, a) => s + Math.max(0, a.effectiveBalance), 0)
+  const totalOverpaid = accounts.reduce((s, a) => s + Math.max(0, -a.effectiveBalance), 0)
   const recoveryPct =
     totalCollectedAll + totalDebt > 0
       ? Math.round((totalCollectedAll / (totalCollectedAll + totalDebt)) * 100)
@@ -217,59 +219,65 @@ export function ReceivablesHealthAndDebtorsCard({
   const totalAcc = Math.max(1, accounts.length)
   const r = 42
   const circ = 2 * Math.PI * r
+  const cOverpaid = (overpaidCount / totalAcc) * circ
   const cCleared = (clearedCount / totalAcc) * circ
   const cActive = (activeCount / totalAcc) * circ
   const cNear = (nearCount / totalAcc) * circ
   const cOver = (overCount / totalAcc) * circ
 
-  const topDebtors = accounts.filter((a) => a.effectiveBalance > 0).slice(0, 7)
+  const priorityAccounts = accounts
+    .filter((a) => Math.abs(a.effectiveBalance) > 0.01)
+    .sort((a, b) => b.effectiveBalance - a.effectiveBalance)
+    .slice(0, 8)
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Portfolio Collection Health Donut */}
-      <div className="lg:col-span-2 bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_28px_rgba(15,40,95,0.06)] p-5 flex flex-col justify-between gap-4">
-        <div className="flex items-center justify-between">
-          <div>
+      <div className="lg:col-span-5 min-w-0 bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_28px_rgba(15,40,95,0.06)] p-5 flex flex-col justify-between gap-4 overflow-hidden">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
             <h3 className="text-sm font-black text-slate-900">Portfolio Credit Health</h3>
-            <p className="text-xs text-slate-500">Click any risk tier to filter accounts</p>
+            <p className="text-xs text-slate-500">Click any tier to filter owes vs overpaid accounts</p>
           </div>
           {activeHealth !== "all" && (
             <button
               type="button"
               onClick={() => onSelectHealth("all")}
-              className="text-[11px] font-bold text-blue-600 hover:underline"
+              className="text-[11px] font-bold text-blue-600 hover:underline shrink-0"
             >
               Reset
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-5">
-          <div className="relative w-28 h-28 shrink-0">
+        <div className="flex flex-col sm:flex-row items-center gap-4 min-w-0">
+          <div className="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0">
             <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
               <circle cx="50" cy="50" r={r} fill="none" stroke="#f1f5f9" strokeWidth="11" />
               {accounts.length > 0 && (
                 <>
-                  <circle cx="50" cy="50" r={r} fill="none" stroke="#10b981" strokeWidth="11" strokeDasharray={`${cCleared} ${circ}`} />
-                  <circle cx="50" cy="50" r={r} fill="none" stroke="#3b82f6" strokeWidth="11" strokeDasharray={`${cActive} ${circ}`} strokeDashoffset={-cCleared} />
-                  <circle cx="50" cy="50" r={r} fill="none" stroke="#f59e0b" strokeWidth="11" strokeDasharray={`${cNear} ${circ}`} strokeDashoffset={-(cCleared + cActive)} />
-                  <circle cx="50" cy="50" r={r} fill="none" stroke="#e11d48" strokeWidth="11" strokeDasharray={`${cOver} ${circ}`} strokeDashoffset={-(cCleared + cActive + cNear)} />
+                  <circle cx="50" cy="50" r={r} fill="none" stroke="#0d9488" strokeWidth="11" strokeDasharray={`${cOverpaid} ${circ}`} />
+                  <circle cx="50" cy="50" r={r} fill="none" stroke="#10b981" strokeWidth="11" strokeDasharray={`${cCleared} ${circ}`} strokeDashoffset={-cOverpaid} />
+                  <circle cx="50" cy="50" r={r} fill="none" stroke="#3b82f6" strokeWidth="11" strokeDasharray={`${cActive} ${circ}`} strokeDashoffset={-(cOverpaid + cCleared)} />
+                  <circle cx="50" cy="50" r={r} fill="none" stroke="#f59e0b" strokeWidth="11" strokeDasharray={`${cNear} ${circ}`} strokeDashoffset={-(cOverpaid + cCleared + cActive)} />
+                  <circle cx="50" cy="50" r={r} fill="none" stroke="#e11d48" strokeWidth="11" strokeDasharray={`${cOver} ${circ}`} strokeDashoffset={-(cOverpaid + cCleared + cActive + cNear)} />
                 </>
               )}
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-lg font-black text-slate-900">{recoveryPct}%</span>
+              <span className="text-base sm:text-lg font-black text-slate-900">{recoveryPct}%</span>
               <span className="text-[9px] font-bold text-slate-400 uppercase">Recovered</span>
             </div>
           </div>
 
-          <div className="flex-1 space-y-1.5">
+          <div className="flex-1 w-full min-w-0 space-y-1.5">
             {(
               [
                 { id: "over_limit", label: "Over Credit Limit", count: overCount, dot: "bg-rose-500", cls: "bg-rose-50 border-rose-200 text-rose-700" },
                 { id: "near_limit", label: "Near Limit (≥80%)", count: nearCount, dot: "bg-amber-500", cls: "bg-amber-50 border-amber-200 text-amber-800" },
-                { id: "active", label: "Active Within Limit", count: activeCount, dot: "bg-blue-500", cls: "bg-blue-50 border-blue-200 text-blue-700" },
-                { id: "cleared", label: "Cleared (KES 0)", count: clearedCount, dot: "bg-emerald-500", cls: "bg-emerald-50 border-emerald-200 text-emerald-700" },
+                { id: "active", label: "Owes Within Limit", count: activeCount, dot: "bg-blue-500", cls: "bg-blue-50 border-blue-200 text-blue-700" },
+                { id: "overpaid", label: "Overpaid / Customer Cr", count: overpaidCount, dot: "bg-teal-500", cls: "bg-teal-50 border-teal-200 text-teal-800" },
+                { id: "cleared", label: "Settled (KES 0)", count: clearedCount, dot: "bg-emerald-500", cls: "bg-emerald-50 border-emerald-200 text-emerald-700" },
               ] as const
             ).map((item) => {
               const sel = activeHealth === item.id
@@ -278,15 +286,15 @@ export function ReceivablesHealthAndDebtorsCard({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectHealth(sel ? "all" : item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl border text-xs transition ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border text-xs transition min-w-0 ${
                     sel ? `ring-2 ring-purple-500 ${item.cls}` : `${item.cls} opacity-95 hover:opacity-100`
                   }`}
                 >
-                  <span className="inline-flex items-center gap-2 font-bold">
-                    <span className={`w-2 h-2 rounded-full ${item.dot}`} />
-                    {item.label}
+                  <span className="inline-flex items-center gap-2 font-bold min-w-0 truncate">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${item.dot}`} />
+                    <span className="truncate">{item.label}</span>
                   </span>
-                  <span className="font-mono font-black">{item.count}</span>
+                  <span className="font-mono font-black shrink-0">{item.count}</span>
                 </button>
               )
             })}
@@ -294,28 +302,36 @@ export function ReceivablesHealthAndDebtorsCard({
         </div>
       </div>
 
-      {/* Top Outstanding Debtors Action Queue */}
-      <div className="lg:col-span-3 bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_28px_rgba(15,40,95,0.06)] p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-black text-slate-900">Priority Receivables Queue</h3>
-            <p className="text-xs text-slate-500">Collect payment or inspect full running statement with 1 click</p>
+      {/* Top Outstanding Debtors & Prepaid Action Queue */}
+      <div className="lg:col-span-7 min-w-0 bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_28px_rgba(15,40,95,0.06)] p-5 space-y-3 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-sm font-black text-slate-900">Priority Receivables &amp; Customer Credits Queue</h3>
+            <p className="text-xs text-slate-500">Collect debt, apply overpayments, or inspect statement in 1 click</p>
           </div>
-          <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-black font-mono">
-            {formatCurrency(totalDebt)} Owing
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {totalOverpaid > 0.01 && (
+              <span className="px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-black font-mono whitespace-nowrap">
+                Cr {formatCurrency(totalOverpaid)} Overpaid
+              </span>
+            )}
+            <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-black font-mono whitespace-nowrap">
+              {formatCurrency(totalDebt)} Owing
+            </span>
+          </div>
         </div>
 
-        {topDebtors.length === 0 ? (
+        {priorityAccounts.length === 0 ? (
           <div className="py-10 text-center text-xs text-emerald-700 font-bold">
             All registered accounts are settled cleanly
           </div>
         ) : (
-          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-            {topDebtors.map((acc) => {
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            {priorityAccounts.map((acc) => {
               const c = acc.customer
               const isOver = acc.healthTier === "over_limit"
               const isNear = acc.healthTier === "near_limit"
+              const isOverpaid = acc.effectiveBalance < -0.01
               return (
                 <div
                   key={c.credit_customer_id}
@@ -324,6 +340,11 @@ export function ReceivablesHealthAndDebtorsCard({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="font-black text-xs text-slate-900 truncate">{c.customer_name}</span>
+                      {isOverpaid && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[9px] font-black">
+                          OVERPAYMENT CR
+                        </span>
+                      )}
                       {isOver && (
                         <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-black">
                           OVER LIMIT
@@ -339,14 +360,20 @@ export function ReceivablesHealthAndDebtorsCard({
                       {c.phone || "No phone"} · {acc.salesCount} credit loads ·{" "}
                       {acc.lastPaymentAt
                         ? `Last paid ${acc.daysSinceLastPayment}d ago`
+                        : isOverpaid
+                        ? "Prepaid balance held"
                         : "No payments yet"}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
                     <div className="text-right mr-1">
-                      <p className={`text-xs font-black font-mono ${isOver ? "text-rose-700" : "text-slate-900"}`}>
-                        {formatCurrency(acc.effectiveBalance)}
+                      <p
+                        className={`text-xs font-black font-mono ${
+                          isOverpaid ? "text-teal-700" : isOver ? "text-rose-700" : "text-slate-900"
+                        }`}
+                      >
+                        {isOverpaid ? `Cr ${formatCurrency(Math.abs(acc.effectiveBalance))}` : formatCurrency(acc.effectiveBalance)}
                       </p>
                       {acc.isOutOfSync ? (
                         <p className="text-[9.5px] text-amber-700 font-bold">
@@ -485,8 +512,8 @@ export function ReceiveCreditPaymentModal({
   const isOutOfSync = activeAccount?.isOutOfSync || false
 
   const amountVal = parseFloat(amountText) || 0
-  const projectedBal = Math.max(0, effectiveBal - amountVal)
-  const excessCredit = amountVal > effectiveBal && effectiveBal > 0 ? amountVal - effectiveBal : 0
+  const projectedBal = Number((effectiveBal - amountVal).toFixed(2))
+  const excessCredit = projectedBal < -0.01 ? Math.abs(projectedBal) : 0
   const clearedPct =
     effectiveBal > 0 ? Math.min(100, Math.round((amountVal / effectiveBal) * 100)) : amountVal > 0 ? 100 : 0
 
@@ -646,11 +673,18 @@ export function ReceiveCreditPaymentModal({
             <span className="font-semibold text-slate-600">
               {customer ? (
                 <>
-                  Balance: <strong className="font-mono text-rose-700">{formatCurrency(effectiveBal)}</strong>{" "}
+                  Balance:{" "}
+                  <strong className={`font-mono ${effectiveBal < 0 ? "text-teal-700" : "text-rose-700"}`}>
+                    {effectiveBal < 0 ? `Cr ${formatCurrency(Math.abs(effectiveBal))}` : formatCurrency(effectiveBal)}
+                  </strong>{" "}
                   <ArrowRight className="w-3 h-3 inline text-slate-400" />{" "}
-                  <strong className="font-mono text-emerald-700">{formatCurrency(projectedBal)}</strong>
+                  <strong className={`font-mono ${projectedBal < 0 ? "text-teal-700" : "text-emerald-700"}`}>
+                    {projectedBal < 0 ? `Cr ${formatCurrency(Math.abs(projectedBal))}` : formatCurrency(projectedBal)}
+                  </strong>
                   {excessCredit > 0 && (
-                    <span className="ml-2 text-blue-700 font-bold">(+{formatCurrency(excessCredit)} overpayment)</span>
+                    <span className="ml-2 text-teal-700 font-bold">
+                      (Cr {formatCurrency(excessCredit)} overpayment kept for customer)
+                    </span>
                   )}
                 </>
               ) : (
@@ -713,7 +747,10 @@ export function ReceiveCreditPaymentModal({
               >
                 {sortedAccounts.map((acc) => (
                   <option key={acc.customer.credit_customer_id} value={acc.customer.credit_customer_id}>
-                    {acc.customer.customer_name.trim()} {acc.customer.phone ? `(${acc.customer.phone})` : ""} — Owes {formatCurrency(acc.effectiveBalance)}
+                    {acc.customer.customer_name.trim()} {acc.customer.phone ? `(${acc.customer.phone})` : ""} —{" "}
+                    {acc.effectiveBalance < -0.01
+                      ? `Credit Cr ${formatCurrency(Math.abs(acc.effectiveBalance))}`
+                      : `Owes ${formatCurrency(acc.effectiveBalance)}`}
                   </option>
                 ))}
               </select>
@@ -724,9 +761,11 @@ export function ReceiveCreditPaymentModal({
               <div className="p-4 rounded-2xl bg-gradient-to-br from-[#071b45] via-[#0b2358] to-[#0f172a] text-white space-y-3 shadow-lg border border-blue-400/20">
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="p-2 rounded-xl bg-white/5 border border-white/10">
-                    <p className="text-[9.5px] font-bold uppercase text-rose-200">True Balance Owing</p>
-                    <p className="text-base sm:text-lg font-black font-mono text-rose-300 mt-0.5">
-                      {formatCurrency(effectiveBal)}
+                    <p className="text-[9.5px] font-bold uppercase text-rose-200">
+                      {effectiveBal < -0.01 ? "Customer Credit (Cr)" : "True Balance Owing"}
+                    </p>
+                    <p className={`text-base sm:text-lg font-black font-mono mt-0.5 ${effectiveBal < -0.01 ? "text-teal-300" : "text-rose-300"}`}>
+                      {effectiveBal < -0.01 ? `Cr ${formatCurrency(Math.abs(effectiveBal))}` : formatCurrency(effectiveBal)}
                     </p>
                   </div>
                   <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-400/25">
@@ -736,9 +775,11 @@ export function ReceiveCreditPaymentModal({
                     </p>
                   </div>
                   <div className="p-2 rounded-xl bg-blue-500/15 border border-blue-400/25">
-                    <p className="text-[9.5px] font-bold uppercase text-blue-200">Remaining</p>
-                    <p className="text-base sm:text-lg font-black font-mono text-white mt-0.5">
-                      {formatCurrency(projectedBal)}
+                    <p className="text-[9.5px] font-bold uppercase text-blue-200">
+                      {projectedBal < -0.01 ? "Overpaid Credit (Cr)" : "Remaining"}
+                    </p>
+                    <p className={`text-base sm:text-lg font-black font-mono mt-0.5 ${projectedBal < -0.01 ? "text-teal-300" : "text-white"}`}>
+                      {projectedBal < -0.01 ? `Cr ${formatCurrency(Math.abs(projectedBal))}` : formatCurrency(projectedBal)}
                     </p>
                   </div>
                 </div>
@@ -1123,8 +1164,12 @@ export function PaymentReceiptViewModal({
             <span className="font-medium text-slate-700">{formatDateTime(payment.created_at)}</span>
           </div>
           <div className="flex justify-between py-1">
-            <span className="text-slate-500 font-bold">Remaining Balance</span>
-            <span className="font-mono font-black text-slate-900">{formatCurrency(newBalance)}</span>
+            <span className="text-slate-500 font-bold">
+              {newBalance < -0.01 ? "Customer Overpayment Credit" : "Remaining Balance"}
+            </span>
+            <span className={`font-mono font-black ${newBalance < -0.01 ? "text-teal-700" : "text-slate-900"}`}>
+              {newBalance < -0.01 ? `Cr ${formatCurrency(Math.abs(newBalance))}` : formatCurrency(newBalance)}
+            </span>
           </div>
         </div>
       </div>

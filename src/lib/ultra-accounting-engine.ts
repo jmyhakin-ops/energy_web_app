@@ -29,6 +29,7 @@ export const FORECOURT_COA: CoaAccountDef[] = [
   // Current & Statutory Liabilities (2000-2999)
   { code: "2100", name: "Accounts Payable — Tanker Fuel Suppliers", accountClass: "Liability", normalSide: "credit", subGroup: "Trade & Supplier Payables" },
   { code: "2150", name: "Unpaid Expenses & Vouchers Payable", accountClass: "Liability", normalSide: "credit", subGroup: "Trade & Supplier Payables" },
+  { code: "2160", name: "Customer Overpayments & Prepaid Deposits", accountClass: "Liability", normalSide: "credit", subGroup: "Customer Credit Balances Held" },
   { code: "2200", name: "Net Staff Salaries Payable (Pending)", accountClass: "Liability", normalSide: "credit", subGroup: "Payroll & KRA Statutory" },
   { code: "2210", name: "KRA PAYE Tax Payable", accountClass: "Liability", normalSide: "credit", subGroup: "Payroll & KRA Statutory", kraNote: "Remit by 9th next month" },
   { code: "2220", name: "SHIF / NHIF Contribution Payable", accountClass: "Liability", normalSide: "credit", subGroup: "Payroll & KRA Statutory", kraNote: "Remit by 9th next month" },
@@ -1616,8 +1617,25 @@ export async function buildUltraFinancialReport(params: {
     })
   }
 
-  // Align Accounts Receivable (1200) to match live total credit_customers.outstanding_balance
+  // Align Accounts Receivable (1200) to match live positive credit_customers.outstanding_balance
+  // and post Customer Overpayments / Prepaid Deposits (< 0 balances) into Liability 2160
   const liveDebtorsBalance = round2(creditCustAll.reduce((s, c) => s + Math.max(0, num(c.outstanding_balance)), 0))
+  const liveCustomerOverpayments = round2(creditCustAll.reduce((s, c) => s + Math.max(0, -num(c.outstanding_balance)), 0))
+  if (liveCustomerOverpayments > 0) {
+    postEntry({
+      id: "CUST-OVERPAY",
+      dateRaw: dateFrom ? `${dateFrom}T00:00:00+03:00` : new Date().toISOString(),
+      ref: "CUST-CR",
+      sourceTable: "credit_customers",
+      description: "Customer Overpayments & Prepaid Fuel Credit Held (Business Owes Customers)",
+      drCode: "3010",
+      crCode: "2160",
+      amount: liveCustomerOverpayments,
+      stationName: "All Stations",
+      attendantName: "System Ledger",
+      channel: "Prepaid",
+    })
+  }
   const currentArFromPeriod = round2(fuelCredit + lubesCredit + gasCredit - creditCollectedInPeriod)
   const priorArDelta = round2(liveDebtorsBalance - currentArFromPeriod)
   if (priorArDelta > 0) {
@@ -2564,7 +2582,7 @@ export async function buildUltraFinancialReport(params: {
     })
     .filter((i) => Math.abs(i.amount) > 0.005)
 
-  const bsLiabilityCodes = ["2100", "2150", "2200", "2210", "2220", "2230", "2240", "2250", "2300"]
+  const bsLiabilityCodes = ["2100", "2150", "2160", "2200", "2210", "2220", "2230", "2240", "2250", "2300"]
   const currentLiabilities: BalanceSheetItem[] = bsLiabilityCodes
     .map((code) => {
       const def = COA_BY_CODE.get(code)!
