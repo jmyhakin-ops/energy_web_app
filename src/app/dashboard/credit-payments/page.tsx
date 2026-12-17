@@ -717,6 +717,12 @@ function ReceiveCreditPaymentContent() {
                                 >
                                     <Building2 className="w-3.5 h-3.5" /> Credit Customers
                                 </Link>
+                                <Link
+                                    href="/dashboard/banking"
+                                    className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white/15 hover:bg-white/25 px-3 py-1.5 rounded-xl transition-colors"
+                                >
+                                    <Landmark className="w-3.5 h-3.5" /> Banking &amp; Reconcile
+                                </Link>
                                 <span className="inline-flex items-center gap-1 text-xs font-semibold bg-emerald-950/30 px-3 py-1.5 rounded-xl border border-white/20">
                                     <Sparkles className="w-3.5 h-3.5 text-amber-300" /> Credit Collection Center
                                 </span>

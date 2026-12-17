@@ -46,6 +46,7 @@ import {
   Zap,
   Flame,
   Database,
+  Landmark,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
@@ -133,6 +134,8 @@ const MENU_GROUPS: NavGroup[] = [
       { label: "Expenses", icon: Receipt, href: "/dashboard/expenses", keywords: "costs bills" },
       { label: "Vouchers", icon: FileText, href: "/dashboard/vouchers", keywords: "payment approvals" },
       { label: "Accounting", icon: Calculator, href: "/dashboard/accounting", keywords: "double entry profit loss" },
+      { label: "Banking & Drops", icon: Landmark, href: "/dashboard/banking", keywords: "cash drops bank deposit reconciliation debtors" },
+      { label: "Reconciliation 360", icon: ShieldAlert, href: "/dashboard/reconciliation", keywords: "super reconciliation audit stock c2b cash bank" },
       { label: "Reports", icon: BarChart3, href: "/dashboard/reports", keywords: "exports excel pdf" },
     ],
   },
