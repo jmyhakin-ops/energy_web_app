@@ -1,5 +1,6 @@
 import { buildUndergroundTanksSql } from "@/lib/underground-tanks"
 import { buildCashDropsAndBankingSql } from "@/lib/cash-drops-banking"
+import { buildEmployeeShortsSql } from "@/lib/employee-shorts"
 
 // Generates a complete, isolated PostgreSQL Schema inside the SAME Supabase project
 // so a new customer/station gets 100% its own independent tables & sequences
@@ -542,6 +543,9 @@ ${buildUndergroundTanksSql(s, false)}
 
 -- 7c. Attendant Individual Cash Drops & Daily Banking Reconciliation
 ${buildCashDropsAndBankingSql(s, false)}
+
+-- 7d. Employee Shorts & 2nd-of-Month Auto-Payroll Deductions
+${buildEmployeeShortsSql(s, false)}
 
 -- 8. Default Admin Account for New Customer (change password after first sign-in!)
 -- Uses pgcrypto from either public or Supabase extensions schema

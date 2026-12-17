@@ -15,7 +15,6 @@ import {
   Droplet,
   Truck,
   Gauge,
-  Copy,
   Sparkles,
   Link2,
   GitBranch,
@@ -40,7 +39,6 @@ import {
   TankDipLike,
   TankRefillLike,
   TankSaleLike,
-  buildUndergroundTanksSql,
   buildFourTankPresetForStation,
   loadUndergroundTanks,
   upsertUndergroundTank,
@@ -389,7 +387,6 @@ export default function UndergroundTanksPage() {
   const [selectedStationFilter, setSelectedStationFilter] = useState<number>(0)
   const [showFormModal, setShowFormModal] = useState(false)
   const [editingTank, setEditingTank] = useState<UndergroundTank | null>(null)
-  const [showSqlModal, setShowSqlModal] = useState(false)
 
   const activeSchema = useMemo(() => getActiveDbSchema(), [])
 
@@ -525,8 +522,6 @@ export default function UndergroundTanksPage() {
     )
   }
 
-  const sqlText = useMemo(() => buildUndergroundTanksSql(activeSchema, true), [activeSchema])
-
   return (
     <DashboardLayout>
       <div className="space-y-6">
@@ -537,25 +532,16 @@ export default function UndergroundTanksPage() {
               <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black uppercase tracking-wider">
                 Forecourt Tank Engineering
               </span>
-              <button
-                type="button"
-                onClick={() => setShowSqlModal(true)}
-                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 border transition ${
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 border ${
                   dbTableReady
                     ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                    : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                    : "bg-blue-50 text-blue-700 border-blue-200"
                 }`}
               >
-                {dbTableReady ? (
-                  <>
-                    <CheckCircle2 className="w-3 h-3" /> Postgres Table Live ({activeSchema})
-                  </>
-                ) : (
-                  <>
-                    <Database className="w-3 h-3" /> Instant Cache Ready · Copy SQL Table
-                  </>
-                )}
-              </button>
+                <CheckCircle2 className="w-3 h-3" />
+                {dbTableReady ? `Live Sync Active (${activeSchema})` : "Tank Matrix Active"}
+              </span>
             </div>
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
               <Layers className="w-6 h-6 text-blue-600 shrink-0" />
@@ -932,41 +918,6 @@ export default function UndergroundTanksPage() {
         defaultStationId={selectedStationFilter || stations[0]?.station_id || 1}
         onSave={handleSaveTank}
       />
-
-      {/* Optional SQL Table Sync Modal */}
-      <UltraModalShell
-        open={showSqlModal}
-        onClose={() => setShowSqlModal(false)}
-        maxWidth="max-w-3xl"
-        gradient="linear-gradient(135deg, #0f172a 0%, #1d4ed8 65%, #059669 100%)"
-        icon={<Database className="w-5 h-5" />}
-        title={`Underground Tanks PostgreSQL Schema (${activeSchema})`}
-        subtitle="Optional cross-device table migration — run once in Supabase SQL Editor"
-      >
-        <div className="p-5 sm:p-6 space-y-4">
-          <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-900">
-            <strong>Good news:</strong> Your Tank Refills, Tank Dips &amp; Start Shift tags ALREADY persist directly into your live Supabase database even before running this SQL. Running this SQL once in Supabase creates the dedicated{" "}
-            <code>{activeSchema}.underground_tanks</code> table so every computer shares the exact tank-to-pump matrix in Postgres.
-          </div>
-          <pre className="p-4 rounded-2xl bg-slate-950 text-emerald-300 text-[11px] font-mono overflow-x-auto max-h-80 leading-relaxed">
-            {sqlText}
-          </pre>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setShowSqlModal(false)}>
-              Close
-            </Button>
-            <Button
-              variant="aurora"
-              onClick={async () => {
-                await navigator.clipboard.writeText(sqlText)
-                toast.success("SQL Copied!", `Paste & Run in Supabase SQL Editor for schema "${activeSchema}"`)
-              }}
-            >
-              <Copy className="w-4 h-4" /> Copy SQL Migration
-            </Button>
-          </div>
-        </div>
-      </UltraModalShell>
     </DashboardLayout>
   )
 }

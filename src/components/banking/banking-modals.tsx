@@ -1,17 +1,14 @@
 "use client"
 
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useState } from "react"
 import {
+  AlertTriangle,
   Banknote,
   Building2,
-  CheckCircle2,
   Coins,
-  Copy,
-  Database,
   Landmark,
   ShieldCheck,
   User,
-  AlertTriangle,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
@@ -56,7 +53,7 @@ export interface AttendantCashStanding {
   dropCountToday: number
 }
 
-const KENYA_BANKS = [
+export const KENYA_BANKS = [
   "KCB Bank Kenya",
   "Equity Bank Kenya",
   "Co-operative Bank",
@@ -99,20 +96,16 @@ export function RecordCashDropModal({
   const [pumpShiftId, setPumpShiftId] = useState<number | "">("")
   const [cashSoldOverride, setCashSoldOverride] = useState<string>("")
   const [dropAmountText, setDropAmountText] = useState<string>("")
-  const [receivedByName, setReceivedByName] = useState<string>("Station Office")
+  const [receivedByName, setReceivedByName] = useState<string>("Station Office Safe")
   const [notesBreakdown, setNotesBreakdown] = useState<string>("")
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
-    const firstAtt =
-      defaultAttendantId ||
-      attendantStandings[0]?.attendantId ||
-      attendants[0]?.user_id ||
-      0
+    const firstAtt = defaultAttendantId || attendantStandings[0]?.attendantId || attendants[0]?.user_id || 0
     setAttendantId(firstAtt)
     setStationId(defaultStationId || attendantStandings[0]?.stationId || stations[0]?.station_id || 1)
-    setReceivedByName(currentUser?.fullName || currentUser?.username || "Station Office")
+    setReceivedByName(currentUser?.fullName || currentUser?.username || "Station Office Safe")
     setDropAmountText("")
     setNotesBreakdown("")
     const matchingShift = openShifts.find((s) => s.attendant_id === firstAtt)
@@ -121,11 +114,7 @@ export function RecordCashDropModal({
     setCashSoldOverride(standing && standing.cashSoldToday > 0 ? String(standing.cashSoldToday) : "")
   }, [open, defaultAttendantId, defaultStationId, attendantStandings, attendants, stations, openShifts, currentUser])
 
-  const selectedStanding = useMemo(
-    () => attendantStandings.find((a) => a.attendantId === attendantId) || null,
-    [attendantStandings, attendantId]
-  )
-
+  const selectedStanding = attendantStandings.find((a) => a.attendantId === attendantId) || null
   const cashSoldBase =
     cashSoldOverride.trim() !== ""
       ? Math.max(0, Number(cashSoldOverride) || 0)
@@ -155,11 +144,11 @@ export function RecordCashDropModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!attendantId) {
-      toast.error("Attendant Required", "Select the pump attendant handing in cash.")
+      toast.error("Attendant Required", "Select the pump attendant handing cash into the office safe.")
       return
     }
     if (dropAmount <= 0) {
-      toast.error("Invalid Drop Amount", "Enter a positive cash drop amount greater than 0.")
+      toast.error("Invalid Drop Amount", "Enter a positive safe drop amount greater than 0.")
       return
     }
     setSaving(true)
@@ -169,7 +158,7 @@ export function RecordCashDropModal({
         pumpShiftId: pumpShiftId ? Number(pumpShiftId) : null,
         attendantId,
         receivedById: currentUser?.id ?? null,
-        receivedByName: receivedByName.trim() || "Station Office",
+        receivedByName: receivedByName.trim() || "Station Office Safe",
         dropAmount,
         cashSalesAtDrop: cashSoldBase,
         remainingCashInHand: remainingAfterDrop,
@@ -191,17 +180,17 @@ export function RecordCashDropModal({
       maxWidth="max-w-2xl"
       gradient="linear-gradient(135deg, #071b45 0%, #0f766e 55%, #059669 100%)"
       icon={<Banknote className="w-5 h-5 text-emerald-200" />}
-      title="Record Attendant Cash Drop"
-      subtitle="Track individual cash drops handed to the office & remaining cash float kept at the pump"
+      title="Record Attendant Cash Drop to Office Safe"
+      subtitle="Move excess forecourt cash from the pump attendant into office safe custody to prevent shift losses"
       badge={
         <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-black uppercase tracking-wider">
-          INDIVIDUAL DROP
+          SAFE HANDOVER
         </span>
       }
       footer={
         <>
           <p className="text-xs text-slate-500">
-            Automatically deducts from attendant closing cash accountability at shift end.
+            Recorded cleanly per attendant so remaining cash at the pump is tracked independently from banking.
           </p>
           <div className="flex items-center gap-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
@@ -213,14 +202,13 @@ export function RecordCashDropModal({
               disabled={saving || dropAmount <= 0}
               className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
             >
-              {saving ? "Saving Drop..." : `Confirm Cash Drop (${formatCurrency(dropAmount)})`}
+              {saving ? "Saving Drop..." : `Confirm Safe Drop (${formatCurrency(dropAmount)})`}
             </Button>
           </div>
         </>
       }
     >
       <form id="cash-drop-form" onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
-        {/* Live Attendant Cash Position Summary */}
         <div className="rounded-2xl bg-[#071b45] text-white p-4 grid grid-cols-3 gap-3 shadow-md">
           <div>
             <p className="text-[10px] uppercase tracking-wider text-blue-200 font-bold">Cash Sales Total</p>
@@ -233,7 +221,7 @@ export function RecordCashDropModal({
             </p>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-emerald-200 font-bold">Cash In Hand Before Drop</p>
+            <p className="text-[10px] uppercase tracking-wider text-emerald-200 font-bold">Cash Held at Pump</p>
             <p className="text-base sm:text-lg font-black font-mono text-emerald-300 mt-0.5">
               {formatCurrency(cashAvailableBeforeDrop)}
             </p>
@@ -286,7 +274,7 @@ export function RecordCashDropModal({
               onChange={(e) => setPumpShiftId(e.target.value ? Number(e.target.value) : "")}
               className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-800"
             >
-              <option value="">General Attendant Cash / All Shifts</option>
+              <option value="">General Attendant Cash / Active Shift</option>
               {attendantShifts.map((sh) => (
                 <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
                   Shift #{sh.pump_shift_id} — {sh.pump?.pump_name || `Pump #${sh.pump_id}`}
@@ -297,7 +285,7 @@ export function RecordCashDropModal({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Cash Sold at Moment of Drop (KES)
+              Cash Sold at Drop Time (KES)
             </label>
             <input
               type="number"
@@ -311,11 +299,10 @@ export function RecordCashDropModal({
           </div>
         </div>
 
-        {/* Quick Keep-Change Presets */}
         <div className="bg-white rounded-2xl border border-emerald-200 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-xs font-black uppercase tracking-wide text-emerald-900">
-              <Coins className="w-3.5 h-3.5 inline mr-1" /> Drop Amount Handed to Office (KES) *
+              <Coins className="w-3.5 h-3.5 inline mr-1" /> Drop Amount Handed to Office Safe (KES) *
             </label>
             <div className="flex flex-wrap items-center gap-1.5">
               {[
@@ -349,7 +336,7 @@ export function RecordCashDropModal({
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5">
             <span className="text-xs font-bold text-emerald-800">
-              Remaining Balance With Attendant After This Drop:
+              Remaining Change Balance Held by Attendant After Drop:
             </span>
             <span className="text-sm font-black font-mono text-emerald-950">
               {formatCurrency(remainingAfterDrop)}
@@ -359,22 +346,21 @@ export function RecordCashDropModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Received By (Office Manager)</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Received in Office By</label>
             <input
               type="text"
               value={receivedByName}
               onChange={(e) => setReceivedByName(e.target.value)}
-              placeholder="e.g. Station Manager"
               className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-800"
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Notes / Cash Denomination Breakdown</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Notes / Currency Denomination</label>
             <input
               type="text"
               value={notesBreakdown}
               onChange={(e) => setNotesBreakdown(e.target.value)}
-              placeholder="e.g. 35 x 1000 notes, Mid-shift safe drop"
+              placeholder="e.g. 35 x 1000 notes, Safe bag #4"
               className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-800"
             />
           </div>
@@ -388,10 +374,10 @@ interface RecordBankDepositModalProps {
   open: boolean
   onClose: () => void
   stations: MinimalStationRef[]
-  unbankedDrops: CashDropRecord[]
   defaultExpectedAmount: number
   defaultDebtorCashAmount: number
   defaultDate: string
+  defaultBankName?: string
   defaultStationId?: number | null
   currentUser?: { id?: number; fullName?: string; username?: string } | null
   onSave: (input: CreateBankDepositInput) => Promise<void>
@@ -401,21 +387,21 @@ export function RecordBankDepositModal({
   open,
   onClose,
   stations,
-  unbankedDrops,
   defaultExpectedAmount,
   defaultDebtorCashAmount,
   defaultDate,
+  defaultBankName,
   defaultStationId,
   currentUser,
   onSave,
 }: RecordBankDepositModalProps) {
   const [stationId, setStationId] = useState<number>(defaultStationId || stations[0]?.station_id || 1)
   const [depositDate, setDepositDate] = useState<string>(defaultDate)
-  const [bankName, setBankName] = useState<string>("KCB Bank Kenya")
+  const [bankName, setBankName] = useState<string>(defaultBankName || "KCB Bank Kenya")
+  const [customBankName, setCustomBankName] = useState<string>("")
   const [accountNumber, setAccountNumber] = useState<string>("")
   const [bankSlipRef, setBankSlipRef] = useState<string>("")
-  const [sourceType, setSourceType] = useState<string>("mixed_cash")
-  const [selectedDropIds, setSelectedDropIds] = useState<number[]>([])
+  const [sourceType, setSourceType] = useState<string>("office_cash_sales")
   const [includesDebtorCash, setIncludesDebtorCash] = useState<string>("0")
   const [expectedAmount, setExpectedAmount] = useState<string>("0")
   const [depositedAmount, setDepositedAmount] = useState<string>("0")
@@ -426,58 +412,40 @@ export function RecordBankDepositModal({
 
   useEffect(() => {
     if (!open) return
-    const dropIds = unbankedDrops.map((d) => d.drop_id)
-    setSelectedDropIds(dropIds)
-    const dropsSum = unbankedDrops.reduce((s, d) => s + Number(d.drop_amount || 0), 0)
-    const combinedExpected =
-      dropsSum > 0 || defaultDebtorCashAmount > 0
-        ? dropsSum + defaultDebtorCashAmount
-        : Math.max(0, defaultExpectedAmount)
+    const totalExpected = Math.max(0, Number(defaultExpectedAmount || 0))
     setStationId(defaultStationId || stations[0]?.station_id || 1)
     setDepositDate(defaultDate)
-    setBankName("KCB Bank Kenya")
+    const presetBank = defaultBankName || "KCB Bank Kenya"
+    if (KENYA_BANKS.includes(presetBank)) {
+      setBankName(presetBank)
+      setCustomBankName("")
+    } else {
+      setBankName("__custom")
+      setCustomBankName(presetBank)
+    }
     setAccountNumber("")
     setBankSlipRef("")
-    setSourceType(dropsSum > 0 && defaultDebtorCashAmount > 0 ? "mixed_cash" : dropsSum > 0 ? "cash_drops" : "closing_cash")
+    setSourceType(defaultDebtorCashAmount > 0 && totalExpected <= defaultDebtorCashAmount ? "debtor_cash" : "office_cash_sales")
     setIncludesDebtorCash(String(Number(defaultDebtorCashAmount.toFixed(2))))
-    setExpectedAmount(String(Number(combinedExpected.toFixed(2))))
-    setDepositedAmount(String(Number(combinedExpected.toFixed(2))))
+    setExpectedAmount(String(Number(totalExpected.toFixed(2))))
+    setDepositedAmount(String(Number(totalExpected.toFixed(2))))
     setStatementAmount("")
-    setDepositedByName(currentUser?.fullName || currentUser?.username || "Station Accountant")
+    setDepositedByName(currentUser?.fullName || currentUser?.username || "Station Manager")
     setNotes("")
-  }, [open, unbankedDrops, defaultExpectedAmount, defaultDebtorCashAmount, defaultDate, defaultStationId, stations, currentUser])
+  }, [open, defaultExpectedAmount, defaultDebtorCashAmount, defaultDate, defaultBankName, defaultStationId, stations, currentUser])
 
-  const selectedDropsTotal = useMemo(
-    () =>
-      unbankedDrops
-        .filter((d) => selectedDropIds.includes(d.drop_id))
-        .reduce((s, d) => s + Number(d.drop_amount || 0), 0),
-    [unbankedDrops, selectedDropIds]
-  )
-
-  const toggleDropSelection = (dropId: number) => {
-    const next = selectedDropIds.includes(dropId)
-      ? selectedDropIds.filter((id) => id !== dropId)
-      : [...selectedDropIds, dropId]
-    setSelectedDropIds(next)
-    const dropsSum = unbankedDrops
-      .filter((d) => next.includes(d.drop_id))
-      .reduce((s, d) => s + Number(d.drop_amount || 0), 0)
-    const debtorNum = Number(includesDebtorCash) || 0
-    const nextTotal = Number((dropsSum + debtorNum).toFixed(2))
-    setExpectedAmount(String(nextTotal))
-    setDepositedAmount(String(nextTotal))
-  }
+  const resolvedBankName = bankName === "__custom" ? customBankName.trim() : bankName
+  const diffPreview = (Number(depositedAmount) || 0) - (Number(expectedAmount) || 0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const depVal = Number(depositedAmount) || 0
     if (depVal <= 0) {
-      toast.error("Invalid Amount", "Deposited cash amount must be greater than zero.")
+      toast.error("Invalid Amount", "Bank deposit amount must be greater than zero.")
       return
     }
-    if (!bankName.trim()) {
-      toast.error("Bank Name Required", "Choose or enter the destination bank.")
+    if (!resolvedBankName) {
+      toast.error("Bank Required", "Select or enter the destination bank.")
       return
     }
     setSaving(true)
@@ -486,7 +454,7 @@ export function RecordBankDepositModal({
       await onSave({
         stationId: stationId || null,
         depositDate,
-        bankName: bankName.trim(),
+        bankName: resolvedBankName,
         accountNumber: accountNumber.trim() || null,
         bankSlipRef: bankSlipRef.trim() || null,
         sourceType,
@@ -495,19 +463,16 @@ export function RecordBankDepositModal({
         bankStatementAmount: stmtVal,
         reconciledBy: stmtVal != null ? depositedByName : null,
         depositedById: currentUser?.id ?? null,
-        depositedByName: depositedByName.trim() || "Station Office",
-        includesCashDrops: selectedDropsTotal,
+        depositedByName: depositedByName.trim() || "Station Manager",
+        includesCashDrops: 0,
         includesDebtorPayments: Number(includesDebtorCash) || 0,
         notes: notes.trim() || null,
-        markDropIds: selectedDropIds,
       })
       onClose()
     } finally {
       setSaving(false)
     }
   }
-
-  const diffPreview = (Number(depositedAmount) || 0) - (Number(expectedAmount) || 0)
 
   return (
     <UltraModalShell
@@ -516,17 +481,17 @@ export function RecordBankDepositModal({
       maxWidth="max-w-3xl"
       gradient="linear-gradient(135deg, #071b45 0%, #1d4ed8 55%, #0284c7 100%)"
       icon={<Landmark className="w-5 h-5 text-sky-200" />}
-      title="Record Daily Bank Deposit & Safe Banking"
-      subtitle="Bank office cash drops, shift closing cash, and cash/cheque debtor collections with slip tracking"
+      title="Manager Daily Bank Deposit & Treasury Banking"
+      subtitle="Bank office cash collections, debtor cash/cheques, or M-Pesa sweeps into your corporate bank accounts"
       badge={
         <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-black uppercase">
-          DAILY BANKING
+          OFFICE BANKING
         </span>
       }
       footer={
         <>
           <div className="text-xs font-semibold text-slate-600">
-            Deposit Variance vs Expected Pool:{" "}
+            Slip Variance vs Office Cash Pool:{" "}
             <span className={diffPreview < -1 ? "text-rose-600 font-black" : "text-emerald-700 font-black"}>
               {diffPreview >= 0 ? "+" : ""}
               {formatCurrency(diffPreview)}
@@ -542,7 +507,7 @@ export function RecordBankDepositModal({
               disabled={saving}
               className="bg-blue-600 hover:bg-blue-700 text-white font-bold"
             >
-              {saving ? "Posting Deposit..." : `Save Bank Deposit (${formatCurrency(Number(depositedAmount) || 0)})`}
+              {saving ? "Posting Slip..." : `Record Bank Deposit (${formatCurrency(Number(depositedAmount) || 0)})`}
             </Button>
           </div>
         </>
@@ -565,7 +530,7 @@ export function RecordBankDepositModal({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Deposit Date *</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Banking Date *</label>
             <input
               type="date"
               value={depositDate}
@@ -575,18 +540,18 @@ export function RecordBankDepositModal({
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Cash Source Batch</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Office Banking Source</label>
             <select
               value={sourceType}
               onChange={(e) => setSourceType(e.target.value)}
               className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-semibold"
             >
-              <option value="mixed_cash">Mixed Drops + Shift Close + Debtors</option>
-              <option value="cash_drops">Attendant Cash Drops</option>
-              <option value="closing_cash">Shift Closing Cash</option>
-              <option value="debtor_cash">Debtor Cash / Cheques</option>
-              <option value="debtor_bank_eft">Direct Debtor Bank Transfer</option>
+              <option value="office_cash_sales">Daily Office Cash Book</option>
+              <option value="closing_cash">Shift Closing Cash Receipts</option>
+              <option value="debtor_cash">Debtor Cash &amp; Cheque Deposits</option>
+              <option value="debtor_bank_eft">Direct Debtor Bank Transfer / RTGS</option>
               <option value="mpesa_sweep">M-Pesa Till Sweep to Bank</option>
+              <option value="mixed_office">Consolidated Office Cash + Debtors</option>
             </select>
           </div>
         </div>
@@ -595,10 +560,8 @@ export function RecordBankDepositModal({
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Destination Bank *</label>
             <select
-              value={KENYA_BANKS.includes(bankName) ? bankName : "__custom"}
-              onChange={(e) => {
-                if (e.target.value !== "__custom") setBankName(e.target.value)
-              }}
+              value={bankName}
+              onChange={(e) => setBankName(e.target.value)}
               className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-semibold"
             >
               {KENYA_BANKS.map((b) => (
@@ -606,11 +569,21 @@ export function RecordBankDepositModal({
                   {b}
                 </option>
               ))}
-              <option value="__custom">Other Bank / SACCO</option>
+              <option value="__custom">Other Bank / SACCO...</option>
             </select>
+            {bankName === "__custom" && (
+              <input
+                type="text"
+                value={customBankName}
+                onChange={(e) => setCustomBankName(e.target.value)}
+                placeholder="Enter bank name..."
+                className="mt-2 w-full px-3 py-2 bg-white border border-blue-300 rounded-xl text-xs font-semibold"
+                required
+              />
+            )}
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Bank Account No / Till Sweep</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Bank Account Number</label>
             <input
               type="text"
               value={accountNumber}
@@ -620,85 +593,31 @@ export function RecordBankDepositModal({
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Bank Slip / Reference No *</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Bank Slip / FT Reference *</label>
             <input
               type="text"
               value={bankSlipRef}
               onChange={(e) => setBankSlipRef(e.target.value)}
-              placeholder="e.g. SLIP-892341"
+              placeholder="e.g. SLIP-892341 / FT26..."
               className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-mono font-semibold"
             />
           </div>
         </div>
 
-        {/* Unbanked Drops Picker */}
-        {unbankedDrops.length > 0 && (
-          <div className="rounded-2xl bg-white border border-blue-200 p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-blue-900">
-                Include Unbanked Attendant Cash Drops ({selectedDropIds.length}/{unbankedDrops.length} selected ·{" "}
-                {formatCurrency(selectedDropsTotal)})
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = selectedDropIds.length === unbankedDrops.length ? [] : unbankedDrops.map((d) => d.drop_id)
-                  setSelectedDropIds(next)
-                  const dropsSum = unbankedDrops
-                    .filter((d) => next.includes(d.drop_id))
-                    .reduce((s, d) => s + Number(d.drop_amount || 0), 0)
-                  const tot = Number((dropsSum + (Number(includesDebtorCash) || 0)).toFixed(2))
-                  setExpectedAmount(String(tot))
-                  setDepositedAmount(String(tot))
-                }}
-                className="text-xs font-bold text-blue-600 hover:underline"
-              >
-                {selectedDropIds.length === unbankedDrops.length ? "Clear All" : "Select All Drops"}
-              </button>
-            </div>
-            <div className="max-h-36 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              {unbankedDrops.map((d) => {
-                const checked = selectedDropIds.includes(d.drop_id)
-                return (
-                  <label
-                    key={d.drop_id}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
-                      checked ? "bg-blue-50 border-blue-300 text-blue-950" : "bg-slate-50 border-slate-200 text-slate-600"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleDropSelection(d.drop_id)}
-                        className="rounded border-slate-300"
-                      />
-                      <span className="truncate font-semibold">
-                        {d.attendant?.full_name || `Attendant #${d.attendant_id}`} ({d.drop_code || `#${d.drop_id}`})
-                      </span>
-                    </div>
-                    <span className="font-mono font-bold shrink-0 ml-2">{formatCurrency(d.drop_amount)}</span>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-white rounded-2xl border border-slate-200 p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-white rounded-2xl border border-slate-200 p-4">
           <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Debtor Cash Included</label>
+            <label className="block text-[11px] font-bold text-purple-700 mb-1">Debtor Cash / Cheques</label>
             <input
               type="number"
               step="0.01"
               min="0"
               value={includesDebtorCash}
               onChange={(e) => setIncludesDebtorCash(e.target.value)}
-              className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-sm font-mono font-bold"
+              className="w-full px-3 py-2 bg-purple-50/40 border border-purple-200 rounded-xl text-sm font-mono font-bold"
             />
           </div>
           <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Expected Safe Cash (KES)</label>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Expected Office Cash Pool</label>
             <input
               type="number"
               step="0.01"
@@ -709,7 +628,7 @@ export function RecordBankDepositModal({
             />
           </div>
           <div>
-            <label className="block text-[11px] font-bold text-blue-700 mb-1">Actual Cash Banked (KES) *</label>
+            <label className="block text-[11px] font-bold text-blue-700 mb-1">Actual Amount Banked (KES) *</label>
             <input
               type="number"
               step="0.01"
@@ -721,14 +640,14 @@ export function RecordBankDepositModal({
             />
           </div>
           <div>
-            <label className="block text-[11px] font-bold text-emerald-700 mb-1">Statement Confirmed (Optional)</label>
+            <label className="block text-[11px] font-bold text-emerald-700 mb-1">Bank Stmt Credit (Optional)</label>
             <input
               type="number"
               step="0.01"
               min="0"
               value={statementAmount}
               onChange={(e) => setStatementAmount(e.target.value)}
-              placeholder="Leave blank if pending"
+              placeholder="Pending verify"
               className="w-full px-3 py-2 bg-emerald-50/50 border border-emerald-200 rounded-xl text-sm font-mono font-bold text-emerald-900"
             />
           </div>
@@ -736,7 +655,7 @@ export function RecordBankDepositModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Deposited By</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Manager / Accountant Banking</label>
             <input
               type="text"
               value={depositedByName}
@@ -745,12 +664,12 @@ export function RecordBankDepositModal({
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Banking Narration / Notes</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Treasury Narration / Teller Remarks</label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Day + Night shift safe clearance & debtor cash"
+              placeholder="e.g. Daily bank run — Office Cash & Cheque #00412"
               className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
             />
           </div>
@@ -824,12 +743,12 @@ export function ReconcileBankModal({
       maxWidth="max-w-lg"
       gradient="linear-gradient(135deg, #071b45 0%, #4338ca 55%, #059669 100%)"
       icon={<ShieldCheck className="w-5 h-5 text-emerald-200" />}
-      title={`Reconcile ${deposit.deposit_code || `Deposit #${deposit.deposit_id}`}`}
+      title={`Reconcile Bank Slip · ${deposit.deposit_code || `#${deposit.deposit_id}`}`}
       subtitle={`${deposit.bank_name} · ${deposit.deposit_date}`}
       footer={
         <>
           <span className={`text-xs font-black ${isMatched ? "text-emerald-700" : "text-rose-600"}`}>
-            {isMatched ? "Statement Matches Pool" : `Variance: ${variance >= 0 ? "+" : ""}${formatCurrency(variance)}`}
+            {isMatched ? "Statement Matches Book" : `Variance: ${variance >= 0 ? "+" : ""}${formatCurrency(variance)}`}
           </span>
           <div className="flex items-center gap-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
@@ -841,7 +760,7 @@ export function ReconcileBankModal({
               disabled={saving}
               className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
             >
-              {saving ? "Verifying..." : isMatched ? "Mark Bank Reconciled" : "Log Discrepancy & Save"}
+              {saving ? "Verifying..." : isMatched ? "Mark Bank Reconciled" : "Flag Discrepancy & Save"}
             </Button>
           </div>
         </>
@@ -850,7 +769,7 @@ export function ReconcileBankModal({
       <form id="reconcile-deposit-form" onSubmit={handleSubmit} className="p-5 space-y-4">
         <div className="grid grid-cols-2 gap-3 rounded-2xl bg-[#071b45] text-white p-3.5 text-xs">
           <div>
-            <span className="text-blue-200 block">Expected Safe Pool</span>
+            <span className="text-blue-200 block">Expected Office Pool</span>
             <span className="font-mono font-black text-base">{formatCurrency(deposit.expected_amount)}</span>
           </div>
           <div>
@@ -898,7 +817,7 @@ export function ReconcileBankModal({
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">Audit / Variance Remarks</label>
+          <label className="block text-xs font-bold text-slate-700 mb-1">Bank Statement Remarks</label>
           <textarea
             rows={2}
             value={notes}
@@ -917,68 +836,11 @@ export function ReconcileBankModal({
                 {variance >= 0 ? "+" : ""}
                 {formatCurrency(variance)}
               </strong>
-              . Saving will flag this slip as Discrepancy for audit follow-up.
+              . Saving flags this slip as Discrepancy for finance review.
             </span>
           </div>
         )}
       </form>
-    </UltraModalShell>
-  )
-}
-
-interface BankingSqlModalProps {
-  open: boolean
-  onClose: () => void
-  schema: string
-  sql: string
-}
-
-export function BankingSqlModal({ open, onClose, schema, sql }: BankingSqlModalProps) {
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(sql)
-      toast.success("SQL Copied!", `Paste and run in Supabase SQL Editor for schema "${schema}".`)
-    } catch {
-      toast.error("Copy Failed", "Select and copy the SQL manually below.")
-    }
-  }
-
-  return (
-    <UltraModalShell
-      open={open}
-      onClose={onClose}
-      maxWidth="max-w-3xl"
-      gradient="linear-gradient(135deg, #071b45 0%, #334155 100%)"
-      icon={<Database className="w-5 h-5 text-cyan-200" />}
-      title={`Cash Drops & Banking SQL Setup (${schema})`}
-      subtitle="Creates idempotent cash_drops & bank_deposits tables + permissions in Supabase"
-      footer={
-        <>
-          <span className="text-xs text-slate-500">Safe to re-run multiple times (IF NOT EXISTS).</span>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
-              Close
-            </Button>
-            <Button type="button" onClick={handleCopy} className="bg-blue-600 hover:bg-blue-700 text-white font-bold gap-1.5">
-              <Copy className="w-4 h-4" /> Copy SQL to Clipboard
-            </Button>
-          </div>
-        </>
-      }
-    >
-      <div className="p-5 space-y-3">
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 flex items-start gap-2.5 text-xs text-emerald-900">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-          <div>
-            Run this once in <strong>Supabase Dashboard → SQL Editor</strong> so both the{" "}
-            <strong>Mobile Android APK</strong> and <strong>Web Office</strong> sync individual Cash Drops &amp; Bank
-            Deposits live in schema <code className="font-mono font-bold">{schema}</code>.
-          </div>
-        </div>
-        <pre className="bg-slate-950 text-emerald-300 p-4 rounded-2xl text-[11px] font-mono overflow-x-auto max-h-96 leading-relaxed">
-          {sql}
-        </pre>
-      </div>
     </UltraModalShell>
   )
 }
@@ -1005,7 +867,7 @@ export function printSingleCashDropReceipt(drop: CashDropRecord, stationName?: s
 <html>
 <head>
 <meta charset="utf-8" />
-<title>Cash Drop Slip ${safe(drop.drop_code || drop.drop_id)}</title>
+<title>Cash Drop Voucher ${safe(drop.drop_code || drop.drop_id)}</title>
 <style>
   @page { size: 80mm auto; margin: 4mm; }
   body { font-family: 'Courier New', monospace; font-size: 11px; color: #000; width: 72mm; margin: 0 auto; }
@@ -1017,21 +879,21 @@ export function printSingleCashDropReceipt(drop: CashDropRecord, stationName?: s
 </style>
 </head>
 <body>
-  <div class="center bold" style="font-size:13px;">${safe(stationName || drop.station?.station_name || "STATION CASH DROP SLIP")}</div>
-  <div class="center">INDIVIDUAL SAFE DROP VOUCHER</div>
+  <div class="center bold" style="font-size:13px;">${safe(stationName || drop.station?.station_name || "STATION SAFE DROP VOUCHER")}</div>
+  <div class="center">ATTENDANT MID-SHIFT SAFE HANDOVER</div>
   <div class="line"></div>
   <div class="row"><span>Drop Code:</span><span class="bold">${safe(drop.drop_code || `DRP-${drop.drop_id}`)}</span></div>
   <div class="row"><span>Date/Time:</span><span>${safe(timeStr)}</span></div>
   <div class="row"><span>Attendant:</span><span class="bold">${safe(attName)}</span></div>
-  <div class="row"><span>Received By:</span><span>${safe(drop.received_by_name || "Station Office")}</span></div>
+  <div class="row"><span>Safe Receiver:</span><span>${safe(drop.received_by_name || "Office Safe")}</span></div>
   <div class="line"></div>
-  <div class="row"><span>Cash Sales Reported:</span><span>${safe(formatCurrency(drop.cash_sales_at_drop))}</span></div>
-  <div class="big">DROP AMOUNT: ${safe(formatCurrency(drop.drop_amount))}</div>
+  <div class="row"><span>Cash Sales at Drop:</span><span>${safe(formatCurrency(drop.cash_sales_at_drop))}</span></div>
+  <div class="big">DROP TO OFFICE: ${safe(formatCurrency(drop.drop_amount))}</div>
   <div class="row bold"><span>Cash Left w/ Attendant:</span><span>${safe(formatCurrency(drop.remaining_cash_in_hand))}</span></div>
   ${drop.notes_breakdown ? `<div class="line"></div><div>Notes: ${safe(drop.notes_breakdown)}</div>` : ""}
   <div class="line"></div>
   <div style="margin-top:14px;">Attendant Sign: _____________________</div>
-  <div style="margin-top:14px;">Office Sign: &nbsp;&nbsp;&nbsp;_____________________</div>
+  <div style="margin-top:14px;">Safe Officer: &nbsp;&nbsp;_____________________</div>
   <script>window.onload = function(){ window.print(); };</script>
 </body>
 </html>`)

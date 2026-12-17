@@ -47,6 +47,8 @@ import {
   Flame,
   Database,
   Landmark,
+  Coins,
+  UserMinus,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
@@ -100,6 +102,7 @@ const MENU_GROUPS: NavGroup[] = [
     items: [
       { label: "Shifts", icon: Clock, href: "/dashboard/shifts", keywords: "day night active shift" },
       { label: "Shift History", icon: Clock, href: "/dashboard/shift-history", keywords: "closed shifts logs" },
+      { label: "Cash Drops", icon: Coins, href: "/dashboard/cash-drops", keywords: "safe drop attendant mid shift cash handover" },
       { label: "Attendants", icon: Users, href: "/dashboard/attendants", keywords: "staff operators" },
       { label: "Refills", icon: Truck, href: "/dashboard/refills", keywords: "deliveries tanker stock" },
       { label: "Dip Readings", icon: Gauge, href: "/dashboard/dip-readings", keywords: "tank dipstick measurement" },
@@ -130,11 +133,12 @@ const MENU_GROUPS: NavGroup[] = [
     collapsible: true,
     items: [
       { label: "Payroll", icon: Banknote, href: "/dashboard/payroll", keywords: "salaries nhif nssf paye" },
+      { label: "Employee Shorts", icon: UserMinus, href: "/dashboard/shorts", keywords: "shortages payroll deduct staff" },
       { label: "Advances", icon: CreditCard, href: "/dashboard/advances", keywords: "salary advances loans" },
       { label: "Expenses", icon: Receipt, href: "/dashboard/expenses", keywords: "costs bills" },
       { label: "Vouchers", icon: FileText, href: "/dashboard/vouchers", keywords: "payment approvals" },
       { label: "Accounting", icon: Calculator, href: "/dashboard/accounting", keywords: "double entry profit loss" },
-      { label: "Banking & Drops", icon: Landmark, href: "/dashboard/banking", keywords: "cash drops bank deposit reconciliation debtors" },
+      { label: "Office Banking", icon: Landmark, href: "/dashboard/banking", keywords: "bank deposit statement reconciliation debtors" },
       { label: "Reconciliation 360", icon: ShieldAlert, href: "/dashboard/reconciliation", keywords: "super reconciliation audit stock c2b cash bank" },
       { label: "Reports", icon: BarChart3, href: "/dashboard/reports", keywords: "exports excel pdf" },
     ],

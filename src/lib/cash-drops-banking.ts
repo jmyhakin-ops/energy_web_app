@@ -176,6 +176,124 @@ export interface OverallReconciliationSummary {
   dailyRows: DailyReconciliationRow[]
 }
 
+export function buildCashDropsOnlySql(schema?: string | null): string {
+  const s = (schema || getActiveDbSchema() || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public"
+  return `-- ============================================================================
+-- ALPHA ENERGY POS — PUMP ATTENDANT CASH DROPS TO OFFICE SAFE
+-- Target Schema: "${s}"
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS "${s}".cash_drops (
+  drop_id SERIAL PRIMARY KEY,
+  drop_code VARCHAR(50) UNIQUE,
+  station_id INTEGER REFERENCES "${s}".stations(station_id),
+  pump_shift_id INTEGER REFERENCES "${s}".pump_shifts(pump_shift_id),
+  attendant_id INTEGER NOT NULL REFERENCES "${s}".users_new(user_id),
+  received_by_id INTEGER REFERENCES "${s}".users_new(user_id),
+  received_by_name VARCHAR(120),
+  drop_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  cash_sales_at_drop NUMERIC(12,2) DEFAULT 0,
+  remaining_cash_in_hand NUMERIC(12,2) DEFAULT 0,
+  notes_breakdown TEXT,
+  status VARCHAR(30) NOT NULL DEFAULT 'confirmed',
+  bank_deposit_id INTEGER,
+  drop_time TIMESTAMPTZ DEFAULT NOW(),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_${s}_cash_drops_attendant ON "${s}".cash_drops (attendant_id, drop_time DESC);
+CREATE INDEX IF NOT EXISTS idx_${s}_cash_drops_shift ON "${s}".cash_drops (pump_shift_id);
+GRANT USAGE ON SCHEMA "${s}" TO anon, authenticated, service_role;
+GRANT ALL ON "${s}".cash_drops TO anon, authenticated, service_role;
+GRANT ALL ON SEQUENCE "${s}".cash_drops_drop_id_seq TO anon, authenticated, service_role;
+ALTER TABLE "${s}".cash_drops ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "allow_all_cash_drops_${s}_policy" ON "${s}".cash_drops;
+CREATE POLICY "allow_all_cash_drops_${s}_policy" ON "${s}".cash_drops FOR ALL USING (true) WITH CHECK (true);`
+}
+
+export function buildBankingOnlySql(schema?: string | null): string {
+  const s = (schema || getActiveDbSchema() || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public"
+  return `-- ============================================================================
+-- ALPHA ENERGY POS — MANAGER OFFICE BANKING & STATEMENT RECONCILIATION
+-- Target Schema: "${s}"
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS "${s}".bank_deposits (
+  deposit_id SERIAL PRIMARY KEY,
+  deposit_code VARCHAR(50) UNIQUE,
+  station_id INTEGER REFERENCES "${s}".stations(station_id),
+  deposit_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  bank_name VARCHAR(120) NOT NULL,
+  account_number VARCHAR(80),
+  bank_slip_ref VARCHAR(100),
+  source_type VARCHAR(40) NOT NULL DEFAULT 'office_cash_sales',
+  expected_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  deposited_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  bank_statement_amount NUMERIC(12,2),
+  variance_amount NUMERIC(12,2) DEFAULT 0,
+  reconciliation_status VARCHAR(30) NOT NULL DEFAULT 'deposited',
+  reconciled_at TIMESTAMPTZ,
+  reconciled_by VARCHAR(120),
+  deposited_by_id INTEGER REFERENCES "${s}".users_new(user_id),
+  deposited_by_name VARCHAR(120),
+  includes_cash_drops NUMERIC(12,2) DEFAULT 0,
+  includes_debtor_payments NUMERIC(12,2) DEFAULT 0,
+  notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_${s}_bank_deposits_date ON "${s}".bank_deposits (deposit_date DESC);
+GRANT USAGE ON SCHEMA "${s}" TO anon, authenticated, service_role;
+GRANT ALL ON "${s}".bank_deposits TO anon, authenticated, service_role;
+GRANT ALL ON SEQUENCE "${s}".bank_deposits_deposit_id_seq TO anon, authenticated, service_role;
+ALTER TABLE "${s}".bank_deposits ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "allow_all_bank_deposits_${s}_policy" ON "${s}".bank_deposits;
+CREATE POLICY "allow_all_bank_deposits_${s}_policy" ON "${s}".bank_deposits FOR ALL USING (true) WITH CHECK (true);`
+}
+
+export interface BankAccountSummary {
+  bankKey: string
+  bankName: string
+  accountNumber: string
+  depositCount: number
+  totalDeposited: number
+  totalStatementConfirmed: number
+  varianceAmount: number
+  reconciledCount: number
+  pendingCount: number
+  lastDepositDate: string
+}
+
+export function buildBankAccountSummaries(deposits: BankDepositRecord[]): BankAccountSummary[] {
+  const map = new Map<string, BankAccountSummary>()
+  deposits.forEach((d) => {
+    const bankName = (d.bank_name || "Unknown Bank").trim()
+    const acct = (d.account_number || "").trim()
+    const key = `${bankName.toLowerCase()}::${acct.toLowerCase()}`
+    const existing = map.get(key) || {
+      bankKey: key,
+      bankName,
+      accountNumber: acct || "Main Account",
+      depositCount: 0,
+      totalDeposited: 0,
+      totalStatementConfirmed: 0,
+      varianceAmount: 0,
+      reconciledCount: 0,
+      pendingCount: 0,
+      lastDepositDate: d.deposit_date || "",
+    }
+    const depAmt = Number(d.deposited_amount || 0)
+    const stmtAmt = d.bank_statement_amount != null ? Number(d.bank_statement_amount) : 0
+    existing.depositCount += 1
+    existing.totalDeposited += depAmt
+    existing.totalStatementConfirmed += stmtAmt
+    existing.varianceAmount += Number(d.variance_amount || 0)
+    if (d.reconciliation_status === "reconciled") existing.reconciledCount += 1
+    else existing.pendingCount += 1
+    if ((d.deposit_date || "") > existing.lastDepositDate) {
+      existing.lastDepositDate = d.deposit_date || existing.lastDepositDate
+    }
+    map.set(key, existing)
+  })
+  return Array.from(map.values()).sort((a, b) => b.totalDeposited - a.totalDeposited)
+}
+
 /**
  * Generates idempotent SQL for `cash_drops` & `bank_deposits` tables
  * in the currently active Supabase schema (`public`, `stn_riva`, etc.).

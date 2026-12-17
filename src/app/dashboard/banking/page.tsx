@@ -6,11 +6,9 @@ import {
   AlertTriangle,
   ArrowRight,
   Banknote,
+  Building2,
   Calendar,
   CheckCircle2,
-  Coins,
-  Copy,
-  Database,
   FileSpreadsheet,
   Filter,
   HandCoins,
@@ -20,27 +18,31 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   TrendingUp,
-  User,
   Wallet,
 } from "lucide-react"
 import {
-  BarChart,
+  Area,
+  AreaChart,
   Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
 } from "recharts"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
-import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
+import { UltraPagination } from "@/components/ui/ultra-pagination"
 import { toast } from "@/components/ui/toast"
+import { loadTaxConfig } from "@/lib/tax-settings"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import {
@@ -49,43 +51,31 @@ import {
   type BankingNonFuelSaleRow,
   type BankingPumpShiftRow,
   type BankingSaleRow,
-  type CashDropRecord,
   type CreateBankDepositInput,
-  type CreateCashDropInput,
   type DebtorPaymentForBank,
-  buildCashDropsAndBankingSql,
+  buildBankAccountSummaries,
   computeCashAndBankReconciliation,
   deleteBankDeposit,
-  deleteCashDrop,
   fetchBankDeposits,
-  fetchCashDrops,
   insertBankDeposit,
-  insertCashDrop,
   reconcileBankDeposit,
   toEatDateKey,
 } from "@/lib/cash-drops-banking"
 import {
-  type AttendantCashStanding,
-  BankingSqlModal,
-  type MinimalPumpShiftRef,
   type MinimalStationRef,
-  type MinimalUserRef,
   ReconcileBankModal,
   RecordBankDepositModal,
-  RecordCashDropModal,
-  printSingleCashDropReceipt,
 } from "@/components/banking/banking-modals"
 import {
   exportSuperReconciliationExcel,
   printSuperReconciliationReport,
 } from "@/lib/banking-reconciliation-export"
 
-type WorkbenchTab = "reconciliation" | "drops" | "shift-helper" | "deposits" | "debtors"
+type BankingTab = "reconciliation" | "deposits" | "debtors" | "mpesa-sweeps"
 type PeriodPreset = "today" | "7d" | "30d" | "month" | "all"
 
 function getEatTodayIso(): string {
-  const now = new Date()
-  const eatMs = now.getTime() + 3 * 3600 * 1000
+  const eatMs = Date.now() + 3 * 3600 * 1000
   return new Date(eatMs).toISOString().slice(0, 10)
 }
 
@@ -95,61 +85,41 @@ function addDaysIso(dateIso: string, delta: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-function isCashPayment(paymentMethod?: string | null, status?: string | null): boolean {
-  const pm = (paymentMethod || "").trim().toLowerCase()
-  const st = (status || "").trim().toLowerCase()
-  if (st === "failed" || st === "cancelled" || st === "pending" || st === "credit") return false
-  if (["mpesa", "c2b", "stk", "credit", "visa", "card", "visa_card", "pdq", "debit_card", "credit_card", "bank_card"].includes(pm)) {
-    return false
-  }
-  return true
-}
-
-export default function BankingAndCashDropsPage() {
+export default function ManagerOfficeBankingPage() {
   const activeSchema = useMemo(() => getActiveDbSchema(), [])
   const todayIso = useMemo(() => getEatTodayIso(), [])
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [tableMissing, setTableMissing] = useState(false)
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("reconciliation")
+  const [activeTab, setActiveTab] = useState<BankingTab>("reconciliation")
 
-  // Filters
   const [preset, setPreset] = useState<PeriodPreset>("30d")
   const [fromDate, setFromDate] = useState<string>(() => addDaysIso(getEatTodayIso(), -29))
   const [toDate, setToDate] = useState<string>(() => getEatTodayIso())
   const [stationFilter, setStationFilter] = useState<number | "all">("all")
   const [searchQuery, setSearchQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState<string>("all")
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
 
-  // Live DB Data
   const [stations, setStations] = useState<MinimalStationRef[]>([])
-  const [attendants, setAttendants] = useState<MinimalUserRef[]>([])
-  const [openShifts, setOpenShifts] = useState<MinimalPumpShiftRef[]>([])
   const [allPumpShifts, setAllPumpShifts] = useState<BankingPumpShiftRow[]>([])
-  const [drops, setDrops] = useState<CashDropRecord[]>([])
   const [deposits, setDeposits] = useState<BankDepositRecord[]>([])
   const [fuelSales, setFuelSales] = useState<BankingSaleRow[]>([])
   const [lubeSales, setLubeSales] = useState<BankingNonFuelSaleRow[]>([])
   const [gasSales, setGasSales] = useState<BankingNonFuelSaleRow[]>([])
   const [debtorPayments, setDebtorPayments] = useState<DebtorPaymentForBank[]>([])
   const [expenses, setExpenses] = useState<BankingExpenseRow[]>([])
+  const [mpesaC2bTotal, setMpesaC2bTotal] = useState(0)
   const [currentUser, setCurrentUser] = useState<{ id?: number; fullName?: string; username?: string } | null>(null)
 
-  // Modals
-  const [showDropModal, setShowDropModal] = useState(false)
-  const [preselectAttendantId, setPreselectAttendantId] = useState<number | null>(null)
   const [showDepositModal, setShowDepositModal] = useState(false)
   const [depositDefaultDate, setDepositDefaultDate] = useState<string>(todayIso)
   const [depositDefaultExpected, setDepositDefaultExpected] = useState<number>(0)
   const [depositDefaultDebtorCash, setDepositDefaultDebtorCash] = useState<number>(0)
+  const [depositDefaultBank, setDepositDefaultBank] = useState<string>("KCB Bank Kenya")
   const [reconcileTarget, setReconcileTarget] = useState<BankDepositRecord | null>(null)
-  const [showSqlModal, setShowSqlModal] = useState(false)
-
-  // Separate Attendant Shift-Close Cash Helper state (Drops + Cash in Hand = Total Cash)
-  const [helperAttendantId, setHelperAttendantId] = useState<number>(0)
-  const [helperCashCoinsText, setHelperCashCoinsText] = useState<string>("0")
-  const [helperCashNotesText, setHelperCashNotesText] = useState<string>("0")
 
   useEffect(() => {
     try {
@@ -198,7 +168,6 @@ export default function BankingAndCashDropsPage() {
       const client = supabase
       const [
         stationsRes,
-        usersRes,
         shiftsRes,
         fuelRes,
         lubeRes,
@@ -206,43 +175,30 @@ export default function BankingAndCashDropsPage() {
         creditPayRes,
         creditCustRes,
         expRes,
-        dropsRes,
+        c2bRes,
         depositsRes,
       ] = await Promise.all([
         client.from("stations").select("station_id, station_name, station_code").eq("is_active", true).order("station_name"),
-        client.from("users_new").select("user_id, full_name, username, role_id").eq("is_active", true).order("full_name"),
         client
           .from("pump_shifts")
-          .select("pump_shift_id, attendant_id, station_id, pump_id, opening_time, closing_time, is_closed, cash_sales, actual_cash_collected, amount_received, pump:pumps(pump_name)")
+          .select("pump_shift_id, attendant_id, station_id, pump_id, opening_time, closing_time, is_closed, cash_sales, actual_cash_collected, amount_received")
           .order("opening_time", { ascending: false })
-          .limit(500),
+          .limit(600),
         client
           .from("sales")
           .select("sale_id, station_id, attendant_id, pump_shift_id, amount, total_amount, payment_method, transaction_status, created_at, sale_time")
           .order("created_at", { ascending: false })
-          .limit(3000),
-        client
-          .from("lubricant_sales")
-          .select("sale_id, station_id, attendant_id, total_amount, payment_method, created_at, sale_time")
-          .order("created_at", { ascending: false })
-          .limit(1500),
-        client
-          .from("gas_sales")
-          .select("sale_id, station_id, attendant_id, total_amount, payment_method, created_at, sale_time")
-          .order("created_at", { ascending: false })
-          .limit(1500),
+          .limit(3500),
+        client.from("lubricant_sales").select("sale_id, station_id, attendant_id, total_amount, payment_method, created_at, sale_time").limit(1500),
+        client.from("gas_sales").select("sale_id, station_id, attendant_id, total_amount, payment_method, created_at, sale_time").limit(1500),
         client
           .from("credit_payments")
           .select("credit_payment_id, credit_customer_id, amount, payment_method, reference_number, notes, received_by, created_at")
           .order("created_at", { ascending: false })
           .limit(1000),
         client.from("credit_customers").select("credit_customer_id, customer_name"),
-        client
-          .from("expenses")
-          .select("expense_id, station_id, amount, status, expense_date, created_at")
-          .order("created_at", { ascending: false })
-          .limit(1000),
-        fetchCashDrops({ limit: 1000 }),
+        client.from("expenses").select("expense_id, station_id, amount, status, expense_date, created_at").limit(1000),
+        client.from("c2b_transactions").select("amount").limit(2000),
         fetchBankDeposits({ limit: 500 }),
       ])
 
@@ -251,40 +207,25 @@ export default function BankingAndCashDropsPage() {
         custMap.set(Number(c.credit_customer_id), c.customer_name)
       })
 
-      const normalizedShifts = ((shiftsRes.data || []) as Array<Record<string, unknown>>).map((s) => ({
-        ...(s as unknown as BankingPumpShiftRow),
-        pump: Array.isArray(s.pump) ? (s.pump[0] as MinimalPumpShiftRef["pump"]) : (s.pump as MinimalPumpShiftRef["pump"]),
-      }))
-
-      const rawCreditPayments = (creditPayRes.data || []) as DebtorPaymentForBank[]
-      const joinedPayments = rawCreditPayments.map((p) => ({
+      const joinedPayments = ((creditPayRes.data || []) as DebtorPaymentForBank[]).map((p) => ({
         ...p,
         customer_name: custMap.get(Number(p.credit_customer_id)) || `Debtor #${p.credit_customer_id}`,
       }))
 
       setStations((stationsRes.data || []) as MinimalStationRef[])
-      setAttendants((usersRes.data || []) as MinimalUserRef[])
-      setAllPumpShifts(normalizedShifts)
-      setOpenShifts(
-        normalizedShifts
-          .filter((s) => !s.is_closed)
-          .map((s) => ({
-            pump_shift_id: s.pump_shift_id,
-            attendant_id: Number(s.attendant_id || 0),
-            station_id: s.station_id,
-            pump_id: s.pump_id ?? null,
-            opening_time: s.opening_time ?? undefined,
-            pump: (s as unknown as MinimalPumpShiftRef).pump,
-          }))
-      )
+      setAllPumpShifts((shiftsRes.data || []) as BankingPumpShiftRow[])
       setFuelSales((fuelRes.data || []) as BankingSaleRow[])
       setLubeSales(lubeRes.error ? [] : ((lubeRes.data || []) as BankingNonFuelSaleRow[]))
       setGasSales(gasRes.error ? [] : ((gasRes.data || []) as BankingNonFuelSaleRow[]))
       setDebtorPayments(creditPayRes.error ? [] : joinedPayments)
       setExpenses(expRes.error ? [] : ((expRes.data || []) as BankingExpenseRow[]))
-      setDrops(dropsRes.drops)
+      setMpesaC2bTotal(
+        c2bRes.error
+          ? 0
+          : ((c2bRes.data || []) as Array<{ amount?: number }>).reduce((s, r) => s + Number(r.amount || 0), 0)
+      )
       setDeposits(depositsRes.deposits)
-      setTableMissing(dropsRes.tableMissing || depositsRes.tableMissing)
+      setTableMissing(depositsRes.tableMissing)
     } catch (err) {
       toast.error("Load Failed", getErrorMessage(err))
     } finally {
@@ -301,12 +242,21 @@ export default function BankingAndCashDropsPage() {
   const stationLabel =
     selectedStationId != null
       ? stations.find((s) => s.station_id === selectedStationId)?.station_name || "Station"
-      : "All Stations Combined"
+      : "All Stations Enterprise"
+  const companyDisplayName = useMemo(
+    () =>
+      loadTaxConfig().companyDisplayName ||
+      stations.find((s) => s.station_id === selectedStationId)?.station_name ||
+      stations[0]?.station_name ||
+      stationLabel,
+    [stations, selectedStationId, stationLabel]
+  )
 
+  // Office banking reconciles net office cash + debtor collections + M-Pesa sweeps against bank deposits & statements
   const summary = useMemo(
     () =>
       computeCashAndBankReconciliation({
-        drops,
+        drops: [],
         deposits,
         fuelSales,
         lubeSales,
@@ -318,81 +268,8 @@ export default function BankingAndCashDropsPage() {
         toDate,
         stationId: selectedStationId,
       }),
-    [drops, deposits, fuelSales, lubeSales, gasSales, debtorPayments, expenses, allPumpShifts, fromDate, toDate, selectedStationId]
+    [deposits, fuelSales, lubeSales, gasSales, debtorPayments, expenses, allPumpShifts, fromDate, toDate, selectedStationId]
   )
-
-  // Live Attendant Cash-in-Hand Standings (Today EAT)
-  const attendantStandings: AttendantCashStanding[] = useMemo(() => {
-    const map = new Map<number, AttendantCashStanding>()
-    const ensure = (attId: number, stId?: number | null): AttendantCashStanding => {
-      const existing = map.get(attId)
-      if (existing) return existing
-      const usr = attendants.find((u) => u.user_id === attId)
-      const created: AttendantCashStanding = {
-        attendantId: attId,
-        fullName: usr?.full_name || `Attendant #${attId}`,
-        stationId: stId ?? null,
-        cashSoldToday: 0,
-        droppedToday: 0,
-        remainingInHand: 0,
-        dropCountToday: 0,
-      }
-      map.set(attId, created)
-      return created
-    }
-
-    openShifts.forEach((sh) => {
-      if (selectedStationId && sh.station_id && sh.station_id !== selectedStationId) return
-      if (sh.attendant_id) ensure(sh.attendant_id, sh.station_id)
-    })
-
-    fuelSales.forEach((s) => {
-      if (selectedStationId && s.station_id && s.station_id !== selectedStationId) return
-      if (!s.attendant_id || !isCashPayment(s.payment_method, s.transaction_status)) return
-      if (toEatDateKey(s.sale_time || s.created_at) !== todayIso) return
-      ensure(Number(s.attendant_id), s.station_id).cashSoldToday += Number(s.total_amount ?? s.amount ?? 0)
-    })
-
-    ;[...lubeSales, ...gasSales].forEach((s) => {
-      if (selectedStationId && s.station_id && s.station_id !== selectedStationId) return
-      if (!s.attendant_id || !isCashPayment(s.payment_method)) return
-      if (toEatDateKey(s.sale_time || s.created_at) !== todayIso) return
-      ensure(Number(s.attendant_id), s.station_id).cashSoldToday += Number(s.total_amount ?? 0)
-    })
-
-    drops.forEach((d) => {
-      if (selectedStationId && d.station_id && d.station_id !== selectedStationId) return
-      if (toEatDateKey(d.drop_time || d.created_at) !== todayIso) return
-      const row = ensure(Number(d.attendant_id), d.station_id)
-      row.droppedToday += Number(d.drop_amount || 0)
-      row.dropCountToday += 1
-    })
-
-    return Array.from(map.values())
-      .map((a) => ({
-        ...a,
-        cashSoldToday: Number(a.cashSoldToday.toFixed(2)),
-        droppedToday: Number(a.droppedToday.toFixed(2)),
-        remainingInHand: Number(Math.max(0, a.cashSoldToday - a.droppedToday).toFixed(2)),
-      }))
-      .sort((a, b) => b.cashSoldToday + b.droppedToday - (a.cashSoldToday + a.droppedToday))
-  }, [attendants, openShifts, fuelSales, lubeSales, gasSales, drops, todayIso, selectedStationId])
-
-  const filteredDrops = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    return drops.filter((d) => {
-      if (selectedStationId && d.station_id && d.station_id !== selectedStationId) return false
-      const dk = toEatDateKey(d.drop_time || d.created_at)
-      if (fromDate && dk < fromDate) return false
-      if (toDate && dk > toDate) return false
-      if (statusFilter !== "all" && d.status !== statusFilter) return false
-      if (q) {
-        const hay = `${d.drop_code || ""} ${d.attendant?.full_name || ""} ${d.received_by_name || ""} ${d.notes_breakdown || ""}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
-  }, [drops, selectedStationId, fromDate, toDate, statusFilter, searchQuery])
 
   const filteredDeposits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -403,7 +280,7 @@ export default function BankingAndCashDropsPage() {
       if (toDate && dk > toDate) return false
       if (statusFilter !== "all" && dep.reconciliation_status !== statusFilter) return false
       if (q) {
-        const hay = `${dep.deposit_code || ""} ${dep.bank_name} ${dep.bank_slip_ref || ""} ${dep.deposited_by_name || ""} ${dep.notes || ""}`.toLowerCase()
+        const hay = `${dep.deposit_code || ""} ${dep.bank_name} ${dep.account_number || ""} ${dep.bank_slip_ref || ""} ${dep.deposited_by_name || ""} ${dep.notes || ""}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -424,71 +301,66 @@ export default function BankingAndCashDropsPage() {
     })
   }, [debtorPayments, fromDate, toDate, searchQuery])
 
-  const unbankedDrops = useMemo(
-    () => drops.filter((d) => d.status !== "banked" && !d.bank_deposit_id && (!selectedStationId || d.station_id === selectedStationId)),
-    [drops, selectedStationId]
+  const mpesaSweepDeposits = useMemo(
+    () => filteredDeposits.filter((d) => d.source_type === "mpesa_sweep"),
+    [filteredDeposits]
   )
+  const totalMpesaSwept = useMemo(
+    () => mpesaSweepDeposits.reduce((s, d) => s + Number(d.deposited_amount || 0), 0),
+    [mpesaSweepDeposits]
+  )
+
+  const bankAccountCards = useMemo(() => buildBankAccountSummaries(filteredDeposits), [filteredDeposits])
 
   useEffect(() => {
-    if (helperAttendantId === 0 && attendantStandings.length > 0) {
-      const first = attendantStandings[0]
-      setHelperAttendantId(first.attendantId)
-      setHelperCashCoinsText("0")
-      setHelperCashNotesText(String(first.remainingInHand))
-    }
-  }, [attendantStandings, helperAttendantId])
+    setPage(1)
+  }, [activeTab, fromDate, toDate, selectedStationId, searchQuery, statusFilter])
 
-  const helperStanding = useMemo(
-    () => attendantStandings.find((a) => a.attendantId === helperAttendantId) || attendantStandings[0] || null,
-    [attendantStandings, helperAttendantId]
+  const pagedDailyRows = useMemo(
+    () => summary.dailyRows.slice((page - 1) * pageSize, page * pageSize),
+    [summary.dailyRows, page, pageSize]
   )
-  const helperDropsToday = useMemo(() => {
-    const id = helperStanding?.attendantId
-    if (!id) return []
-    return drops.filter(
-      (d) =>
-        Number(d.attendant_id) === id &&
-        toEatDateKey(d.drop_time || d.created_at) === todayIso
-    )
-  }, [drops, helperStanding, todayIso])
-  const helperDroppedTotal = useMemo(
-    () => helperDropsToday.reduce((s, d) => s + Number(d.drop_amount || 0), 0),
-    [helperDropsToday]
+  const pagedDeposits = useMemo(
+    () => filteredDeposits.slice((page - 1) * pageSize, page * pageSize),
+    [filteredDeposits, page, pageSize]
   )
-  const helperCoins = parseFloat(helperCashCoinsText) || 0
-  const helperNotes = parseFloat(helperCashNotesText) || 0
-  const helperCashInHandNow = Number((helperCoins + helperNotes).toFixed(2))
-  const helperCombinedCashTotal = Number((helperDroppedTotal + helperCashInHandNow).toFixed(2))
-  const helperVarianceVsSales = Number(
-    (helperCombinedCashTotal - (helperStanding?.cashSoldToday || 0)).toFixed(2)
+  const pagedDebtors = useMemo(
+    () => filteredDebtors.slice((page - 1) * pageSize, page * pageSize),
+    [filteredDebtors, page, pageSize]
+  )
+  const pagedSweeps = useMemo(
+    () => mpesaSweepDeposits.slice((page - 1) * pageSize, page * pageSize),
+    [mpesaSweepDeposits, page, pageSize]
   )
 
-  const chartData = useMemo(
+  const dailyFlowChart = useMemo(
     () =>
       summary.dailyRows
         .slice(0, 14)
         .reverse()
         .map((r) => ({
           day: r.dateKey.slice(5),
-          "Forecourt Cash": Math.round(r.forecourtCashSales),
-          "Cash Drops": Math.round(r.cashDropsTotal),
-          "Debtor Cash/EFT": Math.round(r.debtorCashAndCheque + r.debtorBankEft),
-          "Banked Deposits": Math.round(r.bankedAmount),
+          "Office Cash Pool": Math.round(r.expectedCashPoolToBank),
+          "Banked Slips": Math.round(r.bankedAmount),
+          "Statement Confirmed": Math.round(r.bankStatementConfirmed),
         })),
     [summary.dailyRows]
   )
 
-  const sqlScript = useMemo(() => buildCashDropsAndBankingSql(activeSchema, true), [activeSchema])
-
-  const handleSaveCashDrop = async (input: CreateCashDropInput) => {
-    await insertCashDrop(input)
-    toast.success("Cash Drop Recorded", `Dropped ${formatCurrency(input.dropAmount)} · Left ${formatCurrency(input.remainingCashInHand)}`)
-    await loadAllData()
-  }
+  const sourceCompositionChart = useMemo(
+    () => [
+      { channel: "Office Cash Sales", Amount: Math.round(summary.forecourtCashSales) },
+      { channel: "Debtor Cash/Chq", Amount: Math.round(summary.debtorCashAndCheque) },
+      { channel: "Debtor Bank EFT", Amount: Math.round(summary.debtorBankEft) },
+      { channel: "M-Pesa Swept", Amount: Math.round(totalMpesaSwept) },
+      { channel: "Paid Expenses (-)", Amount: Math.round(summary.paidExpenses) },
+    ],
+    [summary, totalMpesaSwept]
+  )
 
   const handleSaveBankDeposit = async (input: CreateBankDepositInput) => {
     await insertBankDeposit(input)
-    toast.success("Bank Deposit Saved", `Banked ${formatCurrency(input.depositedAmount)} to ${input.bankName}`)
+    toast.success("Bank Deposit Recorded", `Banked ${formatCurrency(input.depositedAmount)} into ${input.bankName}`)
     await loadAllData()
   }
 
@@ -501,23 +373,29 @@ export default function BankingAndCashDropsPage() {
     notes?: string | null
   }) => {
     await reconcileBankDeposit(params)
-    toast.success("Bank Statement Verified", "Deposit slip reconciliation updated.")
+    toast.success("Bank Statement Verified", "Statement match status updated.")
     await loadAllData()
   }
 
-  const handleDeleteDrop = async (dropId: number) => {
-    if (!confirm("Delete this cash drop record?")) return
+  const handleQuickInstantVerify = async (dep: BankDepositRecord) => {
     try {
-      await deleteCashDrop(dropId)
-      toast.success("Removed", "Cash drop deleted.")
+      await reconcileBankDeposit({
+        depositId: dep.deposit_id,
+        bankStatementAmount: Number(dep.deposited_amount || 0),
+        expectedAmount: Number(dep.expected_amount || dep.deposited_amount || 0),
+        bankSlipRef: dep.bank_slip_ref,
+        reconciledBy: currentUser?.fullName || currentUser?.username || "Finance Manager",
+        notes: dep.notes || "1-Click Statement Match Verified",
+      })
+      toast.success("Statement Matched!", `${dep.deposit_code || `Slip #${dep.deposit_id}`} confirmed against bank statement.`)
       await loadAllData()
     } catch (err) {
-      toast.error("Delete Failed", getErrorMessage(err))
+      toast.error("Verify Failed", getErrorMessage(err))
     }
   }
 
   const handleDeleteDeposit = async (depositId: number) => {
-    if (!confirm("Delete this bank deposit record? Linked cash drops will return to Safe/Unbanked.")) return
+    if (!confirm("Delete this manager bank deposit slip?")) return
     try {
       await deleteBankDeposit(depositId)
       toast.success("Removed", "Bank deposit deleted.")
@@ -527,20 +405,17 @@ export default function BankingAndCashDropsPage() {
     }
   }
 
-  const openQuickBankModal = (dateKey: string, expectedAmt: number, debtorCashAmt: number) => {
-    setDepositDefaultDate(dateKey || todayIso)
-    setDepositDefaultExpected(Math.max(0, expectedAmt))
-    setDepositDefaultDebtorCash(Math.max(0, debtorCashAmt))
+  const openBankModal = (params: {
+    dateKey?: string
+    expectedAmt?: number
+    debtorCashAmt?: number
+    bankName?: string
+  }) => {
+    setDepositDefaultDate(params.dateKey || todayIso)
+    setDepositDefaultExpected(Math.max(0, params.expectedAmt ?? 0))
+    setDepositDefaultDebtorCash(Math.max(0, params.debtorCashAmt ?? 0))
+    setDepositDefaultBank(params.bankName || "KCB Bank Kenya")
     setShowDepositModal(true)
-  }
-
-  const copySqlDirect = async () => {
-    try {
-      await navigator.clipboard.writeText(sqlScript)
-      toast.success("SQL Copied!", `Paste into Supabase SQL Editor for "${activeSchema}".`)
-    } catch {
-      setShowSqlModal(true)
-    }
   }
 
   const coveragePct =
@@ -550,18 +425,18 @@ export default function BankingAndCashDropsPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-5 pb-10">
-        {/* Executive Header Banner */}
+      <div className="space-y-5 pb-12">
+        {/* Executive Aurora Manager Banking Canopy */}
         <div className="bg-white/95 backdrop-blur-xl rounded-[26px] border border-white shadow-[0_10px_40px_rgba(12,35,90,0.08)] p-5 sm:p-6">
           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-3 py-1 rounded-full bg-[#071b45] text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3 h-3 text-emerald-300" />
-                  TREASURY &amp; BANK RECONCILIATION SUITE
+                  <Sparkles className="w-3 h-3 text-sky-300" />
+                  ENTERPRISE OFFICE BANKING &amp; TREASURY MATCHING
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-black">
-                  Schema: {activeSchema}
+                  Manager Treasury Desk · Separate From Attendant Cash Drops
                 </span>
                 <span
                   className={`px-2.5 py-1 rounded-full border text-[10px] font-black ${
@@ -571,67 +446,61 @@ export default function BankingAndCashDropsPage() {
                   }`}
                 >
                   {summary.unbankedCashInSafe > 5
-                    ? `Unbanked in Safe: ${formatCurrency(summary.unbankedCashInSafe)}`
-                    : "Safe Cash 100% Banked"}
+                    ? `Cash Awaiting Bank Deposit: ${formatCurrency(summary.unbankedCashInSafe)}`
+                    : "All Office Cash Banked"}
                 </span>
               </div>
               <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
                 <Landmark className="w-6 h-6 text-blue-700 shrink-0" />
-                Individual Cash Drops, Daily Banking &amp; Debtor Reconciliation
+                Manager Banking, Debtor Settlements &amp; Bank Statement Reconciliation
               </h1>
               <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
-                Track every attendant safe drop (e.g. 40k sold → 35k dropped → 5k float left), bank daily cash &amp;
-                cheques, and reconcile bank statements against forecourt sales &amp; debtor collections.
+                Record corporate bank deposits by managers, reconcile daily office cash book against actual bank
+                statement credits, clear debtor cash/cheque/EFT settlements, and monitor M-Pesa Till-to-Bank sweeps.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={loadAllData}
-                disabled={refreshing}
-                className="rounded-xl gap-1.5"
-              >
+              <Button type="button" variant="outline" onClick={loadAllData} disabled={refreshing} className="rounded-xl gap-1.5">
                 <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setShowSqlModal(true)}
-                className="rounded-xl gap-1.5 border-slate-200"
+              <Link
+                href="/dashboard/cash-drops"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold"
               >
-                <Database className="w-4 h-4 text-blue-600" /> Copy SQL
-              </Button>
+                Attendant Cash Drops <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() =>
                   exportSuperReconciliationExcel({
+                    companyName: companyDisplayName,
                     stationLabel,
                     fromDate: fromDate || "ALL",
                     toDate: toDate || "ALL",
                     summary,
-                    drops: filteredDrops,
+                    drops: [],
                     deposits: filteredDeposits,
                     debtorPayments: filteredDebtors,
                   })
                 }
                 className="rounded-xl gap-1.5 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
               >
-                <FileSpreadsheet className="w-4 h-4" /> Excel
+                <FileSpreadsheet className="w-4 h-4" /> Excel (4 Sheets)
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() =>
                   printSuperReconciliationReport({
+                    companyName: companyDisplayName,
                     stationLabel,
                     schema: activeSchema,
                     fromDate: fromDate || "ALL",
                     toDate: toDate || "ALL",
                     summary,
-                    drops: filteredDrops,
+                    drops: [],
                     deposits: filteredDeposits,
                     debtorPayments: filteredDebtors,
                   })
@@ -642,31 +511,20 @@ export default function BankingAndCashDropsPage() {
               </Button>
               <Button
                 type="button"
-                onClick={() => {
-                  setPreselectAttendantId(null)
-                  setShowDropModal(true)
-                }}
-                className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5 shadow-sm"
-              >
-                <Coins className="w-4 h-4" /> Record Cash Drop
-              </Button>
-              <Button
-                type="button"
                 onClick={() =>
-                  openQuickBankModal(
-                    todayIso,
-                    Math.max(0, summary.unbankedCashInSafe),
-                    summary.debtorCashAndCheque
-                  )
+                  openBankModal({
+                    dateKey: todayIso,
+                    expectedAmt: Math.max(0, summary.unbankedCashInSafe),
+                    debtorCashAmt: summary.debtorCashAndCheque,
+                  })
                 }
                 className="rounded-xl bg-[#071b45] hover:bg-blue-900 text-white font-bold gap-1.5 shadow-sm"
               >
-                <Landmark className="w-4 h-4" /> Bank Daily Cash
+                <Plus className="w-4 h-4" /> Record Bank Deposit
               </Button>
             </div>
           </div>
 
-          {/* Filter Strip */}
           <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -683,9 +541,7 @@ export default function BankingAndCashDropsPage() {
                   type="button"
                   onClick={() => applyPreset(p.id)}
                   className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
-                    preset === p.id
-                      ? "bg-[#071b45] text-white shadow-sm"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    preset === p.id ? "bg-[#071b45] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
                 >
                   {p.label}
@@ -703,7 +559,7 @@ export default function BankingAndCashDropsPage() {
                     setPreset("all")
                     setFromDate(e.target.value)
                   }}
-                  className="bg-transparent font-semibold text-slate-700 outline-none"
+                  className="bg-transparent font-semibold outline-none"
                 />
                 <span className="text-slate-400">→</span>
                 <input
@@ -713,7 +569,7 @@ export default function BankingAndCashDropsPage() {
                     setPreset("all")
                     setToDate(e.target.value)
                   }}
-                  className="bg-transparent font-semibold text-slate-700 outline-none"
+                  className="bg-transparent font-semibold outline-none"
                 />
               </div>
 
@@ -736,69 +592,34 @@ export default function BankingAndCashDropsPage() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search drop, attendant, bank slip..."
-                  className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium w-56 outline-none focus:border-blue-400"
+                  placeholder="Search bank, slip ref, debtor..."
+                  className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium w-56 outline-none"
                 />
               </div>
             </div>
           </div>
         </div>
 
-        {/* One-Click SQL Banner when tables aren't created in Supabase yet */}
         {tableMissing && (
-          <div className="rounded-[22px] bg-gradient-to-r from-amber-50 via-white to-orange-50 border-2 border-amber-300 p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5 text-amber-700" />
-              </div>
-              <div>
-                <h3 className="text-sm font-black text-amber-950">
-                  Run One-Time SQL Setup in Supabase ({activeSchema}.cash_drops &amp; {activeSchema}.bank_deposits)
-                </h3>
-                <p className="text-xs text-amber-800 mt-0.5">
-                  Copy and run the table SQL in Supabase SQL Editor so individual attendant Cash Drops (from both APK
-                  and Web) and Bank Deposits persist in live PostgreSQL.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <Button type="button" onClick={copySqlDirect} className="bg-amber-600 hover:bg-amber-700 text-white font-bold gap-1.5">
-                <Copy className="w-4 h-4" /> Copy SQL
-              </Button>
-              <Button type="button" variant="outline" onClick={() => setShowSqlModal(true)}>
-                Preview SQL
-              </Button>
-            </div>
+          <div className="rounded-[20px] bg-amber-50 border border-amber-200 p-4 flex items-center gap-3 text-xs text-amber-900">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+            <span>
+              Bank deposit table is initializing for schema <strong>{activeSchema}</strong>. Contact your system
+              administrator if new deposit slips fail to save.
+            </span>
           </div>
         )}
 
-        {/* Row 1: 6 UltraHero KPI Cards */}
+        {/* Row 1: 6 Executive 3D Hero KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
           <UltraHeroCard
             variant="blue"
             icon={<Banknote className="w-5 h-5 text-white" />}
-            label="Forecourt Cash Sales"
-            value={formatCurrency(summary.forecourtCashSales)}
-            sublabel="Fuel + Lubes + Gases"
-            badge="CASH SALES"
-            trendSeries={summary.dailyRows.slice(0, 7).reverse().map((r) => r.forecourtCashSales)}
-          />
-          <UltraHeroCard
-            variant="emerald"
-            icon={<Coins className="w-5 h-5 text-white" />}
-            label="Individual Cash Drops"
-            value={formatCurrency(summary.cashDropsTotal)}
-            sublabel={`${summary.cashDropsCount} drops handed to office`}
-            badge="DROPPED"
-            trendSeries={summary.dailyRows.slice(0, 7).reverse().map((r) => r.cashDropsTotal)}
-          />
-          <UltraHeroCard
-            variant="amber"
-            icon={<Wallet className="w-5 h-5 text-white" />}
-            label="Left w/ Attendants"
-            value={formatCurrency(summary.cashRemainingWithAttendants)}
-            sublabel="Cash sold − Drops handed in"
-            badge="PUMP FLOAT"
+            label="Net Office Cash Pool"
+            value={formatCurrency(summary.expectedTotalCashPool)}
+            sublabel={`Cash ${formatCurrency(summary.forecourtCashSales)} + Debtors − Exp`}
+            badge="CASH BOOK"
+            trendSeries={summary.dailyRows.slice(0, 7).reverse().map((r) => r.expectedCashPoolToBank)}
           />
           <UltraHeroCard
             variant="purple"
@@ -811,202 +632,155 @@ export default function BankingAndCashDropsPage() {
           <UltraHeroCard
             variant="cyan"
             icon={<Landmark className="w-5 h-5 text-white" />}
-            label="Banked Deposits"
+            label="Total Banked Slips"
             value={formatCurrency(summary.totalDepositedToBank)}
-            sublabel={`${summary.reconciledDepositCount} reconciled · ${summary.pendingReconcileCount} pending`}
+            sublabel={`${filteredDeposits.length} deposit slips posted`}
             badge={`${coveragePct}% BANKED`}
             trendSeries={summary.dailyRows.slice(0, 7).reverse().map((r) => r.bankedAmount)}
           />
           <UltraHeroCard
-            variant={summary.unbankedCashInSafe > 50 || summary.bankReconciliationVariance < -50 ? "rose" : "emerald"}
+            variant="emerald"
             icon={<ShieldCheck className="w-5 h-5 text-white" />}
-            label="Unbanked Office Safe"
+            label="Statement Verified"
+            value={formatCurrency(summary.totalBankStatementConfirmed)}
+            sublabel={`${summary.reconciledDepositCount} matched · ${summary.pendingReconcileCount} pending`}
+            badge="RECONCILED"
+          />
+          <UltraHeroCard
+            variant="amber"
+            icon={<Smartphone className="w-5 h-5 text-white" />}
+            label="M-Pesa Till Swept"
+            value={formatCurrency(totalMpesaSwept)}
+            sublabel={`Live C2B Volume: ${formatCurrency(mpesaC2bTotal)}`}
+            badge="TILL SWEEP"
+          />
+          <UltraHeroCard
+            variant={summary.unbankedCashInSafe > 50 || summary.bankReconciliationVariance < -50 ? "rose" : "emerald"}
+            icon={<Wallet className="w-5 h-5 text-white" />}
+            label="Unbanked Office Cash"
             value={formatCurrency(summary.unbankedCashInSafe)}
-            sublabel={`Stmt Var: ${summary.bankReconciliationVariance >= 0 ? "+" : ""}${formatCurrency(summary.bankReconciliationVariance)}`}
-            badge={Math.abs(summary.unbankedCashInSafe) < 5 ? "CLEAR" : "TO BANK"}
+            sublabel={`Stmt Variance: ${summary.bankReconciliationVariance >= 0 ? "+" : ""}${formatCurrency(summary.bankReconciliationVariance)}`}
+            badge={Math.abs(summary.unbankedCashInSafe) < 5 ? "CLEARED" : "BANK RUN"}
           />
         </div>
 
-        {/* Row 2: Super Ultra Treasury Waterfall + Live Attendant Cash-in-Hand Monitor */}
+        {/* Row 2: Bank Accounts Standings Strip */}
+        {bankAccountCards.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {bankAccountCards.map((bk) => (
+              <Card key={bk.bankKey} className="bg-white/95 rounded-[22px] border border-blue-100 shadow-sm hover:shadow-md transition">
+                <CardContent className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-slate-900 truncate flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        {bk.bankName}
+                      </p>
+                      <p className="text-[10.5px] font-mono text-slate-500">Acct: {bk.accountNumber}</p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[10px] font-black shrink-0">
+                      {bk.depositCount} slip{bk.depositCount > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100">
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">Banked Slips</span>
+                      <span className="font-mono font-black text-blue-800">{formatCurrency(bk.totalDeposited)}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-emerald-700 block">Stmt Confirmed</span>
+                      <span className="font-mono font-black text-emerald-700">
+                        {formatCurrency(bk.totalStatementConfirmed)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {bk.reconciledCount} verified · {bk.pendingCount} pending
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openBankModal({
+                          dateKey: todayIso,
+                          expectedAmt: Math.max(0, summary.unbankedCashInSafe),
+                          bankName: bk.bankName,
+                        })
+                      }
+                      className="text-[11px] font-bold text-blue-600 hover:underline"
+                    >
+                      + Deposit Here
+                    </button>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
+
+        {/* Row 3: Dual Ultra Recharts Panels */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          {/* Money Flow Reconciliation Waterfall & Chart */}
           <Card className="xl:col-span-7 bg-white/95 rounded-[24px] border border-white shadow-[0_8px_32px_rgba(15,40,90,0.06)]">
-            <CardContent className="p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardContent className="p-5 space-y-3">
+              <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <h2 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
                     <TrendingUp className="w-4 h-4 text-blue-600" />
-                    End-to-End Cash, Drops, Debtors &amp; Bank Waterfall
+                    Office Cash Pool vs Bank Deposit Slips vs Bank Statement Curve
                   </h2>
-                  <p className="text-xs text-slate-500">
-                    Live reconciliation equation: (Forecourt Cash + Debtor Cash/Cheque − Paid Expenses) vs Banked +
-                    Safe
-                  </p>
+                  <p className="text-xs text-slate-500">14-day daily parity across office cash &amp; bank clearing</p>
                 </div>
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-black border ${
-                    Math.abs(summary.bankReconciliationVariance) < 5
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                      : "bg-amber-50 border-amber-200 text-amber-800"
-                  }`}
-                >
-                  Bank Coverage {coveragePct}%
+                <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[10px] font-black">
+                  Coverage {coveragePct}%
                 </span>
               </div>
-
-              {/* 5-Step Flow Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                <div className="rounded-2xl bg-blue-50/80 border border-blue-200 p-3">
-                  <span className="text-[10px] font-black uppercase text-blue-700">1. Forecourt Cash</span>
-                  <p className="text-sm font-black font-mono text-slate-900 mt-1">
-                    {formatCurrency(summary.forecourtCashSales)}
-                  </p>
-                  <span className="text-[10px] text-slate-500">Dropped: {formatCurrency(summary.cashDropsTotal)}</span>
-                </div>
-                <div className="rounded-2xl bg-purple-50/80 border border-purple-200 p-3">
-                  <span className="text-[10px] font-black uppercase text-purple-700">2. Debtor Cash/Chq</span>
-                  <p className="text-sm font-black font-mono text-slate-900 mt-1">
-                    + {formatCurrency(summary.debtorCashAndCheque)}
-                  </p>
-                  <span className="text-[10px] text-slate-500">+ EFT {formatCurrency(summary.debtorBankEft)}</span>
-                </div>
-                <div className="rounded-2xl bg-rose-50/80 border border-rose-200 p-3">
-                  <span className="text-[10px] font-black uppercase text-rose-700">3. Paid Expenses</span>
-                  <p className="text-sm font-black font-mono text-rose-800 mt-1">
-                    − {formatCurrency(summary.paidExpenses)}
-                  </p>
-                  <span className="text-[10px] text-slate-500">Approved petty cash</span>
-                </div>
-                <div className="rounded-2xl bg-[#071b45] text-white p-3">
-                  <span className="text-[10px] font-black uppercase text-emerald-300">4. Net Safe Pool</span>
-                  <p className="text-sm font-black font-mono mt-1">
-                    {formatCurrency(summary.expectedTotalCashPool)}
-                  </p>
-                  <span className="text-[10px] text-blue-200">Required to bank</span>
-                </div>
-                <div className="rounded-2xl bg-emerald-50 border border-emerald-300 p-3">
-                  <span className="text-[10px] font-black uppercase text-emerald-800">5. Banked &amp; Safe</span>
-                  <p className="text-sm font-black font-mono text-emerald-950 mt-1">
-                    {formatCurrency(summary.totalDepositedToBank)}
-                  </p>
-                  <span className="text-[10px] font-bold text-amber-700">
-                    Safe: {formatCurrency(summary.unbankedCashInSafe)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Daily Cash vs Drops vs Banking Bar Chart */}
-              <div className="h-56 w-full pt-2">
-                {chartData.length > 0 ? (
+              <div className="h-56">
+                {dailyFlowChart.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={chartData} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+                    <AreaChart data={dailyFlowChart}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                       <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#475569" }} />
                       <YAxis tick={{ fontSize: 10, fill: "#64748b" }} />
-                      <Tooltip
-                        formatter={(value: unknown) => formatCurrency(Number(value || 0))}
-                        contentStyle={{
-                          borderRadius: 12,
-                          borderColor: "#cbd5e1",
-                          fontSize: 12,
-                        }}
-                      />
+                      <Tooltip formatter={(v: unknown) => formatCurrency(Number(v || 0))} />
                       <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar dataKey="Forecourt Cash" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Cash Drops" fill="#10b981" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Debtor Cash/EFT" fill="#7c3aed" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Banked Deposits" fill="#071b45" radius={[4, 4, 0, 0]} />
-                    </BarChart>
+                      <Area type="monotone" dataKey="Office Cash Pool" stroke="#2563eb" fill="#dbeafe" strokeWidth={2} />
+                      <Area type="monotone" dataKey="Banked Slips" stroke="#0891b2" fill="#cffafe" strokeWidth={2} />
+                      <Area type="monotone" dataKey="Statement Confirmed" stroke="#059669" fill="#d1fae5" strokeWidth={2} />
+                    </AreaChart>
                   </ResponsiveContainer>
                 ) : (
                   <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                    No cash or banking movements inside the selected date window yet.
+                    No banking movements inside this window yet.
                   </div>
                 )}
               </div>
             </CardContent>
           </Card>
 
-          {/* Live Attendant Cash-in-Hand & Drops Radar */}
           <Card className="xl:col-span-5 bg-white/95 rounded-[24px] border border-white shadow-[0_8px_32px_rgba(15,40,90,0.06)]">
-            <CardContent className="p-5 flex flex-col h-full">
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <div>
-                  <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
-                    <User className="w-4 h-4 text-emerald-600" />
-                    Today&apos;s Attendant Cash-in-Hand Radar
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Sold vs Dropped to Office vs Balance Kept at Pump ({todayIso})
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    setPreselectAttendantId(null)
-                    setShowDropModal(true)
-                  }}
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Drop
-                </Button>
+            <CardContent className="p-5 space-y-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-black text-slate-900">
+                  Treasury Channel Breakdown (Cash, Debtors, Sweeps, Expenses)
+                </h2>
+                <p className="text-xs text-slate-500">Composition of net bankable funds across selected window</p>
               </div>
-
-              <div className="space-y-2.5 flex-1 overflow-y-auto max-h-72 pr-1">
-                {attendantStandings.length === 0 ? (
-                  <div className="h-44 flex flex-col items-center justify-center text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-2xl p-4">
-                    No cash sales or drops recorded today yet. Record a cash drop anytime when an attendant hands over
-                    office cash.
-                  </div>
-                ) : (
-                  attendantStandings.map((att) => (
-                    <div
-                      key={att.attendantId}
-                      className="rounded-2xl bg-[#f8faff] border border-slate-200/80 p-3 flex items-center justify-between gap-3 hover:border-emerald-300 transition"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-slate-900 truncate">{att.fullName}</span>
-                          {att.dropCountToday > 0 && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                              {att.dropCountToday} drop{att.dropCountToday > 1 ? "s" : ""}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3 text-[11px]">
-                          <span className="text-slate-500">
-                            Cash Sold: <strong className="text-slate-800">{formatCurrency(att.cashSoldToday)}</strong>
-                          </span>
-                          <span className="text-emerald-700">
-                            Dropped: <strong>{formatCurrency(att.droppedToday)}</strong>
-                          </span>
-                          <span className="text-amber-700">
-                            With Attendant: <strong>{formatCurrency(att.remainingInHand)}</strong>
-                          </span>
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setPreselectAttendantId(att.attendantId)
-                          setShowDropModal(true)
-                        }}
-                        className="rounded-xl text-xs font-bold border-emerald-300 text-emerald-700 hover:bg-emerald-50 shrink-0"
-                      >
-                        Drop Cash
-                      </Button>
-                    </div>
-                  ))
-                )}
+              <div className="h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={sourceCompositionChart}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis dataKey="channel" tick={{ fontSize: 9.5, fill: "#475569" }} />
+                    <YAxis tick={{ fontSize: 10, fill: "#64748b" }} />
+                    <Tooltip formatter={(v: unknown) => formatCurrency(Number(v || 0))} />
+                    <Bar dataKey="Amount" fill="#071b45" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
             </CardContent>
           </Card>
         </div>
 
-        {/* Interactive Workbench Tabs */}
+        {/* Row 4: 4 Manager Treasury & Bank Reconciliation Workbench Tabs */}
         <Card className="bg-white/95 rounded-[26px] border border-white shadow-[0_10px_40px_rgba(15,40,90,0.06)] overflow-hidden">
           <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -1014,21 +788,31 @@ export default function BankingAndCashDropsPage() {
                 [
                   {
                     id: "reconciliation",
-                    label: `Super Reconciliation Matrix (${summary.dailyRows.length})`,
+                    label: `Cash ↔ Bank Reconciliation (${summary.dailyRows.length})`,
                     icon: ShieldCheck,
                   },
-                  { id: "drops", label: `Individual Cash Drops (${filteredDrops.length})`, icon: Coins },
-                  { id: "shift-helper", label: "Shift-Close Cash Helper (Drops + Cash)", icon: Wallet },
-                  { id: "deposits", label: `Bank Deposits & Statement (${filteredDeposits.length})`, icon: Landmark },
-                  { id: "debtors", label: `Debtor Collections (${filteredDebtors.length})`, icon: HandCoins },
+                  {
+                    id: "deposits",
+                    label: `Bank Deposit Slips & Statements (${filteredDeposits.length})`,
+                    icon: Landmark,
+                  },
+                  {
+                    id: "debtors",
+                    label: `Debtor Collections (${filteredDebtors.length})`,
+                    icon: HandCoins,
+                  },
+                  {
+                    id: "mpesa-sweeps",
+                    label: `M-Pesa Till → Bank Sweeps (${mpesaSweepDeposits.length})`,
+                    icon: Smartphone,
+                  },
                 ] as Array<{
-                  id: WorkbenchTab
+                  id: BankingTab
                   label: string
                   icon: React.ComponentType<{ className?: string }>
                 }>
               ).map((tab) => {
                 const Icon = tab.icon
-                const isActive = activeTab === tab.id
                 return (
                   <button
                     key={tab.id}
@@ -1038,9 +822,7 @@ export default function BankingAndCashDropsPage() {
                       setActiveTab(tab.id)
                     }}
                     className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
-                      isActive
-                        ? "bg-[#071b45] text-white shadow-sm"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      activeTab === tab.id ? "bg-[#071b45] text-white shadow-sm" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -1050,21 +832,6 @@ export default function BankingAndCashDropsPage() {
               })}
             </div>
 
-            {activeTab === "drops" && (
-              <div className="flex items-center gap-1.5 text-xs">
-                <Filter className="w-3.5 h-3.5 text-slate-400" />
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold"
-                >
-                  <option value="all">All Drop Statuses</option>
-                  <option value="confirmed">In Safe / Confirmed</option>
-                  <option value="banked">Banked</option>
-                </select>
-              </div>
-            )}
-
             {activeTab === "deposits" && (
               <div className="flex items-center gap-1.5 text-xs">
                 <Filter className="w-3.5 h-3.5 text-slate-400" />
@@ -1073,9 +840,9 @@ export default function BankingAndCashDropsPage() {
                   onChange={(e) => setStatusFilter(e.target.value)}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold"
                 >
-                  <option value="all">All Bank Statuses</option>
+                  <option value="all">All Slip Statuses</option>
                   <option value="reconciled">Bank Reconciled</option>
-                  <option value="deposited">Pending Statement Verify</option>
+                  <option value="deposited">Pending Stmt Verification</option>
                   <option value="discrepancy">Discrepancy Flagged</option>
                 </select>
               </div>
@@ -1085,7 +852,7 @@ export default function BankingAndCashDropsPage() {
           <CardContent className="p-0">
             {loading ? (
               <div className="p-12 text-center text-sm text-slate-500">
-                Loading live cash drops, forecourt cash sales, debtor collections, and bank deposits...
+                Loading manager bank deposits, cash book collections, and debtor payments...
               </div>
             ) : activeTab === "reconciliation" ? (
               <div className="overflow-x-auto">
@@ -1094,50 +861,41 @@ export default function BankingAndCashDropsPage() {
                     <tr className="bg-[#071b45] text-white text-[11px] uppercase tracking-wider">
                       <th className="px-4 py-3 text-left">Date</th>
                       <th className="px-3 py-3 text-right">Forecourt Cash</th>
-                      <th className="px-3 py-3 text-right">Cash Drops</th>
+                      <th className="px-3 py-3 text-right">Shift Close Cash</th>
                       <th className="px-3 py-3 text-right">Debtor Cash/Chq</th>
                       <th className="px-3 py-3 text-right">Debtor Bank EFT</th>
                       <th className="px-3 py-3 text-right">Paid Expenses</th>
-                      <th className="px-3 py-3 text-right">Expected Pool</th>
-                      <th className="px-3 py-3 text-right">Banked Slip</th>
-                      <th className="px-3 py-3 text-right">Stmt Confirmed</th>
-                      <th className="px-3 py-3 text-right">Unbanked Safe</th>
+                      <th className="px-3 py-3 text-right">Net Pool to Bank</th>
+                      <th className="px-3 py-3 text-right">Banked Slips</th>
+                      <th className="px-3 py-3 text-right">Bank Statement</th>
+                      <th className="px-3 py-3 text-right">Unbanked Cash</th>
                       <th className="px-3 py-3 text-right">Bank Variance</th>
                       <th className="px-4 py-3 text-center">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {summary.dailyRows.length === 0 ? (
+                    {pagedDailyRows.length === 0 ? (
                       <tr>
                         <td colSpan={12} className="px-4 py-10 text-center text-slate-400">
-                          No daily treasury movements found for this window.
+                          No daily office cash or banking transactions in this window.
                         </td>
                       </tr>
                     ) : (
-                      summary.dailyRows.map((row) => (
+                      pagedDailyRows.map((row) => (
                         <tr key={row.dateKey} className="hover:bg-blue-50/40 transition">
                           <td className="px-4 py-3 font-bold text-slate-900 whitespace-nowrap">{row.dateKey}</td>
                           <td className="px-3 py-3 text-right font-mono">{formatCurrency(row.forecourtCashSales)}</td>
-                          <td className="px-3 py-3 text-right font-mono text-emerald-700 font-semibold">
-                            {formatCurrency(row.cashDropsTotal)}{" "}
-                            <span className="text-[10px] text-slate-400">({row.cashDropsCount})</span>
-                          </td>
-                          <td className="px-3 py-3 text-right font-mono text-purple-700">
-                            {formatCurrency(row.debtorCashAndCheque)}
-                          </td>
-                          <td className="px-3 py-3 text-right font-mono text-indigo-700">
-                            {formatCurrency(row.debtorBankEft)}
-                          </td>
-                          <td className="px-3 py-3 text-right font-mono text-rose-600">
-                            − {formatCurrency(row.paidExpenses)}
-                          </td>
+                          <td className="px-3 py-3 text-right font-mono text-slate-700">{formatCurrency(row.closingCashCollected)}</td>
+                          <td className="px-3 py-3 text-right font-mono text-purple-700">{formatCurrency(row.debtorCashAndCheque)}</td>
+                          <td className="px-3 py-3 text-right font-mono text-indigo-700">{formatCurrency(row.debtorBankEft)}</td>
+                          <td className="px-3 py-3 text-right font-mono text-rose-600">− {formatCurrency(row.paidExpenses)}</td>
                           <td className="px-3 py-3 text-right font-mono font-black text-slate-900">
                             {formatCurrency(row.expectedCashPoolToBank)}
                           </td>
                           <td className="px-3 py-3 text-right font-mono font-bold text-blue-700">
                             {formatCurrency(row.bankedAmount)}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono text-emerald-800">
+                          <td className="px-3 py-3 text-right font-mono text-emerald-700 font-bold">
                             {formatCurrency(row.bankStatementConfirmed)}
                           </td>
                           <td className="px-3 py-3 text-right font-mono font-black">
@@ -1156,15 +914,19 @@ export default function BankingAndCashDropsPage() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  openQuickBankModal(row.dateKey, row.unbankedCashSafe, row.debtorCashAndCheque)
+                                  openBankModal({
+                                    dateKey: row.dateKey,
+                                    expectedAmt: row.unbankedCashSafe,
+                                    debtorCashAmt: row.debtorCashAndCheque,
+                                  })
                                 }
-                                className="px-2.5 py-1 rounded-lg bg-[#071b45] hover:bg-blue-800 text-white text-[11px] font-bold transition"
+                                className="px-2.5 py-1 rounded-lg bg-[#071b45] hover:bg-blue-800 text-white text-[11px] font-bold"
                               >
-                                Bank Now
+                                Bank Cash
                               </button>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold text-[10px]">
-                                <CheckCircle2 className="w-3 h-3" /> Balanced
+                                <CheckCircle2 className="w-3 h-3" /> Reconciled
                               </span>
                             )}
                           </td>
@@ -1173,308 +935,40 @@ export default function BankingAndCashDropsPage() {
                     )}
                   </tbody>
                 </table>
-              </div>
-            ) : activeTab === "drops" ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="bg-[#071b45] text-white text-[11px] uppercase tracking-wider">
-                      <th className="px-4 py-3 text-left">Drop Code &amp; Time</th>
-                      <th className="px-3 py-3 text-left">Pump Attendant</th>
-                      <th className="px-3 py-3 text-left">Station</th>
-                      <th className="px-3 py-3 text-right">Cash Sales at Drop</th>
-                      <th className="px-3 py-3 text-right">Drop Amount</th>
-                      <th className="px-3 py-3 text-right">Remaining w/ Attendant</th>
-                      <th className="px-3 py-3 text-left">Received By</th>
-                      <th className="px-3 py-3 text-center">Status</th>
-                      <th className="px-4 py-3 text-center">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredDrops.length === 0 ? (
-                      <tr>
-                        <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
-                          No individual cash drops recorded in this period yet. Click &quot;Record Cash Drop&quot; or
-                          record directly from the Android Attendant App.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredDrops.map((drop) => (
-                        <tr key={drop.drop_id} className="hover:bg-emerald-50/40 transition">
-                          <td className="px-4 py-3">
-                            <p className="font-mono font-bold text-slate-900">
-                              {drop.drop_code || `DRP-${drop.drop_id}`}
-                            </p>
-                            <p className="text-[10px] text-slate-500">
-                              {formatDateTime(drop.drop_time || drop.created_at)}
-                            </p>
-                          </td>
-                          <td className="px-3 py-3 font-bold text-slate-800">
-                            {drop.attendant?.full_name || `Attendant #${drop.attendant_id}`}
-                            {drop.pump_shift_id ? (
-                              <span className="block text-[10px] font-normal text-slate-500">
-                                Shift #{drop.pump_shift_id}
-                              </span>
-                            ) : null}
-                          </td>
-                          <td className="px-3 py-3 text-slate-600">{drop.station?.station_name || "Station"}</td>
-                          <td className="px-3 py-3 text-right font-mono text-slate-700">
-                            {formatCurrency(drop.cash_sales_at_drop)}
-                          </td>
-                          <td className="px-3 py-3 text-right font-mono font-black text-emerald-700 text-sm">
-                            {formatCurrency(drop.drop_amount)}
-                          </td>
-                          <td className="px-3 py-3 text-right font-mono font-bold text-amber-700">
-                            {formatCurrency(drop.remaining_cash_in_hand)}
-                          </td>
-                          <td className="px-3 py-3 text-slate-700">
-                            <span className="font-semibold">{drop.received_by_name || "Office"}</span>
-                            {drop.notes_breakdown && (
-                              <span className="block text-[10px] text-slate-500 truncate max-w-[180px]">
-                                {drop.notes_breakdown}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-3 text-center">
-                            <span
-                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                                drop.status === "banked" || drop.bank_deposit_id
-                                  ? "bg-blue-100 text-blue-800"
-                                  : "bg-emerald-100 text-emerald-800"
-                              }`}
-                            >
-                              {drop.bank_deposit_id ? `BANKED #${drop.bank_deposit_id}` : drop.status}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-center whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  printSingleCashDropReceipt(drop, drop.station?.station_name || stationLabel)
-                                }
-                                title="Print 80mm Drop Receipt"
-                                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteDrop(drop.drop_id)}
-                                title="Delete Drop"
-                                className="p-1.5 rounded-lg hover:bg-rose-50 text-rose-600"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            ) : activeTab === "shift-helper" ? (
-              <div className="p-5 sm:p-6 space-y-5 bg-[#f8faff]">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-4">
-                  <div>
-                    <h3 className="text-base font-black text-slate-900">
-                      Attendant Shift-Close Cash Helper (Drops + Cash Now = Grand Total)
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Separate reference calculator to help pump attendants sum all office cash drops plus remaining
-                      physical cash in hand before closing a shift.
-                    </p>
-                  </div>
-                  <select
-                    value={helperStanding?.attendantId || 0}
-                    onChange={(e) => {
-                      const nextId = Number(e.target.value)
-                      setHelperAttendantId(nextId)
-                      const nextSt = attendantStandings.find((a) => a.attendantId === nextId)
-                      setHelperCashCoinsText("0")
-                      setHelperCashNotesText(String(nextSt?.remainingInHand ?? 0))
-                    }}
-                    className="px-3.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
-                  >
-                    {attendants.map((u) => (
-                      <option key={u.user_id} value={u.user_id}>
-                        {u.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Live Equation Card */}
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="rounded-2xl bg-blue-50 border border-blue-200 p-4">
-                    <span className="text-[10px] font-black uppercase text-blue-700">1. Individual Drops Today</span>
-                    <p className="text-xl font-black font-mono text-slate-900 mt-1">
-                      {formatCurrency(helperDroppedTotal)}
-                    </p>
-                    <span className="text-[11px] text-slate-500">{helperDropsToday.length} drop(s) in office</span>
-                  </div>
-                  <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4">
-                    <span className="text-[10px] font-black uppercase text-amber-800">2. Cash In Hand Now</span>
-                    <p className="text-xl font-black font-mono text-slate-900 mt-1">
-                      + {formatCurrency(helperCashInHandNow)}
-                    </p>
-                    <span className="text-[11px] text-amber-800">Coins + Notes counted now</span>
-                  </div>
-                  <div className="rounded-2xl bg-[#071b45] text-white p-4">
-                    <span className="text-[10px] font-black uppercase text-emerald-300">3. Combined Total Cash</span>
-                    <p className="text-xl font-black font-mono mt-1">{formatCurrency(helperCombinedCashTotal)}</p>
-                    <span className="text-[11px] text-blue-200">Total cash figure for shift summary</span>
-                  </div>
-                  <div
-                    className={`rounded-2xl border p-4 ${
-                      Math.abs(helperVarianceVsSales) < 5
-                        ? "bg-emerald-50 border-emerald-300 text-emerald-950"
-                        : helperVarianceVsSales < 0
-                        ? "bg-rose-50 border-rose-300 text-rose-950"
-                        : "bg-indigo-50 border-indigo-300 text-indigo-950"
-                    }`}
-                  >
-                    <span className="text-[10px] font-black uppercase">
-                      4. vs Cash Sold ({formatCurrency(helperStanding?.cashSoldToday || 0)})
-                    </span>
-                    <p className="text-xl font-black font-mono mt-1">
-                      {helperVarianceVsSales >= 0 ? "+" : ""}
-                      {formatCurrency(helperVarianceVsSales)}
-                    </p>
-                    <span className="text-[11px] font-bold">
-                      {Math.abs(helperVarianceVsSales) < 5
-                        ? "BALANCED"
-                        : helperVarianceVsSales < 0
-                        ? "SHORT"
-                        : "SURPLUS"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Cash Now Count Inputs + Drops Breakdown */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-black uppercase text-slate-800">
-                        Count Remaining Cash With Attendant Now
-                      </h4>
-                      {helperStanding && helperStanding.remainingInHand > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHelperCashCoinsText("0")
-                            setHelperCashNotesText(String(helperStanding.remainingInHand))
-                          }}
-                          className="text-[11px] font-bold text-emerald-700 hover:underline"
-                        >
-                          Fill Remaining ({formatCurrency(helperStanding.remainingInHand)})
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Cash Coins (KES)</label>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={helperCashCoinsText}
-                          onChange={(e) => {
-                            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value))
-                              setHelperCashCoinsText(e.target.value)
-                          }}
-                          className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl font-mono font-bold text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Cash Notes (KES)</label>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={helperCashNotesText}
-                          onChange={(e) => {
-                            if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value))
-                              setHelperCashNotesText(e.target.value)
-                          }}
-                          className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl font-mono font-bold text-sm"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-black uppercase text-slate-800">
-                        Individual Drops Included ({helperDropsToday.length})
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPreselectAttendantId(helperStanding?.attendantId ?? null)
-                          setShowDropModal(true)
-                        }}
-                        className="text-[11px] font-bold text-blue-600 hover:underline"
-                      >
-                        + Add Drop Now
-                      </button>
-                    </div>
-                    {helperDropsToday.length === 0 ? (
-                      <p className="text-xs text-slate-400 py-4 text-center">
-                        No drops recorded for this attendant today yet.
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                        {helperDropsToday.map((d) => (
-                          <div
-                            key={d.drop_id}
-                            className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs"
-                          >
-                            <span className="font-mono font-bold text-slate-800">
-                              {d.drop_code || `DRP-${d.drop_id}`} ·{" "}
-                              {new Date(d.drop_time || d.created_at).toLocaleTimeString("en-KE", {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </span>
-                            <span className="font-mono font-black text-emerald-800">
-                              {formatCurrency(d.drop_amount)}{" "}
-                              <span className="text-[10px] font-normal text-slate-500">
-                                (Left {formatCurrency(d.remaining_cash_in_hand)})
-                              </span>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <UltraPagination
+                  totalItems={summary.dailyRows.length}
+                  currentPage={page}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                  itemLabel="daily banking rows"
+                />
               </div>
             ) : activeTab === "deposits" ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-[#071b45] text-white text-[11px] uppercase tracking-wider">
-                      <th className="px-4 py-3 text-left">Deposit &amp; Date</th>
-                      <th className="px-3 py-3 text-left">Bank &amp; Slip Ref</th>
-                      <th className="px-3 py-3 text-left">Source / Composition</th>
+                      <th className="px-4 py-3 text-left">Deposit Slip &amp; Date</th>
+                      <th className="px-3 py-3 text-left">Bank &amp; Reference</th>
+                      <th className="px-3 py-3 text-left">Channel Source</th>
                       <th className="px-3 py-3 text-right">Expected Pool</th>
                       <th className="px-3 py-3 text-right">Slip Deposited</th>
                       <th className="px-3 py-3 text-right">Bank Statement</th>
                       <th className="px-3 py-3 text-right">Variance</th>
                       <th className="px-3 py-3 text-center">Status</th>
-                      <th className="px-4 py-3 text-center">Actions</th>
+                      <th className="px-4 py-3 text-center">Statement Match</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredDeposits.length === 0 ? (
+                    {pagedDeposits.length === 0 ? (
                       <tr>
                         <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
-                          No daily bank deposits logged yet. Click &quot;Bank Daily Cash&quot; to record cash drops
-                          &amp; debtor receipts deposited to your bank.
+                          No manager bank deposit slips logged in this window. Click &quot;Record Bank Deposit&quot; above.
                         </td>
                       </tr>
                     ) : (
-                      filteredDeposits.map((dep) => {
+                      pagedDeposits.map((dep) => {
                         const stmtVal = dep.bank_statement_amount
                         const varAmt =
                           stmtVal != null
@@ -1491,16 +985,15 @@ export default function BankingAndCashDropsPage() {
                             <td className="px-3 py-3">
                               <p className="font-bold text-slate-800">{dep.bank_name}</p>
                               <p className="text-[10px] text-slate-500 font-mono">
-                                {dep.bank_slip_ref ? `Slip: ${dep.bank_slip_ref}` : "No slip ref"}{" "}
+                                {dep.bank_slip_ref ? `Ref: ${dep.bank_slip_ref}` : "No slip ref"}{" "}
                                 {dep.account_number ? `· Acct ${dep.account_number}` : ""}
                               </p>
                             </td>
-                            <td className="px-3 py-3 text-slate-600">
-                              <span className="font-semibold capitalize">{dep.source_type.replace(/_/g, " ")}</span>
-                              <span className="block text-[10px] text-slate-500">
-                                Drops {formatCurrency(dep.includes_cash_drops)} · Debtors{" "}
-                                {formatCurrency(dep.includes_debtor_payments)}
-                              </span>
+                            <td className="px-3 py-3 text-slate-600 capitalize">
+                              {dep.source_type.replace(/_/g, " ")}
+                              {dep.deposited_by_name && (
+                                <span className="block text-[10px] text-slate-400">By {dep.deposited_by_name}</span>
+                              )}
                             </td>
                             <td className="px-3 py-3 text-right font-mono">{formatCurrency(dep.expected_amount)}</td>
                             <td className="px-3 py-3 text-right font-mono font-black text-blue-700 text-sm">
@@ -1530,12 +1023,21 @@ export default function BankingAndCashDropsPage() {
                             </td>
                             <td className="px-4 py-3 text-center whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
+                                {dep.reconciliation_status !== "reconciled" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickInstantVerify(dep)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold"
+                                  >
+                                    Match 1:1
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setReconcileTarget(dep)}
-                                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
+                                  className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] font-bold"
                                 >
-                                  {dep.reconciliation_status === "reconciled" ? "Re-verify" : "Reconcile Stmt"}
+                                  Edit Stmt
                                 </button>
                                 <button
                                   type="button"
@@ -1552,14 +1054,22 @@ export default function BankingAndCashDropsPage() {
                     )}
                   </tbody>
                 </table>
+                <UltraPagination
+                  totalItems={filteredDeposits.length}
+                  currentPage={page}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                  itemLabel="bank deposit slips"
+                />
               </div>
-            ) : (
+            ) : activeTab === "debtors" ? (
               <div className="p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f8faff] border border-purple-200 p-4">
                   <div className="flex flex-wrap items-center gap-5 text-xs">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-purple-600 block">
-                        Cash &amp; Cheque Debtors (Go to Bank Deposit)
+                        Cash &amp; Cheque Debtors (Needs Bank Slip)
                       </span>
                       <span className="text-base font-black font-mono text-slate-900">
                         {formatCurrency(summary.debtorCashAndCheque)}
@@ -1585,14 +1095,20 @@ export default function BankingAndCashDropsPage() {
                   <div className="flex items-center gap-2">
                     <Link
                       href="/dashboard/credit-payments"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-purple-200 text-xs font-bold text-purple-700 hover:bg-purple-50"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-purple-200 text-xs font-bold text-purple-700"
                     >
-                      Manage Debtor Payments <ArrowRight className="w-3.5 h-3.5" />
+                      Receive Debtor Payment <ArrowRight className="w-3.5 h-3.5" />
                     </Link>
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => openQuickBankModal(todayIso, summary.debtorCashAndCheque, summary.debtorCashAndCheque)}
+                      onClick={() =>
+                        openBankModal({
+                          dateKey: todayIso,
+                          expectedAmt: summary.debtorCashAndCheque,
+                          debtorCashAmt: summary.debtorCashAndCheque,
+                        })
+                      }
                       className="rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs"
                     >
                       Bank Debtor Cash/Cheques
@@ -1605,67 +1121,147 @@ export default function BankingAndCashDropsPage() {
                     <thead>
                       <tr className="bg-[#071b45] text-white text-[11px] uppercase tracking-wider">
                         <th className="px-4 py-3 text-left">Payment Date</th>
-                        <th className="px-3 py-3 text-left">Debtor / Corporate Account</th>
+                        <th className="px-3 py-3 text-left">Corporate Debtor</th>
                         <th className="px-3 py-3 text-center">Method</th>
-                        <th className="px-3 py-3 text-left">Reference / Slip / MPesa Code</th>
+                        <th className="px-3 py-3 text-left">Slip / Reference</th>
                         <th className="px-3 py-3 text-right">Amount</th>
                         <th className="px-3 py-3 text-left">Received By</th>
-                        <th className="px-4 py-3 text-center">Treasury Route</th>
+                        <th className="px-4 py-3 text-center">Bank Clearance</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredDebtors.length === 0 ? (
+                      {pagedDebtors.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
-                            No debtor repayments recorded in this window.
+                            No debtor collections found in this window.
                           </td>
                         </tr>
                       ) : (
-                        filteredDebtors.map((pay) => {
-                          const pm = (pay.payment_method || "cash").toLowerCase()
-                          const routeLabel =
-                            pm === "bank" || pm === "eft" || pm === "rtgs"
-                              ? "Direct Bank Credit"
-                              : pm === "mpesa" || pm === "c2b"
-                              ? "M-Pesa Till"
-                              : "Office Safe -> Bank"
-                          return (
-                            <tr key={pay.credit_payment_id} className="hover:bg-purple-50/40 transition">
-                              <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                                {formatDateTime(pay.created_at)}
-                              </td>
-                              <td className="px-3 py-3 font-bold text-slate-900">
-                                {pay.customer_name || `Customer #${pay.credit_customer_id}`}
-                              </td>
-                              <td className="px-3 py-3 text-center">
-                                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 font-bold uppercase text-[10px]">
-                                  {pay.payment_method}
-                                </span>
-                              </td>
-                              <td className="px-3 py-3 font-mono text-slate-700">{pay.reference_number || "—"}</td>
-                              <td className="px-3 py-3 text-right font-mono font-black text-slate-900">
-                                {formatCurrency(pay.amount)}
-                              </td>
-                              <td className="px-3 py-3 text-slate-600">{pay.received_by || "Office"}</td>
-                              <td className="px-4 py-3 text-center">
-                                <span
-                                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                    pm === "bank"
-                                      ? "bg-indigo-100 text-indigo-800"
-                                      : pm === "mpesa"
-                                      ? "bg-emerald-100 text-emerald-800"
-                                      : "bg-amber-100 text-amber-800"
-                                  }`}
-                                >
-                                  {routeLabel}
-                                </span>
-                              </td>
-                            </tr>
-                          )
-                        })
+                        pagedDebtors.map((pay) => {
+                        const pm = (pay.payment_method || "cash").toLowerCase()
+                        const routeLabel =
+                          pm === "bank" || pm === "eft" || pm === "rtgs"
+                            ? "Direct Bank Credit"
+                            : pm === "mpesa" || pm === "c2b"
+                            ? "M-Pesa Till"
+                            : "Deposit to Bank"
+                        return (
+                          <tr key={pay.credit_payment_id} className="hover:bg-purple-50/40">
+                            <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{formatDateTime(pay.created_at)}</td>
+                            <td className="px-3 py-3 font-bold text-slate-900">
+                              {pay.customer_name || `Customer #${pay.credit_customer_id}`}
+                            </td>
+                            <td className="px-3 py-3 text-center">
+                              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 font-bold uppercase text-[10px]">
+                                {pay.payment_method}
+                              </span>
+                            </td>
+                            <td className="px-3 py-3 font-mono">{pay.reference_number || "—"}</td>
+                            <td className="px-3 py-3 text-right font-mono font-black">{formatCurrency(pay.amount)}</td>
+                            <td className="px-3 py-3">{pay.received_by || "Office"}</td>
+                            <td className="px-4 py-3 text-center">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                  pm === "bank"
+                                    ? "bg-indigo-100 text-indigo-800"
+                                    : pm === "mpesa"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {routeLabel}
+                              </span>
+                            </td>
+                          </tr>
+                        )
+                      })
                       )}
                     </tbody>
                   </table>
+                  <UltraPagination
+                    totalItems={filteredDebtors.length}
+                    currentPage={page}
+                    pageSize={pageSize}
+                    onPageChange={setPage}
+                    onPageSizeChange={setPageSize}
+                    itemLabel="debtor collections"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 space-y-4">
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs space-y-0.5">
+                    <p className="font-black text-emerald-950 text-sm">
+                      M-Pesa Till Sweep to Bank Ledger (Total Swept: {formatCurrency(totalMpesaSwept)})
+                    </p>
+                    <p className="text-emerald-800">
+                      Record Safaricom Paybill / Buy Goods Till settlements moved to your bank accounts so M-Pesa bank
+                      credits stay matched.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => openBankModal({ dateKey: todayIso, expectedAmt: 0 })}
+                    className="rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
+                  >
+                    + Log M-Pesa Sweep
+                  </Button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#071b45] text-white text-[11px] uppercase">
+                        <th className="px-4 py-3 text-left">Sweep Code &amp; Date</th>
+                        <th className="px-3 py-3 text-left">Bank &amp; Settlement Ref</th>
+                        <th className="px-3 py-3 text-right">Amount Swept</th>
+                        <th className="px-3 py-3 text-right">Bank Statement</th>
+                        <th className="px-4 py-3 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedSweeps.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                            No M-Pesa Till-to-Bank sweeps recorded yet. Use &quot;Record Bank Deposit&quot; and select
+                            source <em>M-Pesa Till Sweep to Bank</em>.
+                          </td>
+                        </tr>
+                      ) : (
+                        pagedSweeps.map((dep) => (
+                          <tr key={dep.deposit_id} className="hover:bg-emerald-50/40">
+                            <td className="px-4 py-3 font-mono font-bold">
+                              {dep.deposit_code || `BNK-${dep.deposit_id}`} · {dep.deposit_date}
+                            </td>
+                            <td className="px-3 py-3">
+                              {dep.bank_name} {dep.bank_slip_ref ? `(${dep.bank_slip_ref})` : ""}
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono font-black text-blue-700">
+                              {formatCurrency(dep.deposited_amount)}
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono text-emerald-700">
+                              {dep.bank_statement_amount != null ? formatCurrency(dep.bank_statement_amount) : "Pending"}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">
+                                {dep.reconciliation_status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                  <UltraPagination
+                    totalItems={mpesaSweepDeposits.length}
+                    currentPage={page}
+                    pageSize={pageSize}
+                    onPageChange={setPage}
+                    onPageSizeChange={setPageSize}
+                    itemLabel="M-Pesa bank sweeps"
+                  />
                 </div>
               </div>
             )}
@@ -1673,28 +1269,14 @@ export default function BankingAndCashDropsPage() {
         </Card>
       </div>
 
-      {/* Modals */}
-      <RecordCashDropModal
-        open={showDropModal}
-        onClose={() => setShowDropModal(false)}
-        stations={stations}
-        attendants={attendants}
-        attendantStandings={attendantStandings}
-        openShifts={openShifts}
-        defaultAttendantId={preselectAttendantId}
-        defaultStationId={selectedStationId}
-        currentUser={currentUser}
-        onSave={handleSaveCashDrop}
-      />
-
       <RecordBankDepositModal
         open={showDepositModal}
         onClose={() => setShowDepositModal(false)}
         stations={stations}
-        unbankedDrops={unbankedDrops}
         defaultExpectedAmount={depositDefaultExpected}
         defaultDebtorCashAmount={depositDefaultDebtorCash}
         defaultDate={depositDefaultDate}
+        defaultBankName={depositDefaultBank}
         defaultStationId={selectedStationId}
         currentUser={currentUser}
         onSave={handleSaveBankDeposit}
@@ -1705,13 +1287,6 @@ export default function BankingAndCashDropsPage() {
         onClose={() => setReconcileTarget(null)}
         currentUserName={currentUser?.fullName || currentUser?.username || "Finance Manager"}
         onConfirm={handleReconcileDeposit}
-      />
-
-      <BankingSqlModal
-        open={showSqlModal}
-        onClose={() => setShowSqlModal(false)}
-        schema={activeSchema}
-        sql={sqlScript}
       />
     </DashboardLayout>
   )

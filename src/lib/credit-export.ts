@@ -50,11 +50,11 @@ export async function exportStyledExcel(options: CreditExportOptions): Promise<v
     } = options
 
     const workbook = new ExcelJS.Workbook()
-    workbook.creator = "Alpha Energy System"
+    workbook.creator = companyName || "Alpha Energy System"
     workbook.created = new Date()
 
     const sheetName = reportTitle.slice(0, 31).replace(/[\\/*?:[\]]/g, "") || "Report"
-    const ws = (workbook as any).createWorksheet ? (workbook as any).createWorksheet(sheetName) : workbook.addWorksheet(sheetName, {
+    const ws = workbook.addWorksheet(sheetName, {
         views: [{ state: "frozen", ySplit: 6 }],
     })
 
@@ -147,11 +147,12 @@ export async function exportStyledExcel(options: CreditExportOptions): Promise<v
     })
 
     // 7. DATA ROWS (starting at Row 7)
-    const computedWidths = columns.map(col => Math.max(col.width || 12, col.header.length + 5))
+    const computedWidths = columns.map(col => Math.max(col.width || 14, col.header.length + 6))
 
     rows.forEach((rowObj, rIdx) => {
         const row = ws.getRow(7 + rIdx)
-        row.height = 23
+        row.height = 24
+        let maxRowLines = 1
         const isEven = rIdx % 2 === 1
 
         columns.forEach((col, cIdx) => {
@@ -171,10 +172,24 @@ export async function exportStyledExcel(options: CreditExportOptions): Promise<v
                 cell.value = rawVal ?? "—"
             }
 
-            const strLen = String(cell.value ?? "").length
-            const effectiveLen = col.type === "currency" ? strLen + 7 : strLen + 4
+            const displayText = typeof rawVal === "number"
+                ? col.type === "currency"
+                    ? `KES ${rawVal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    : col.type === "liters"
+                    ? `${rawVal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`
+                    : rawVal.toLocaleString("en-US")
+                : String(cell.value ?? "")
+            const lines = displayText.split("\n")
+            const longestLine = Math.max(...lines.map(l => l.length), 1)
+            const effectiveLen = Math.min(60, longestLine + 5)
             if (effectiveLen > computedWidths[cIdx]) {
-                computedWidths[cIdx] = Math.min(44, effectiveLen)
+                computedWidths[cIdx] = effectiveLen
+            }
+            const wrapWidth = Math.max(18, computedWidths[cIdx] - 2)
+            const wrappedCount = lines.reduce((acc, l) => acc + Math.max(1, Math.ceil(l.length / wrapWidth)), 0)
+            if (wrappedCount > maxRowLines) {
+                maxRowLines = wrappedCount
+                row.height = Math.max(24, Math.min(110, maxRowLines * 16 + 8))
             }
 
             const align = col.align || (col.type === "currency" || col.type === "number" || col.type === "liters" ? "right" : "left")
@@ -232,7 +247,7 @@ export async function exportStyledExcel(options: CreditExportOptions): Promise<v
 
     // 9. APPLY SIZABLE COLUMN WIDTHS & AUTO FILTER
     columns.forEach((col, idx) => {
-        ws.getColumn(idx + 1).width = Math.max(col.width || 12, computedWidths[idx])
+        ws.getColumn(idx + 1).width = Math.min(62, Math.max(col.width || 14, computedWidths[idx] + 2))
     })
 
     ws.autoFilter = {

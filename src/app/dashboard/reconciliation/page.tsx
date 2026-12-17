@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Calendar,
   Clock,
+  Coins,
   Droplet,
   FileSpreadsheet,
   Fuel,
@@ -18,6 +19,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  UserMinus,
   Users,
 } from "lucide-react"
 import {
@@ -34,9 +36,11 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
+import { UltraPagination } from "@/components/ui/ultra-pagination"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
+import { loadTaxConfig } from "@/lib/tax-settings"
 import {
   type BankDepositRecord,
   type BankingExpenseRow,
@@ -50,6 +54,11 @@ import {
   fetchCashDrops,
   toEatDateKey,
 } from "@/lib/cash-drops-banking"
+import {
+  type EmployeeShortRecord,
+  fetchEmployeeShorts,
+  isShortDueForPayrollAutoDeduct,
+} from "@/lib/employee-shorts"
 import { loadUndergroundTanks, computeTankStockSnapshot, type UndergroundTank } from "@/lib/underground-tanks"
 import { parseClosingAuditNotes } from "@/lib/shift-intelligence"
 import { exportSuperReconciliationExcel, printSuperReconciliationReport } from "@/lib/banking-reconciliation-export"
@@ -114,6 +123,8 @@ export default function SuperReconciliationPage() {
   const [fromDate, setFromDate] = useState<string>(() => addDays(getEatToday(), -29))
   const [toDate, setToDate] = useState<string>(() => getEatToday())
   const [stationFilter, setStationFilter] = useState<number | "all">("all")
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
 
   // Cross-system state
   const [stations, setStations] = useState<Array<{ station_id: number; station_name: string }>>([])
@@ -133,6 +144,7 @@ export default function SuperReconciliationPage() {
   const [payrollTotal, setPayrollTotal] = useState(0)
   const [drops, setDrops] = useState<CashDropRecord[]>([])
   const [deposits, setDeposits] = useState<BankDepositRecord[]>([])
+  const [shorts, setShorts] = useState<EmployeeShortRecord[]>([])
 
   const applyPreset = (p: PeriodPreset) => {
     setPreset(p)
@@ -181,6 +193,7 @@ export default function SuperReconciliationPage() {
         payrRes,
         dropsRes,
         depsRes,
+        shortsRes,
       ] = await Promise.all([
         client.from("stations").select("station_id, station_name").eq("is_active", true).order("station_name"),
         client.from("fuel_types").select("fuel_type_id, fuel_name, price_per_liter, color_code").eq("is_active", true),
@@ -207,6 +220,7 @@ export default function SuperReconciliationPage() {
         client.from("payroll").select("net_salary, payment_status, created_at").limit(500),
         fetchCashDrops({ limit: 1000 }),
         fetchBankDeposits({ limit: 500 }),
+        fetchEmployeeShorts({ limit: 500 }),
       ])
 
       const stList = (stRes.data || []) as Array<{ station_id: number; station_name: string }>
@@ -264,6 +278,7 @@ export default function SuperReconciliationPage() {
       )
       setDrops(dropsRes.drops)
       setDeposits(depsRes.deposits)
+      setShorts(shortsRes.shorts)
     } catch (err) {
       toast.error("Sync Failed", getErrorMessage(err))
     } finally {
@@ -281,6 +296,14 @@ export default function SuperReconciliationPage() {
     selectedStationId != null
       ? stations.find((s) => s.station_id === selectedStationId)?.station_name || "Station"
       : "All Stations Enterprise"
+  const companyDisplayName = useMemo(
+    () =>
+      loadTaxConfig().companyDisplayName ||
+      stations.find((s) => s.station_id === selectedStationId)?.station_name ||
+      stations[0]?.station_name ||
+      stationLabel,
+    [stations, selectedStationId, stationLabel]
+  )
 
   const inRange = useCallback(
     (raw?: string | null) => {
@@ -534,6 +557,20 @@ export default function SuperReconciliationPage() {
         actionLabel: "Collect Debt",
       })
     }
+    const dueShorts = shorts.filter(
+      (sh) => (!selectedStationId || !sh.station_id || sh.station_id === selectedStationId) && isShortDueForPayrollAutoDeduct(sh, todayIso)
+    )
+    if (dueShorts.length > 0) {
+      const dueAmt = dueShorts.reduce((s, sh) => s + Number(sh.remaining_balance || 0), 0)
+      list.push({
+        id: "payroll-shorts-due",
+        severity: "high",
+        title: `${dueShorts.length} Unpaid Employee Short(s) Past 2nd-of-Month Cutoff (${formatCurrency(dueAmt)})`,
+        detail: "Queued for automatic salary deduction when running Monthly Payroll.",
+        href: "/dashboard/shorts",
+        actionLabel: "Review Shorts",
+      })
+    }
 
     if (list.length === 0) {
       list.push({
@@ -546,7 +583,32 @@ export default function SuperReconciliationPage() {
       })
     }
     return list
-  }, [cashBankSummary, revenueTelemetry, scopedShifts.length, tankSnapshots, overLimitDebtors])
+  }, [cashBankSummary, revenueTelemetry, scopedShifts.length, tankSnapshots, overLimitDebtors, shorts, selectedStationId, todayIso])
+
+  useEffect(() => {
+    setPage(1)
+  }, [activeTab, fromDate, toDate, selectedStationId])
+
+  const pagedDailyRows = useMemo(
+    () => cashBankSummary.dailyRows.slice((page - 1) * pageSize, page * pageSize),
+    [cashBankSummary.dailyRows, page, pageSize]
+  )
+  const pagedShifts = useMemo(
+    () => scopedShifts.slice((page - 1) * pageSize, page * pageSize),
+    [scopedShifts, page, pageSize]
+  )
+  const pagedC2B = useMemo(
+    () => scopedC2B.slice((page - 1) * pageSize, page * pageSize),
+    [scopedC2B, page, pageSize]
+  )
+  const pagedTanks = useMemo(
+    () => tankSnapshots.slice((page - 1) * pageSize, page * pageSize),
+    [tankSnapshots, page, pageSize]
+  )
+  const pagedDebtors = useMemo(
+    () => debtorAccounts.slice((page - 1) * pageSize, page * pageSize),
+    [debtorAccounts, page, pageSize]
+  )
 
   const dailyReconcileChart = useMemo(
     () =>
@@ -603,16 +665,29 @@ export default function SuperReconciliationPage() {
                 <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Refresh All
               </Button>
               <Link
-                href="/dashboard/banking"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
+                href="/dashboard/cash-drops"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
               >
-                <Landmark className="w-4 h-4" /> Banking &amp; Cash Drops
+                <Coins className="w-3.5 h-3.5" /> Cash Drops
+              </Link>
+              <Link
+                href="/dashboard/banking"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shadow-sm transition"
+              >
+                <Landmark className="w-3.5 h-3.5" /> Office Banking
+              </Link>
+              <Link
+                href="/dashboard/shorts"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition"
+              >
+                <UserMinus className="w-3.5 h-3.5" /> Staff Shorts
               </Link>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() =>
                   exportSuperReconciliationExcel({
+                    companyName: companyDisplayName,
                     stationLabel,
                     fromDate: fromDate || "ALL",
                     toDate: toDate || "ALL",
@@ -630,6 +705,7 @@ export default function SuperReconciliationPage() {
                 type="button"
                 onClick={() =>
                   printSuperReconciliationReport({
+                    companyName: companyDisplayName,
                     stationLabel,
                     schema: activeSchema,
                     fromDate: fromDate || "ALL",
@@ -937,25 +1013,41 @@ export default function SuperReconciliationPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {cashBankSummary.dailyRows.map((r) => (
-                      <tr key={r.dateKey} className="hover:bg-blue-50/40">
-                        <td className="px-4 py-2.5 font-bold">{r.dateKey}</td>
-                        <td className="px-3 py-2.5 text-right font-mono">{formatCurrency(r.forecourtCashSales)}</td>
-                        <td className="px-3 py-2.5 text-right font-mono text-emerald-700 font-bold">
-                          {formatCurrency(r.cashDropsTotal)} ({r.cashDropsCount})
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-purple-700">{formatCurrency(r.debtorCashAndCheque)}</td>
-                        <td className="px-3 py-2.5 text-right font-mono text-indigo-700">{formatCurrency(r.debtorBankEft)}</td>
-                        <td className="px-3 py-2.5 text-right font-mono font-black">{formatCurrency(r.expectedCashPoolToBank)}</td>
-                        <td className="px-3 py-2.5 text-right font-mono text-blue-700">{formatCurrency(r.bankedAmount)}</td>
-                        <td className="px-3 py-2.5 text-right font-mono text-emerald-800">{formatCurrency(r.bankStatementConfirmed)}</td>
-                        <td className="px-4 py-2.5 text-right font-mono font-black text-amber-700">
-                          {formatCurrency(r.unbankedCashSafe)}
+                    {pagedDailyRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
+                          No daily treasury rows found in this window.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      pagedDailyRows.map((r) => (
+                        <tr key={r.dateKey} className="hover:bg-blue-50/40">
+                          <td className="px-4 py-2.5 font-bold">{r.dateKey}</td>
+                          <td className="px-3 py-2.5 text-right font-mono">{formatCurrency(r.forecourtCashSales)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono text-emerald-700 font-bold">
+                            {formatCurrency(r.cashDropsTotal)} ({r.cashDropsCount})
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-purple-700">{formatCurrency(r.debtorCashAndCheque)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono text-indigo-700">{formatCurrency(r.debtorBankEft)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono font-black">{formatCurrency(r.expectedCashPoolToBank)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono text-blue-700">{formatCurrency(r.bankedAmount)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono text-emerald-800">{formatCurrency(r.bankStatementConfirmed)}</td>
+                          <td className="px-4 py-2.5 text-right font-mono font-black text-amber-700">
+                            {formatCurrency(r.unbankedCashSafe)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
+                <UltraPagination
+                  totalItems={cashBankSummary.dailyRows.length}
+                  currentPage={page}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                  itemLabel="daily reconciliation rows"
+                />
               </div>
             </CardContent>
           </Card>
@@ -976,46 +1068,62 @@ export default function SuperReconciliationPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {scopedShifts.slice(0, 60).map((sh) => {
-                    const audit = parseClosingAuditNotes(sh.handover_notes)
-                    const mvDiff = Number(audit?.meterVsPosDiffLiters || 0)
-                    const cVar = Number(sh.cash_variance || 0)
-                    return (
-                      <tr key={sh.pump_shift_id} className="hover:bg-blue-50/40">
-                        <td className="px-4 py-2.5">
-                          <span className="font-bold text-slate-900">
-                            #{sh.pump_shift_id} · {sh.attendant?.full_name || `Attendant #${sh.attendant_id}`}
-                          </span>
-                          <span className="block text-[10px] text-slate-500">{formatDateTime(sh.opening_time || "")}</span>
-                        </td>
-                        <td className="px-3 py-2.5 font-semibold">{sh.pump?.pump_name || `Pump #${sh.pump_id}`}</td>
-                        <td className="px-3 py-2.5 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                              sh.is_closed ? "bg-slate-100 text-slate-700" : "bg-emerald-100 text-emerald-700"
-                            }`}
-                          >
-                            {sh.is_closed ? "CLOSED" : "ACTIVE"}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono">{Number(sh.total_liters || 0).toFixed(2)} L</td>
-                        <td className="px-3 py-2.5 text-right font-mono">
-                          {mvDiff >= 0 ? "+" : ""}
-                          {mvDiff.toFixed(2)} L
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono font-bold">{formatCurrency(Number(sh.total_sales || 0))}</td>
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-600">
-                          {formatCurrency(Number(sh.mpesa_sales || 0))} / {formatCurrency(Number(sh.credit_sales || 0))}
-                        </td>
-                        <td className={`px-4 py-2.5 text-right font-mono font-black ${cVar < -5 ? "text-rose-600" : "text-emerald-700"}`}>
-                          {cVar >= 0 ? "+" : ""}
-                          {formatCurrency(cVar)}
-                        </td>
-                      </tr>
-                    )
-                  })}
+                  {pagedShifts.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
+                        No pump shifts recorded in this window.
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedShifts.map((sh) => {
+                      const audit = parseClosingAuditNotes(sh.handover_notes)
+                      const mvDiff = Number(audit?.meterVsPosDiffLiters || 0)
+                      const cVar = Number(sh.cash_variance || 0)
+                      return (
+                        <tr key={sh.pump_shift_id} className="hover:bg-blue-50/40">
+                          <td className="px-4 py-2.5">
+                            <span className="font-bold text-slate-900">
+                              #{sh.pump_shift_id} · {sh.attendant?.full_name || `Attendant #${sh.attendant_id}`}
+                            </span>
+                            <span className="block text-[10px] text-slate-500">{formatDateTime(sh.opening_time || "")}</span>
+                          </td>
+                          <td className="px-3 py-2.5 font-semibold">{sh.pump?.pump_name || `Pump #${sh.pump_id}`}</td>
+                          <td className="px-3 py-2.5 text-center">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                sh.is_closed ? "bg-slate-100 text-slate-700" : "bg-emerald-100 text-emerald-700"
+                              }`}
+                            >
+                              {sh.is_closed ? "CLOSED" : "ACTIVE"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono">{Number(sh.total_liters || 0).toFixed(2)} L</td>
+                          <td className="px-3 py-2.5 text-right font-mono">
+                            {mvDiff >= 0 ? "+" : ""}
+                            {mvDiff.toFixed(2)} L
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold">{formatCurrency(Number(sh.total_sales || 0))}</td>
+                          <td className="px-3 py-2.5 text-right font-mono text-slate-600">
+                            {formatCurrency(Number(sh.mpesa_sales || 0))} / {formatCurrency(Number(sh.credit_sales || 0))}
+                          </td>
+                          <td className={`px-4 py-2.5 text-right font-mono font-black ${cVar < -5 ? "text-rose-600" : "text-emerald-700"}`}>
+                            {cVar >= 0 ? "+" : ""}
+                            {formatCurrency(cVar)}
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
                 </tbody>
               </table>
+              <UltraPagination
+                totalItems={scopedShifts.length}
+                currentPage={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="pump shifts"
+              />
             </CardContent>
           </Card>
         ) : activeTab === "c2b-mpesa" ? (
@@ -1032,25 +1140,41 @@ export default function SuperReconciliationPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {scopedC2B.slice(0, 60).map((c) => (
-                    <tr key={c.id} className="hover:bg-emerald-50/40">
-                      <td className="px-4 py-2.5 font-mono font-bold text-slate-900">{c.mpesa_receipt}</td>
-                      <td className="px-3 py-2.5">{c.customer_name || c.phone || "Safaricom Payer"}</td>
-                      <td className="px-3 py-2.5 text-slate-500">{formatDateTime(c.transaction_time || "")}</td>
-                      <td className="px-3 py-2.5 text-right font-mono font-black">{formatCurrency(c.amount)}</td>
-                      <td className="px-4 py-2.5 text-center">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                            c.is_linked ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-700"
-                          }`}
-                        >
-                          {c.is_linked ? `LINKED SALE #${c.linked_sale_id || ""}` : "UNLINKED QUEUE"}
-                        </span>
+                  {pagedC2B.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                        No M-Pesa C2B callbacks in this window.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    pagedC2B.map((c) => (
+                      <tr key={c.id} className="hover:bg-emerald-50/40">
+                        <td className="px-4 py-2.5 font-mono font-bold text-slate-900">{c.mpesa_receipt}</td>
+                        <td className="px-3 py-2.5">{c.customer_name || c.phone || "Safaricom Payer"}</td>
+                        <td className="px-3 py-2.5 text-slate-500">{formatDateTime(c.transaction_time || "")}</td>
+                        <td className="px-3 py-2.5 text-right font-mono font-black">{formatCurrency(c.amount)}</td>
+                        <td className="px-4 py-2.5 text-center">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+                              c.is_linked ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-700"
+                            }`}
+                          >
+                            {c.is_linked ? `LINKED SALE #${c.linked_sale_id || ""}` : "UNLINKED QUEUE"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
+              <UltraPagination
+                totalItems={scopedC2B.length}
+                currentPage={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="M-Pesa callbacks"
+              />
             </CardContent>
           </Card>
         ) : activeTab === "stock-tanks" ? (
@@ -1070,37 +1194,53 @@ export default function SuperReconciliationPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {tankSnapshots.map((sn) => (
-                    <tr key={sn.tank.tankId} className="hover:bg-blue-50/40">
-                      <td className="px-4 py-3 font-bold text-slate-900">
-                        {sn.tank.tankName}
-                        <span className="block text-[10px] text-slate-500">{sn.tank.tankCode}</span>
-                      </td>
-                      <td className="px-3 py-3">
-                        <span className="font-semibold">{sn.tank.fuelName || "Fuel"}</span>
-                        <span className="block text-[10px] text-slate-500">
-                          {sn.linkedPumps.map((p) => p.pump_name).join(", ") || "No linked pumps"}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono">{sn.anchorLiters.toLocaleString()} L</td>
-                      <td className="px-3 py-3 text-right font-mono text-emerald-700">+ {sn.refillsSinceAnchor.toLocaleString()} L</td>
-                      <td className="px-3 py-3 text-right font-mono text-rose-600">− {sn.salesSinceAnchor.toLocaleString()} L</td>
-                      <td className="px-3 py-3 text-right font-mono font-black">{sn.currentBookLiters.toLocaleString()} L</td>
-                      <td className="px-3 py-3 text-right font-mono">
-                        {sn.latestPhysicalDipLiters != null ? `${sn.latestPhysicalDipLiters.toLocaleString()} L` : "—"}
-                      </td>
-                      <td
-                        className={`px-4 py-3 text-right font-mono font-black ${
-                          sn.varianceLiters < -25 ? "text-rose-600" : "text-emerald-700"
-                        }`}
-                      >
-                        {sn.varianceLiters >= 0 ? "+" : ""}
-                        {sn.varianceLiters.toFixed(1)} L
+                  {pagedTanks.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
+                        No underground tanks configured for this station scope.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    pagedTanks.map((sn) => (
+                      <tr key={sn.tank.tankId} className="hover:bg-blue-50/40">
+                        <td className="px-4 py-3 font-bold text-slate-900">
+                          {sn.tank.tankName}
+                          <span className="block text-[10px] text-slate-500">{sn.tank.tankCode}</span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="font-semibold">{sn.tank.fuelName || "Fuel"}</span>
+                          <span className="block text-[10px] text-slate-500">
+                            {sn.linkedPumps.map((p) => p.pump_name).join(", ") || "No linked pumps"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono">{sn.anchorLiters.toLocaleString()} L</td>
+                        <td className="px-3 py-3 text-right font-mono text-emerald-700">+ {sn.refillsSinceAnchor.toLocaleString()} L</td>
+                        <td className="px-3 py-3 text-right font-mono text-rose-600">− {sn.salesSinceAnchor.toLocaleString()} L</td>
+                        <td className="px-3 py-3 text-right font-mono font-black">{sn.currentBookLiters.toLocaleString()} L</td>
+                        <td className="px-3 py-3 text-right font-mono">
+                          {sn.latestPhysicalDipLiters != null ? `${sn.latestPhysicalDipLiters.toLocaleString()} L` : "—"}
+                        </td>
+                        <td
+                          className={`px-4 py-3 text-right font-mono font-black ${
+                            sn.varianceLiters < -25 ? "text-rose-600" : "text-emerald-700"
+                          }`}
+                        >
+                          {sn.varianceLiters >= 0 ? "+" : ""}
+                          {sn.varianceLiters.toFixed(1)} L
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
+              <UltraPagination
+                totalItems={tankSnapshots.length}
+                currentPage={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="underground tanks"
+              />
             </CardContent>
           </Card>
         ) : (
@@ -1117,33 +1257,49 @@ export default function SuperReconciliationPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {debtorAccounts.map((acc) => {
-                    const over = acc.credit_limit > 0 && acc.outstanding_balance > acc.credit_limit
-                    const isOverpay = acc.outstanding_balance < 0
-                    return (
-                      <tr key={acc.credit_customer_id} className="hover:bg-purple-50/40">
-                        <td className="px-4 py-2.5 font-bold text-slate-900">{acc.customer_name}</td>
-                        <td className="px-3 py-2.5 text-slate-500">{acc.phone || "—"}</td>
-                        <td className="px-3 py-2.5 text-right font-mono">{formatCurrency(acc.credit_limit)}</td>
-                        <td className="px-3 py-2.5 text-right font-mono font-black">{formatCurrency(acc.outstanding_balance)}</td>
-                        <td className="px-4 py-2.5 text-center">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                              over
-                                ? "bg-rose-100 text-rose-700"
-                                : isOverpay
-                                ? "bg-blue-100 text-blue-700"
-                                : "bg-emerald-100 text-emerald-700"
-                            }`}
-                          >
-                            {over ? "OVER LIMIT" : isOverpay ? "PREPAYMENT CREDIT" : acc.outstanding_balance === 0 ? "SETTLED" : "ACTIVE DEBTOR"}
-                          </span>
-                        </td>
-                      </tr>
-                    )
-                  })}
+                  {pagedDebtors.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                        No corporate debtor accounts registered.
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedDebtors.map((acc) => {
+                      const over = acc.credit_limit > 0 && acc.outstanding_balance > acc.credit_limit
+                      const isOverpay = acc.outstanding_balance < 0
+                      return (
+                        <tr key={acc.credit_customer_id} className="hover:bg-purple-50/40">
+                          <td className="px-4 py-2.5 font-bold text-slate-900">{acc.customer_name}</td>
+                          <td className="px-3 py-2.5 text-slate-500">{acc.phone || "—"}</td>
+                          <td className="px-3 py-2.5 text-right font-mono">{formatCurrency(acc.credit_limit)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono font-black">{formatCurrency(acc.outstanding_balance)}</td>
+                          <td className="px-4 py-2.5 text-center">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+                                over
+                                  ? "bg-rose-100 text-rose-700"
+                                  : isOverpay
+                                  ? "bg-blue-100 text-blue-700"
+                                  : "bg-emerald-100 text-emerald-700"
+                              }`}
+                            >
+                              {over ? "OVER LIMIT" : isOverpay ? "PREPAYMENT CREDIT" : acc.outstanding_balance === 0 ? "SETTLED" : "ACTIVE DEBTOR"}
+                            </span>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
                 </tbody>
               </table>
+              <UltraPagination
+                totalItems={debtorAccounts.length}
+                currentPage={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="debtor accounts"
+              />
             </CardContent>
           </Card>
         )}

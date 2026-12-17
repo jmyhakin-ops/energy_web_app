@@ -30,7 +30,6 @@ import {
   LayoutGrid,
   List,
   Database,
-  Copy,
   CheckCircle2,
   Repeat,
 } from "lucide-react"
@@ -54,7 +53,6 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
-import { buildGasesTablesSql } from "@/lib/gases-sql"
 import { computeInclusiveVat, isVatEnabledForCategory, loadTaxConfig } from "@/lib/tax-settings"
 import {
   buildReceiptDataFromRetailItem,
@@ -1035,16 +1033,6 @@ export default function GasesPage() {
     toast.success("CSV Exported", `${filteredGases.length} gas SKUs exported`)
   }
 
-  const copySetupSql = async () => {
-    try {
-      const sql = buildGasesTablesSql(activeSchema, true)
-      await navigator.clipboard.writeText(sql)
-      toast.success("Setup SQL Copied", `Paste & run in Supabase SQL Editor for schema "${activeSchema}"`)
-    } catch {
-      toast.error("Copy Failed", "Please check browser clipboard permissions")
-    }
-  }
-
   return (
     <DashboardLayout>
       <div className="space-y-5">
@@ -1117,18 +1105,18 @@ export default function GasesPage() {
               <div className="flex items-start gap-2.5 text-amber-950">
                 <Database className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div className="text-xs space-y-0.5">
-                  <p className="font-black">One-Time Database Setup Required for &quot;{activeSchema}&quot;.gases</p>
+                  <p className="font-black">LPG Cylinders Module Pending Database Provisioning</p>
                   <p className="text-[11px] text-amber-800">
-                    Run the Gases SQL migration once in Supabase Dashboard → SQL Editor to create <code>gases</code> and <code>gas_sales</code> tables with starter 6kg/13kg SKUs, then click Refresh.
+                    The <code>gases</code> inventory table is not yet initialized for this tenant. Contact your system administrator or developer to run the pending schema migration, then click Refresh.
                   </p>
                 </div>
               </div>
               <Button
                 type="button"
-                onClick={copySetupSql}
+                onClick={fetchData}
                 className="rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-black shrink-0"
               >
-                <Copy className="w-3.5 h-3.5 mr-1.5" /> Copy Gases SQL ({activeSchema})
+                <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Retry Connection
               </Button>
             </div>
           )}

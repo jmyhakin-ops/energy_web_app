@@ -7,10 +7,10 @@ import {
   Banknote,
   Building2,
   Calculator,
-  Calendar,
   CheckCircle2,
   CreditCard,
   Download,
+  FileSpreadsheet,
   FileText,
   Landmark,
   Loader2,
@@ -40,14 +40,26 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
+import { UltraPagination } from "@/components/ui/ultra-pagination"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { exportUltraMultiSheetExcel } from "@/lib/ultra-excel-export"
+import { loadTaxConfig } from "@/lib/tax-settings"
 import {
   calculateCurrentKenyaTax,
   formatKenyanPeriod,
   type NssfRegimeId,
 } from "@/components/finance/kenya-payroll-engine"
+import {
+  type EmployeeShortRecord,
+  fetchEmployeeShorts,
+  getEatTodayDateIso,
+  isShortDueForPayrollAutoDeduct,
+  markShortsDeductedInPayroll,
+  parseShortsDeductionTag,
+  serializeShortsDeductionTag,
+} from "@/lib/employee-shorts"
 
 interface Employee {
   id: string
@@ -81,11 +93,14 @@ interface PayrollRecord {
   payment_method?: string | null
   payment_status: string
   payment_date: string | null
+  notes?: string | null
   created_at?: string
   employeeName: string
   employeeKraPin?: string
   employeeBank?: string
   employeeAccount?: string
+  shortsDeduction?: number
+  shortsCodes?: string[]
 }
 
 function generatePayrollCode(): string {
@@ -326,7 +341,7 @@ function UltraGeneratePayrollModal({
 }: {
   employees: Employee[]
   defaultPeriod: string
-  onGenerate: (data: Record<string, unknown>) => Promise<void>
+  onGenerate: (data: Record<string, unknown>, deductedShortIds?: number[]) => Promise<void>
   onClose: () => void
 }) {
   const [saving, setSaving] = useState(false)
@@ -335,6 +350,10 @@ function UltraGeneratePayrollModal({
   const [regime, setRegime] = useState<NssfRegimeId>("2026_phase4")
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null)
   const [approvedAdvances, setApprovedAdvances] = useState(0)
+  const [overdueShorts, setOverdueShorts] = useState<EmployeeShortRecord[]>([])
+  const [graceShorts, setGraceShorts] = useState<EmployeeShortRecord[]>([])
+  const [includeGraceShorts, setIncludeGraceShorts] = useState(false)
+  const [shortsDeduction, setShortsDeduction] = useState(0)
   const [existingPayroll, setExistingPayroll] = useState<{ payroll_code: string; payment_status: string } | null>(null)
   const [formData, setFormData] = useState({
     basic_salary: 0,
@@ -347,9 +366,13 @@ function UltraGeneratePayrollModal({
     notes: "",
   })
 
+  const activeShortsList = useMemo(
+    () => (includeGraceShorts ? [...overdueShorts, ...graceShorts] : overdueShorts),
+    [includeGraceShorts, overdueShorts, graceShorts]
+  )
   const gross = formData.basic_salary + formData.overtime_pay + formData.allowances + formData.bonuses
   const tax = useMemo(() => calculateCurrentKenyaTax(gross, regime), [gross, regime])
-  const totalDeductions = tax.totalStatutory + formData.salary_advance + formData.other_deductions
+  const totalDeductions = tax.totalStatutory + formData.salary_advance + shortsDeduction + formData.other_deductions
   const netSalary = Math.max(0, gross - totalDeductions)
 
   const checkEmployeePeriod = async (userId: string, period: string) => {
@@ -357,7 +380,7 @@ function UltraGeneratePayrollModal({
     setLoadingAdvances(true)
     try {
       const uid = parseInt(userId, 10)
-      const [advRes, exRes] = await Promise.all([
+      const [advRes, exRes, shortsRes] = await Promise.all([
         supabase
           .from("salary_advances")
           .select("amount")
@@ -370,12 +393,27 @@ function UltraGeneratePayrollModal({
           .eq("user_id", uid)
           .eq("pay_period", period)
           .maybeSingle(),
+        fetchEmployeeShorts({ userId: uid, limit: 200 }),
       ])
 
       const advSum = (advRes.data || []).reduce((s, a) => s + Number(a.amount || 0), 0)
       setApprovedAdvances(advSum)
       setFormData((prev) => ({ ...prev, salary_advance: advSum }))
       setExistingPayroll((exRes.data as { payroll_code: string; payment_status: string } | null) || null)
+
+      const todayIso = getEatTodayDateIso()
+      const periodCutoffIso = `${period}-02`
+      const effectiveCheckIso = todayIso > periodCutoffIso ? todayIso : todayIso
+      const openList = shortsRes.shorts.filter(
+        (s) => s.status !== "cleared" && s.status !== "deducted_in_payroll" && Number(s.remaining_balance || 0) > 0
+      )
+      const pastDue = openList.filter((s) => isShortDueForPayrollAutoDeduct(s, effectiveCheckIso))
+      const inGrace = openList.filter((s) => !isShortDueForPayrollAutoDeduct(s, effectiveCheckIso))
+      setOverdueShorts(pastDue)
+      setGraceShorts(inGrace)
+      setIncludeGraceShorts(false)
+      const pastSum = Number(pastDue.reduce((sum, s) => sum + Number(s.remaining_balance || 0), 0).toFixed(2))
+      setShortsDeduction(pastSum)
     } finally {
       setLoadingAdvances(false)
     }
@@ -416,27 +454,50 @@ function UltraGeneratePayrollModal({
 
     setSaving(true)
     try {
-      await onGenerate({
-        payroll_code: generatePayrollCode(),
-        user_id: parseInt(selectedEmployee.id, 10),
-        pay_period: payPeriod,
-        basic_salary: formData.basic_salary,
-        overtime_pay: formData.overtime_pay,
-        allowances: formData.allowances,
-        bonuses: formData.bonuses,
-        gross_salary: gross,
-        paye: tax.paye,
-        nhif: tax.shif, // Stores SHIF 2.75% into legacy column safely
-        nssf: tax.nssf,
-        housing_levy: tax.housingLevy,
-        salary_advance_deduction: formData.salary_advance,
-        other_deductions: formData.other_deductions,
-        total_deductions: totalDeductions,
-        net_salary: netSalary,
-        payment_method: formData.payment_method,
-        payment_status: "pending",
-        notes: formData.notes || `KRA SHIF 2.75% + ${regime === "2026_phase4" ? "NSSF 2026" : "NSSF 2025"} + AHL 1.5%`,
-      })
+      const baseNote =
+        formData.notes || `KRA SHIF 2.75% + ${regime === "2026_phase4" ? "NSSF 2026" : "NSSF 2025"} + AHL 1.5%`
+      const deductedIds = shortsDeduction > 0 ? activeShortsList.map((s) => s.short_id) : []
+      const deductedCodes =
+        shortsDeduction > 0
+          ? activeShortsList.map((s) => s.short_code || `SHRT-${s.short_id}`)
+          : []
+      const notesWithShorts =
+        shortsDeduction > 0
+          ? serializeShortsDeductionTag(
+              {
+                version: 1,
+                amount: Number(shortsDeduction.toFixed(2)),
+                shortIds: deductedIds,
+                shortCodes: deductedCodes,
+              },
+              baseNote
+            )
+          : baseNote
+
+      await onGenerate(
+        {
+          payroll_code: generatePayrollCode(),
+          user_id: parseInt(selectedEmployee.id, 10),
+          pay_period: payPeriod,
+          basic_salary: formData.basic_salary,
+          overtime_pay: formData.overtime_pay,
+          allowances: formData.allowances,
+          bonuses: formData.bonuses,
+          gross_salary: gross,
+          paye: tax.paye,
+          nhif: tax.shif, // Stores SHIF 2.75% into legacy column safely
+          nssf: tax.nssf,
+          housing_levy: tax.housingLevy,
+          salary_advance_deduction: formData.salary_advance,
+          other_deductions: Number((formData.other_deductions + shortsDeduction).toFixed(2)),
+          total_deductions: Number(totalDeductions.toFixed(2)),
+          net_salary: Number(netSalary.toFixed(2)),
+          payment_method: formData.payment_method,
+          payment_status: "pending",
+          notes: notesWithShorts,
+        },
+        deductedIds
+      )
       onClose()
     } catch (error) {
       toast.error("Generate Failed", getErrorMessage(error, "Could not save payroll run"))
@@ -605,7 +666,19 @@ function UltraGeneratePayrollModal({
                 />
               </div>
               <div>
-                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">Other Deductions</label>
+                <label className="block text-[10.5px] font-bold text-rose-600 mb-1">
+                  Shorts Deduction (Unpaid by 2nd)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={shortsDeduction || ""}
+                  onChange={(e) => setShortsDeduction(Number(e.target.value) || 0)}
+                  className="w-full px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/70 font-mono font-bold text-sm text-rose-900"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-[10.5px] font-bold text-slate-500 mb-1">Other Manual Deductions</label>
                 <input
                   type="number"
                   min="0"
@@ -615,6 +688,43 @@ function UltraGeneratePayrollModal({
                 />
               </div>
             </div>
+
+            {(overdueShorts.length > 0 || graceShorts.length > 0) && (
+              <div className="rounded-xl bg-rose-50/80 border border-rose-200 p-3 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-rose-800">
+                    Employee Shorts ({overdueShorts.length} past 2nd cutoff auto-deducted)
+                  </span>
+                  {graceShorts.length > 0 && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeGraceShorts}
+                        onChange={(e) => {
+                          const checked = e.target.checked
+                          setIncludeGraceShorts(checked)
+                          const nextList = checked ? [...overdueShorts, ...graceShorts] : overdueShorts
+                          setShortsDeduction(
+                            Number(nextList.reduce((s, x) => s + Number(x.remaining_balance || 0), 0).toFixed(2))
+                          )
+                        }}
+                      />
+                      Include {graceShorts.length} active grace short(s) too
+                    </label>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeShortsList.map((s) => (
+                    <span
+                      key={s.short_id}
+                      className="px-2 py-0.5 rounded-full bg-white border border-rose-200 font-mono text-[10px] font-bold text-rose-900"
+                    >
+                      {s.short_code || `SHRT-${s.short_id}`}: {formatCurrency(s.remaining_balance)} (due {s.grace_deadline_date})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
             <div>
               <label className="block text-[10.5px] font-bold text-slate-500 mb-1">Disbursement Channel</label>
               <div className="grid grid-cols-3 gap-2">
@@ -734,6 +844,23 @@ function UltraPayslipModal({
             <span className="text-slate-500">Salary Advance Recovery</span>
             <span className="font-mono text-amber-700">-{formatCurrency(record.salary_advance_deduction)}</span>
           </div>
+          <div className="px-4 py-2 flex justify-between">
+            <span className="text-slate-500">
+              Employee Shorts Deduction{" "}
+              {record.shortsCodes && record.shortsCodes.length > 0 ? `(${record.shortsCodes.join(", ")})` : ""}
+            </span>
+            <span className="font-mono text-rose-700 font-bold">
+              -{formatCurrency(record.shortsDeduction ?? 0)}
+            </span>
+          </div>
+          {Number(record.other_deductions || 0) - Number(record.shortsDeduction || 0) > 0 && (
+            <div className="px-4 py-2 flex justify-between">
+              <span className="text-slate-500">Other Deductions</span>
+              <span className="font-mono text-rose-700">
+                -{formatCurrency(Math.max(0, Number(record.other_deductions || 0) - Number(record.shortsDeduction || 0)))}
+              </span>
+            </div>
+          )}
           <div className="px-4 py-2.5 flex justify-between font-black bg-emerald-50">
             <span className="text-emerald-900">Net Take-Home Pay</span>
             <span className="font-mono text-emerald-700">{formatCurrency(record.net_salary)}</span>
@@ -754,6 +881,8 @@ export default function PayrollPage() {
   const [payPeriod, setPayPeriod] = useState(new Date().toISOString().slice(0, 7))
   const [showAllPeriods, setShowAllPeriods] = useState(true)
   const [searchQuery, setSearchQuery] = useState("")
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
   const [showCalculator, setShowCalculator] = useState(false)
   const [showGenerateModal, setShowGenerateModal] = useState(false)
   const [viewPayslip, setViewPayslip] = useState<PayrollRecord | null>(null)
@@ -796,12 +925,15 @@ export default function PayrollPage() {
 
       const enriched: PayrollRecord[] = (payRes.data || []).map((p: Record<string, unknown>) => {
         const emp = empMap.get(Number(p.user_id))
+        const meta = parseShortsDeductionTag(p.notes as string | null | undefined)
         return {
           ...(p as unknown as PayrollRecord),
           employeeName: emp?.full_name || `Employee #${p.user_id}`,
           employeeKraPin: emp?.kra_pin || "",
           employeeBank: emp?.bank_name || "",
           employeeAccount: emp?.bank_account || "",
+          shortsDeduction: meta?.amount ?? 0,
+          shortsCodes: meta?.shortCodes ?? [],
         }
       })
       setAllPayroll(enriched)
@@ -834,11 +966,28 @@ export default function PayrollPage() {
     })
   }, [allPayroll, showAllPeriods, payPeriod, searchQuery])
 
-  const handleGeneratePayroll = async (data: Record<string, unknown>) => {
+  useEffect(() => {
+    setPage(1)
+  }, [showAllPeriods, payPeriod, searchQuery])
+
+  const paginatedRecords = useMemo(
+    () => displayedRecords.slice((page - 1) * pageSize, page * pageSize),
+    [displayedRecords, page, pageSize]
+  )
+
+  const handleGeneratePayroll = async (data: Record<string, unknown>, deductedShortIds?: number[]) => {
     if (!supabase) throw new Error("Database not configured")
-    const { error } = await supabase.from("payroll").insert([data])
+    const { data: insertedRows, error } = await supabase.from("payroll").insert([data]).select("payroll_id")
     if (error) throw error
-    toast.success("Payroll Generated", "Kenya SHIF + NSSF + PAYE payroll saved cleanly")
+    const createdPayrollId = Array.isArray(insertedRows) && insertedRows[0] ? Number(insertedRows[0].payroll_id) : null
+    if (deductedShortIds && deductedShortIds.length > 0) {
+      await markShortsDeductedInPayroll({
+        shortIds: deductedShortIds,
+        payrollId: createdPayrollId,
+        payPeriod: String(data.pay_period || payPeriod),
+      })
+    }
+    toast.success("Payroll Generated", "Kenya SHIF + NSSF + PAYE + Employee Shorts saved cleanly")
     await fetchData(true)
   }
 
@@ -903,7 +1052,7 @@ export default function PayrollPage() {
       toast.error("No Records", "Nothing to export")
       return
     }
-    const headers = ["Payroll_Code", "Period", "Employee", "Gross_KES", "PAYE_KES", "SHIF_KES", "NSSF_KES", "Housing_KES", "Advances_KES", "Net_KES", "Status"]
+    const headers = ["Payroll_Code", "Period", "Employee", "Gross_KES", "PAYE_KES", "SHIF_KES", "NSSF_KES", "Housing_KES", "Advances_KES", "Shorts_KES", "Net_KES", "Status"]
     const rows = [
       headers.join(","),
       ...displayedRecords.map((p) =>
@@ -917,6 +1066,7 @@ export default function PayrollPage() {
           p.nssf,
           p.housing_levy,
           p.salary_advance_deduction,
+          p.shortsDeduction ?? 0,
           p.net_salary,
           `"${p.payment_status}"`,
         ].join(",")
@@ -930,6 +1080,87 @@ export default function PayrollPage() {
     a.click()
     URL.revokeObjectURL(url)
     toast.success("CSV Exported", `${displayedRecords.length} payroll runs downloaded`)
+  }
+
+  const exportExcel = async () => {
+    if (displayedRecords.length === 0) {
+      toast.error("No Records", "Nothing to export")
+      return
+    }
+    const taxCfg = loadTaxConfig()
+    const totalShortsAmt = displayedRecords.reduce((s, p) => s + Number(p.shortsDeduction || 0), 0)
+    await exportUltraMultiSheetExcel({
+      companyName: taxCfg.companyDisplayName || "SERVICE STATION ENTERPRISE",
+      companyTagline: "Kenya KRA Statutory Payroll (PAYE, SHIF 2.75%, NSSF, Housing 1.5%, Advances & Shorts)",
+      stationLabel: showAllPeriods ? "All Pay Periods" : formatKenyanPeriod(payPeriod),
+      dateRangeText: showAllPeriods ? "All Historical Runs" : formatKenyanPeriod(payPeriod),
+      fileName: `payroll-register-${payPeriod}`,
+      sheets: [
+        {
+          sheetName: "1. Payroll Ledger",
+          title: "Monthly Payroll & Statutory Deductions Schedule",
+          subtitle: `${displayedRecords.length} payroll run(s)`,
+          tabColorHex: "059669",
+          accentColorHex: "071B45",
+          summaryItems: [
+            { label: "Gross Payroll", value: formatCurrency(kpis.totalGross) },
+            { label: "Total Statutory Tax", value: formatCurrency(kpis.totalStatutory) },
+            { label: "Advances Recovered", value: formatCurrency(kpis.totalAdvances) },
+            { label: "Employee Shorts", value: formatCurrency(totalShortsAmt) },
+            { label: "Net Disbursable Pay", value: formatCurrency(kpis.totalNet) },
+          ],
+          columns: [
+            { header: "Payroll Code", key: "code", minWidth: 16, align: "center", type: "text" },
+            { header: "Pay Period", key: "period", minWidth: 12, align: "center", type: "text" },
+            { header: "Employee Name", key: "employee", minWidth: 24, align: "left", type: "text" },
+            { header: "KRA PIN", key: "kraPin", minWidth: 15, align: "center", type: "text" },
+            { header: "Bank & Account", key: "bank", minWidth: 22, align: "left", type: "text" },
+            { header: "Gross Pay", key: "gross", minWidth: 16, align: "right", type: "currency" },
+            { header: "PAYE", key: "paye", minWidth: 14, align: "right", type: "currency" },
+            { header: "SHIF 2.75%", key: "shif", minWidth: 14, align: "right", type: "currency" },
+            { header: "NSSF", key: "nssf", minWidth: 14, align: "right", type: "currency" },
+            { header: "Housing 1.5%", key: "housing", minWidth: 15, align: "right", type: "currency" },
+            { header: "Advances", key: "advances", minWidth: 14, align: "right", type: "currency" },
+            { header: "Employee Shorts", key: "shorts", minWidth: 16, align: "right", type: "currency" },
+            { header: "Net Take-Home", key: "net", minWidth: 17, align: "right", type: "currency" },
+            { header: "Status", key: "status", minWidth: 12, align: "center", type: "text" },
+          ],
+          rows: displayedRecords.map((p) => ({
+            code: p.payroll_code,
+            period: p.pay_period,
+            employee: p.employeeName,
+            kraPin: p.employeeKraPin || "—",
+            bank: p.employeeBank ? `${p.employeeBank} ${p.employeeAccount || ""}`.trim() : "—",
+            gross: Number(p.gross_salary || 0),
+            paye: Number(p.paye || 0),
+            shif: Number(p.nhif || 0),
+            nssf: Number(p.nssf || 0),
+            housing: Number(p.housing_levy || 0),
+            advances: Number(p.salary_advance_deduction || 0),
+            shorts: Number(p.shortsDeduction || 0),
+            net: Number(p.net_salary || 0),
+            status: (p.payment_status || "pending").toUpperCase(),
+          })),
+          totalsRow: {
+            code: `TOTAL (${displayedRecords.length})`,
+            period: "",
+            employee: "",
+            kraPin: "",
+            bank: "",
+            gross: kpis.totalGross,
+            paye: kpis.totalPaye,
+            shif: displayedRecords.reduce((s, p) => s + Number(p.nhif || 0), 0),
+            nssf: displayedRecords.reduce((s, p) => s + Number(p.nssf || 0), 0),
+            housing: displayedRecords.reduce((s, p) => s + Number(p.housing_levy || 0), 0),
+            advances: kpis.totalAdvances,
+            shorts: totalShortsAmt,
+            net: kpis.totalNet,
+            status: "",
+          },
+        },
+      ],
+    })
+    toast.success("Excel Exported", `${displayedRecords.length} payroll runs downloaded`)
   }
 
   return (
@@ -966,6 +1197,9 @@ export default function PayrollPage() {
                 <Link href="/dashboard/advances" className="px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs font-bold">
                   Advances
                 </Link>
+                <Link href="/dashboard/shorts" className="px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">
+                  Employee Shorts
+                </Link>
                 <Link href="/dashboard/expenses" className="px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">
                   Expenses
                 </Link>
@@ -990,6 +1224,9 @@ export default function PayrollPage() {
                 className="rounded-full gap-1.5 text-xs font-bold bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm"
               >
                 <Plus className="w-3.5 h-3.5" /> Generate Payroll
+              </Button>
+              <Button variant="outline" onClick={exportExcel} className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50">
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
               </Button>
               <Button variant="outline" onClick={exportCsv} className="rounded-full gap-1.5 text-xs font-bold">
                 <Download className="w-3.5 h-3.5" /> CSV
@@ -1194,20 +1431,21 @@ export default function PayrollPage() {
                     <th className="px-3.5 py-3 text-right text-amber-700">NSSF</th>
                     <th className="px-3.5 py-3 text-right text-purple-700">Housing 1.5%</th>
                     <th className="px-3.5 py-3 text-right text-orange-700">Advances</th>
+                    <th className="px-3.5 py-3 text-right text-rose-700">Shorts</th>
                     <th className="px-3.5 py-3 text-right bg-emerald-50/70 text-emerald-800">Net Pay</th>
                     <th className="px-3.5 py-3 text-center">Status</th>
                     <th className="px-4 py-3 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {displayedRecords.length === 0 ? (
+                  {paginatedRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={12} className="px-4 py-12 text-center text-slate-400">
+                      <td colSpan={13} className="px-4 py-12 text-center text-slate-400">
                         No payroll runs found for active period. Click &quot;Generate Payroll&quot; above.
                       </td>
                     </tr>
                   ) : (
-                    displayedRecords.map((p) => (
+                    paginatedRecords.map((p) => (
                       <tr key={p.payroll_id} className="hover:bg-emerald-50/30">
                         <td className="px-4 py-3 font-mono font-bold text-blue-700">{p.payroll_code}</td>
                         <td className="px-3.5 py-3 font-semibold text-slate-700">{p.pay_period}</td>
@@ -1219,6 +1457,9 @@ export default function PayrollPage() {
                         <td className="px-3.5 py-3 text-right font-mono text-purple-700">{formatCurrency(p.housing_levy)}</td>
                         <td className="px-3.5 py-3 text-right font-mono text-orange-700">
                           {formatCurrency(p.salary_advance_deduction)}
+                        </td>
+                        <td className="px-3.5 py-3 text-right font-mono font-bold text-rose-700">
+                          {formatCurrency(p.shortsDeduction ?? 0)}
                         </td>
                         <td className="px-3.5 py-3 text-right font-mono font-black text-emerald-700 bg-emerald-50/20">
                           {formatCurrency(p.net_salary)}
@@ -1259,6 +1500,14 @@ export default function PayrollPage() {
                   )}
                 </tbody>
               </table>
+              <UltraPagination
+                totalItems={displayedRecords.length}
+                currentPage={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="payroll runs"
+              />
             </div>
           )}
         </div>
