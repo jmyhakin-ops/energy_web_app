@@ -9,6 +9,7 @@ import {
   Droplets,
   Eye,
   Loader2,
+  Printer,
   Receipt,
   Wallet,
 } from "lucide-react"
@@ -38,6 +39,7 @@ export function SalesMassiveDataGrid({
   activeTender,
   onSelectTender,
   onInspectSale,
+  onPrintThermalSale,
 }: {
   loading: boolean
   rows: EnrichedSale[]
@@ -52,6 +54,7 @@ export function SalesMassiveDataGrid({
   activeTender: TenderFilterKey
   onSelectTender: (k: TenderFilterKey) => void
   onInspectSale: (s: EnrichedSale) => void
+  onPrintThermalSale: (s: EnrichedSale) => void
 }) {
   const [zone, setZone] = useState<SalesZone>("all")
   const [compact, setCompact] = useState(false)
@@ -481,15 +484,25 @@ export function SalesMassiveDataGrid({
                             </span>
                           </td>
 
-                          <td className={`${pad} text-center bg-rose-50/10`}>
-                            <button
-                              type="button"
-                              onClick={() => onInspectSale(row)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 hover:bg-blue-700 text-white text-[10px] font-bold transition"
-                              title="Inspect Transaction Receipt"
-                            >
-                              <Eye className="w-3 h-3" /> View
-                            </button>
+                          <td className={`${pad} text-center bg-rose-50/10 whitespace-nowrap`}>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onInspectSale(row)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 hover:bg-blue-700 text-white text-[10px] font-bold transition"
+                                title="Inspect Transaction Receipt"
+                              >
+                                <Eye className="w-3 h-3" /> View
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onPrintThermalSale(row)}
+                                className="p-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-xs"
+                                title="Quick Print 80mm Thermal Receipt (16% VAT Incl.)"
+                              >
+                                <Printer className="w-3 h-3" />
+                              </button>
+                            </div>
                           </td>
                         </>
                       )}

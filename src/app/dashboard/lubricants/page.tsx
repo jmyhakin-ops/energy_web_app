@@ -51,6 +51,11 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { computeInclusiveVat, isVatEnabledForCategory, loadTaxConfig } from "@/lib/tax-settings"
+import {
+  buildReceiptDataFromRetailItem,
+  printCreditThermalReceipt,
+} from "@/lib/credit-receipt-print"
 
 interface Lubricant {
   lubricant_id: number
@@ -370,6 +375,12 @@ function UltraSellLubricantModal({
 
   const totalAmount = lubricant.selling_price * formData.quantity
   const remainingAfter = Math.max(0, lubricant.stock_quantity - formData.quantity)
+  const taxCfg = useMemo(() => loadTaxConfig(), [])
+  const vatSplit = computeInclusiveVat(
+    totalAmount,
+    isVatEnabledForCategory("lubes", taxCfg),
+    taxCfg.vatRatePct
+  )
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -530,6 +541,11 @@ function UltraSellLubricantModal({
           <div className="text-right text-[11px] font-bold text-slate-600">
             <p>
               {formData.quantity} × {formatCurrency(lubricant.selling_price)}
+            </p>
+            <p className="text-[10px] text-blue-700 font-semibold mt-0.5">
+              {vatSplit.isVatApplied
+                ? `Incl. ${vatSplit.vatRatePct}% VAT: ${formatCurrency(vatSplit.vatAmount)} (Net ${formatCurrency(vatSplit.netAmount)})`
+                : "VAT Exempt (Config)"}
             </p>
           </div>
         </div>
@@ -1477,6 +1493,7 @@ export default function LubricantsPage() {
                       <th className="px-4 py-3 text-right">Qty</th>
                       <th className="px-4 py-3 text-right">Total</th>
                       <th className="px-4 py-3 text-left">Date</th>
+                      <th className="px-4 py-3 text-center">Thermal</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1510,6 +1527,33 @@ export default function LubricantsPage() {
                           {formatCurrency(s.total_amount)}
                         </td>
                         <td className="px-4 py-3 text-slate-500">{s.created_at ? formatDateTime(s.created_at) : "—"}</td>
+                        <td className="px-4 py-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ok = printCreditThermalReceipt(
+                                buildReceiptDataFromRetailItem({
+                                  receiptNo: `LUB-${String(s.sale_id || s.id || idx + 1).padStart(5, "0")}`,
+                                  category: "lubes",
+                                  itemName: lubMap.get(s.lubricant_id)?.lubricant_name || `Lubricant #${s.lubricant_id}`,
+                                  stationName: s.station_id ? stationMap.get(s.station_id) || `Station #${s.station_id}` : "Main Station",
+                                  attendantName: s.attendant_id ? userMap.get(s.attendant_id) || `Staff #${s.attendant_id}` : "Counter",
+                                  quantity: Number(s.quantity || 1),
+                                  unitPrice: Number(s.unit_price || s.total_amount),
+                                  totalAmount: Number(s.total_amount || 0),
+                                  paymentMethod: s.payment_method || "cash",
+                                  mpesaCode: s.mpesa_receipt || null,
+                                  dateIso: s.created_at,
+                                })
+                              )
+                              if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
+                            }}
+                            title="Print 80mm Thermal Receipt (Lubes 16% VAT Incl.)"
+                            className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

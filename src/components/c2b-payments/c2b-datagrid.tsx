@@ -46,6 +46,7 @@ export function C2BMassiveDataGrid({
   linkedCount,
   apkVisibilitySeconds = 180,
   onInspectTxn,
+  onPrintThermalTxn,
   onOpenBulkLink,
   onExportExcel,
   onExportPdf,
@@ -61,6 +62,7 @@ export function C2BMassiveDataGrid({
   linkedCount: number
   apkVisibilitySeconds?: number
   onInspectTxn: (txn: EnrichedC2BTransaction) => void
+  onPrintThermalTxn: (txn: EnrichedC2BTransaction) => void
   onOpenBulkLink: (txns: EnrichedC2BTransaction[]) => void
   onExportExcel: (rows?: EnrichedC2BTransaction[], quickQuery?: string) => void
   onExportPdf?: (rows?: EnrichedC2BTransaction[], quickQuery?: string) => void
@@ -638,27 +640,37 @@ export function C2BMassiveDataGrid({
                         )}
                       </td>
 
-                      <td className={`${pad} text-center`} onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => onInspectTxn(row)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[10.5px] font-bold transition ${
-                            row.isLinked
-                              ? "bg-indigo-600 hover:bg-indigo-700"
-                              : row.matchedCreditor
-                              ? "bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 shadow-sm"
-                              : "bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 shadow-sm"
-                          }`}
-                        >
-                          {row.isLinked ? (
-                            <RotateCcw className="w-3 h-3" />
-                          ) : row.matchedCreditor ? (
-                            <Landmark className="w-3 h-3" />
-                          ) : (
-                            <Link2 className="w-3 h-3" />
-                          )}
-                          {row.isLinked ? "Audit / Undo" : row.matchedCreditor ? "Settle / Link" : "Link Pump"}
-                        </button>
+                      <td className={`${pad} text-center whitespace-nowrap`} onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onInspectTxn(row)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[10.5px] font-bold transition ${
+                              row.isLinked
+                                ? "bg-indigo-600 hover:bg-indigo-700"
+                                : row.matchedCreditor
+                                ? "bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 shadow-sm"
+                                : "bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 shadow-sm"
+                            }`}
+                          >
+                            {row.isLinked ? (
+                              <RotateCcw className="w-3 h-3" />
+                            ) : row.matchedCreditor ? (
+                              <Landmark className="w-3 h-3" />
+                            ) : (
+                              <Link2 className="w-3 h-3" />
+                            )}
+                            {row.isLinked ? "Audit / Undo" : row.matchedCreditor ? "Settle / Link" : "Link Pump"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onPrintThermalTxn(row)}
+                            className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition shadow-xs"
+                            title="Quick Print 80mm Thermal Receipt (16% VAT Incl.)"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))

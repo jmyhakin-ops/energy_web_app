@@ -12,12 +12,20 @@ import {
   Timer,
   Lock,
   Radio,
+  Receipt,
   Settings as SettingsIcon,
   CheckCircle2,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
+import {
+  DEFAULT_TAX_CONFIG,
+  computeInclusiveVat,
+  loadTaxConfig,
+  saveTaxConfig,
+  type StationTaxConfig,
+} from "@/lib/tax-settings"
 import {
   DEFAULT_CREDITOR_C2B_SETTINGS,
   MAX_APK_C2B_VISIBILITY_MINUTES,
@@ -33,7 +41,7 @@ import {
 import { C2BDarajaSettingsTab } from "@/components/settings/c2b-daraja-settings-tab"
 import { TenantDatabaseTab } from "@/components/settings/tenant-database-tab"
 
-type SettingsTabId = "c2b" | "database" | "policy" | "general"
+type SettingsTabId = "c2b" | "database" | "policy" | "tax" | "general"
 
 function AlphaPlusWaveSvg({
   heightClass = "h-3",
@@ -134,6 +142,7 @@ function SettingsContent() {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() => {
     if (tabParam === "database") return "database"
     if (tabParam === "policy") return "policy"
+    if (tabParam === "tax") return "tax"
     if (tabParam === "general") return "general"
     return "c2b"
   })
@@ -147,6 +156,7 @@ function SettingsContent() {
       tabParam === "c2b" ||
       tabParam === "database" ||
       tabParam === "policy" ||
+      tabParam === "tax" ||
       tabParam === "general"
     ) {
       setActiveTab(tabParam)
@@ -173,10 +183,13 @@ function SettingsContent() {
   })
 
   const [creditorC2B, setCreditorC2B] = useState<CreditorC2BSettings>(DEFAULT_CREDITOR_C2B_SETTINGS)
+  const [taxConfig, setTaxConfig] = useState<StationTaxConfig>(DEFAULT_TAX_CONFIG)
   const [apkMinutesDraft, setApkMinutesDraft] = useState<string>("3")
   const [syncingTimeout, setSyncingTimeout] = useState(false)
 
   useEffect(() => {
+    const schema = getActiveDbSchema()
+    setTaxConfig(loadTaxConfig(schema))
     const local = loadCreditorC2BSettings()
     setCreditorC2B(local)
     setApkMinutesDraft(String(Math.round((local.apkC2bVisibilitySeconds / 60) * 100) / 100))
@@ -196,6 +209,16 @@ function SettingsContent() {
         })
     }
   }, [])
+
+  const updateTaxConfig = (patch: Partial<StationTaxConfig>, quiet = false) => {
+    setTaxConfig((prev) => {
+      const saved = saveTaxConfig({ ...prev, ...patch }, activeSchema)
+      return saved
+    })
+    if (!quiet) {
+      toast.success("VAT 16% Tax Config Updated", "Applied live to Thermal Receipts, Invoices & Sales")
+    }
+  }
 
   const updateCreditorC2B = (patch: Partial<CreditorC2BSettings>) => {
     setCreditorC2B((prev) => {
@@ -266,6 +289,12 @@ function SettingsContent() {
       icon: <Timer className="w-4 h-4" />,
     },
     {
+      id: "tax",
+      label: "VAT & Tax (16%)",
+      sub: "Fuel, Lubes & Gases VAT Incl.",
+      icon: <Receipt className="w-4 h-4" />,
+    },
+    {
       id: "general",
       label: "Company & System",
       sub: "Organization & notifications",
@@ -330,7 +359,7 @@ function SettingsContent() {
           </div>
 
           <div className="px-4 sm:px-6 pb-5">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
               {tabs.map((tab) => {
                 const active = activeTab === tab.id
                 return (
@@ -496,7 +525,181 @@ function SettingsContent() {
           </div>
         )}
 
-        {/* TAB 4: Company & System */}
+        {/* TAB 4: VAT 16% Inclusive Tax Configuration */}
+        {activeTab === "tax" && (
+          <div className="space-y-4">
+            <ApkWaveCard
+              icon={<Receipt className="w-4 h-4" />}
+              title={`Station VAT (${taxConfig.vatRatePct}% Inclusive) Configuration`}
+              description="Check categories subject to VAT 16% inclusive — reflected live across Thermal Receipts, A5 Invoices, Fuel Sales, Lubes & Gases"
+              gradId="taxVatConfigWave"
+            >
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE]">
+                  <div>
+                    <p className="text-xs font-black text-[#0A224E]">
+                      Tax Formula: <span className="font-mono text-[#1D4ED8]">Net Base = Gross ÷ (1 + {taxConfig.vatRatePct}/100)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Example KES 1,160.00 sale → Excl. Base{" "}
+                      <strong>KES {computeInclusiveVat(1160, true, taxConfig.vatRatePct).netAmount.toFixed(2)}</strong> +{" "}
+                      VAT ({taxConfig.vatRatePct}%){" "}
+                      <strong>KES {computeInclusiveVat(1160, true, taxConfig.vatRatePct).vatAmount.toFixed(2)}</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateTaxConfig({
+                          vatEnabledFuel: true,
+                          vatEnabledLubes: true,
+                          vatEnabledGases: true,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-full bg-[#1D4ED8] text-white text-[11px] font-bold hover:opacity-95"
+                    >
+                      Check All (100% Taxable)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateTaxConfig({
+                          vatEnabledFuel: false,
+                          vatEnabledLubes: false,
+                          vatEnabledGases: false,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-full bg-white border border-slate-200 text-slate-600 text-[11px] font-bold hover:bg-slate-50"
+                    >
+                      Uncheck All
+                    </button>
+                  </div>
+                </div>
+
+                {/* Category Checkboxes: Fuel, Lubes, Gases */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {[
+                    {
+                      key: "vatEnabledFuel" as const,
+                      checked: taxConfig.vatEnabledFuel,
+                      title: "Fuel (PMS, AGO, DPK)",
+                      desc: "Applies 16% VAT inclusive on all Pump Forecourt sales, C2B links, Credit dispatches & Fuel receipts.",
+                    },
+                    {
+                      key: "vatEnabledLubes" as const,
+                      checked: taxConfig.vatEnabledLubes,
+                      title: "Lubricants (Engine Oil, Coolant)",
+                      desc: "Applies 16% VAT inclusive on all Lubricant counter sales & printed lubricant receipts.",
+                    },
+                    {
+                      key: "vatEnabledGases" as const,
+                      checked: taxConfig.vatEnabledGases,
+                      title: "LPG Gases (Cylinders & Refills)",
+                      desc: "Applies 16% VAT inclusive on 6kg / 13kg / 50kg LPG gas sales & printed gas receipts.",
+                    },
+                  ].map((item) => (
+                    <label
+                      key={item.key}
+                      className={`p-3.5 rounded-2xl border-[1.5px] cursor-pointer transition flex items-start gap-3 ${
+                        item.checked
+                          ? "bg-[#EFF6FF] border-[#2563EB] shadow-sm"
+                          : "bg-white border-slate-200 hover:border-[#93C5FD]"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={item.checked}
+                        onChange={(e) => updateTaxConfig({ [item.key]: e.target.checked })}
+                        className="mt-0.5 w-4 h-4 accent-[#1D4ED8] rounded cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs sm:text-[13px] font-black text-[#0A224E]">{item.title}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9.5px] font-extrabold ${
+                              item.checked
+                                ? "bg-[#15803D] text-white"
+                                : "bg-slate-200 text-slate-600"
+                            }`}
+                          >
+                            {item.checked ? `${taxConfig.vatRatePct}% INCL ON` : "EXEMPT"}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">{item.desc}</p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      Standard VAT Rate (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="50"
+                      value={taxConfig.vatRatePct}
+                      onChange={(e) =>
+                        updateTaxConfig({ vatRatePct: parseFloat(e.target.value) || 0 }, true)
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] font-mono text-xs font-black text-[#0A224E]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      Company KRA VAT PIN (Printed on Receipts)
+                    </label>
+                    <input
+                      type="text"
+                      value={taxConfig.kraPin}
+                      onChange={(e) =>
+                        updateTaxConfig({ kraPin: e.target.value.toUpperCase() }, true)
+                      }
+                      placeholder="e.g. P051234567X"
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] font-mono text-xs font-bold uppercase text-[#0A224E]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      Receipt Company Header Name
+                    </label>
+                    <input
+                      type="text"
+                      value={taxConfig.companyDisplayName}
+                      onChange={(e) =>
+                        updateTaxConfig({ companyDisplayName: e.target.value }, true)
+                      }
+                      placeholder="ALPHA ENERGY PETROLEUM GROUP"
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E]"
+                    />
+                  </div>
+                </div>
+
+                <ApkToggle
+                  label="Display Taxable Amount + 16% VAT Breakdown Lines on All Thermal Receipts & A5 Invoices"
+                  checked={taxConfig.showVatBreakdownOnReceipts}
+                  onChange={(val) => updateTaxConfig({ showVatBreakdownOnReceipts: val })}
+                />
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => updateTaxConfig(taxConfig)}
+                    className="px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm hover:opacity-95"
+                  >
+                    <Save className="w-3.5 h-3.5" /> Save Tax Settings ({taxConfig.vatRatePct}% VAT)
+                  </button>
+                </div>
+              </div>
+            </ApkWaveCard>
+          </div>
+        )}
+
+        {/* TAB 5: Company & System */}
         {activeTab === "general" && (
           <div className="space-y-4">
             <ApkWaveCard

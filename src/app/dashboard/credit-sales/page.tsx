@@ -57,7 +57,9 @@ import {
   CustomerStatementModal,
   CreditSaleInvoiceModal,
   printDetailedCreditInvoice,
+  printThermalCreditReceipt,
 } from "@/components/credit-sales/credit-visuals"
+import { type CreditReceiptDocumentData } from "@/lib/credit-receipt-print"
 import {
   CreditMassiveDataGrid,
   type CreditLedgerTab,
@@ -103,6 +105,7 @@ export default function CreditSalesPage() {
 
   // Modals State
   const [showNewCreditSaleModal, setShowNewCreditSaleModal] = useState(false)
+  const [saleModalCustomerId, setSaleModalCustomerId] = useState<number | null>(null)
   const [paymentModalCustomerId, setPaymentModalCustomerId] = useState<number | null>(null)
   const [showPaymentModal, setShowPaymentModal] = useState(false)
   const [statementCustomer, setStatementCustomer] = useState<CreditCustomerRow | null>(null)
@@ -148,12 +151,12 @@ export default function CreditSalesPage() {
         supabase
           .from("sales")
           .select("*")
-          .or("transaction_status.eq.CREDIT,payment_method.eq.credit")
+          .or("transaction_status.eq.CREDIT,payment_method.eq.credit,checkout_request_id.eq.OFFICE_CUSTOMER_SALE")
           .order("created_at", { ascending: false })
           .limit(2000),
         supabase.from("credit_customers").select("*").order("customer_name"),
         supabase.from("credit_payments").select("*").order("created_at", { ascending: false }).limit(1500),
-        supabase.from("stations").select("station_id, station_name").eq("is_active", true).order("station_name"),
+        supabase.from("stations").select("*").eq("is_active", true).order("station_name"),
         supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true),
         supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true),
         supabase.from("users_new").select("user_id, full_name").eq("is_active", true),
@@ -193,7 +196,40 @@ export default function CreditSalesPage() {
     fetchData(false)
   }, [fetchData])
 
-  const handleCreateCreditSale = async (payload: CreateOfficeCreditSalePayload) => {
+  const handleQuickAddCustomer = async (input: {
+    customerName: string
+    phone: string
+    creditLimit: number
+  }): Promise<CreditCustomerRow | null> => {
+    if (!supabase) return null
+    try {
+      const { data: created, error } = await supabase
+        .from("credit_customers")
+        .insert([
+          {
+            customer_name: input.customerName.trim(),
+            phone: input.phone.trim() || null,
+            credit_limit: input.creditLimit || 0,
+            outstanding_balance: 0,
+            is_active: true,
+          },
+        ])
+        .select()
+        .single()
+      if (error) throw error
+      const row = created as CreditCustomerRow
+      setCustomers((prev) => [...prev, row].sort((a, b) => a.customer_name.localeCompare(b.customer_name)))
+      toast.success("Customer Account Created", `${row.customer_name} added & selected`)
+      return row
+    } catch (err) {
+      toast.error("Failed Adding Customer", getErrorMessage(err, "Database insert failed"))
+      return null
+    }
+  }
+
+  const handleCreateCreditSale = async (
+    payload: CreateOfficeCreditSalePayload
+  ): Promise<CreditReceiptDocumentData | null> => {
     if (!supabase) throw new Error("Database not configured")
 
     // 1. Resolve open shift on pump or auto-open a shift
@@ -237,7 +273,7 @@ export default function CreditSalesPage() {
         .single()
 
       if (shiftErr || !openedShift) {
-        throw shiftErr || new Error("Could not open active pump shift for credit dispatch")
+        throw shiftErr || new Error("Could not open active pump shift for sale dispatch")
       }
       resolvedShiftId = openedShift.pump_shift_id
     }
@@ -249,9 +285,14 @@ export default function CreditSalesPage() {
       .order("sale_id", { ascending: false })
       .limit(1)
 
-    const baseNum = parseInt((latestSaleRows?.[0]?.sale_id_no || "").replace(/[^0-9]/g, ""), 10) || 0
+    const baseNum = parseInt((latestSaleRows?.[0]?.sale_id_no || "").replace(/\D/g, ""), 10) || 0
     const nowIso = new Date().toISOString()
     const customerRef = (payload.customer.phone?.trim() || payload.customer.customer_name.trim()).slice(0, 20)
+    const isCredit = payload.paymentMethod === "credit"
+    const paidNowKes = isCredit
+      ? Math.max(0, Math.min(payload.amountKes, payload.paidAmountKes))
+      : payload.amountKes
+    const todayDebt = isCredit ? Math.max(0, payload.amountKes - paidNowKes) : 0
 
     let insertedSale: { sale_id: number; sale_id_no: string } | null = null
     let lastError: unknown = null
@@ -267,8 +308,10 @@ export default function CreditSalesPage() {
           amount: payload.amountKes,
           total_amount: payload.amountKes,
           customer_mobile_no: customerRef,
-          transaction_status: "CREDIT",
-          payment_method: "credit",
+          transaction_status: isCredit ? "CREDIT" : "COMPLETED",
+          payment_method: isCredit ? "credit" : payload.paymentMethod,
+          mpesa_receipt_number: payload.mpesaCode || null,
+          checkout_request_id: isCredit ? null : "OFFICE_CUSTOMER_SALE",
           station_id: payload.stationId,
           fuel_type_id: payload.fuelTypeId,
           liters_sold: payload.litersSold,
@@ -291,33 +334,101 @@ export default function CreditSalesPage() {
     }
 
     if (!insertedSale) {
-      throw lastError || new Error("Failed to save office credit sale")
+      throw lastError || new Error("Failed to save office sale")
     }
 
-    // 3. Increment customer's outstanding_balance cleanly
+    // 3. Read customer balance before update so previousDebt -> totalOutstandingDebt stays exact
     const { data: custNow } = await supabase
       .from("credit_customers")
       .select("outstanding_balance")
       .eq("credit_customer_id", payload.customer.credit_customer_id)
       .single()
 
-    if (custNow) {
+    const matchingAccount = allAccounts.find(
+      (a) => a.customer.credit_customer_id === payload.customer.credit_customer_id
+    )
+    const previousDebt = matchingAccount
+      ? matchingAccount.effectiveBalance
+      : Number(custNow?.outstanding_balance ?? payload.customer.outstanding_balance ?? 0)
+
+    // 4. If partial/upfront deposit paid on a Credit Sale, record linked payment + adjust balance by net debt only
+    if (isCredit && paidNowKes > 0) {
+      await supabase.from("credit_payments").insert([
+        {
+          credit_customer_id: payload.customer.credit_customer_id,
+          amount: paidNowKes,
+          payment_method: payload.upfrontMethod,
+          reference_number: payload.mpesaCode || insertedSale.sale_id_no,
+          notes: `UPFRONT|${insertedSale.sale_id_no}|${payload.vehicleReg ? `REG:${payload.vehicleReg}` : "Counter Deposit"}`,
+          received_by: receivedByDefault,
+        },
+      ])
+    }
+
+    const totalOutstandingDebt = isCredit
+      ? Number((previousDebt + todayDebt).toFixed(2))
+      : previousDebt
+
+    if (isCredit && custNow && todayDebt > 0) {
       await supabase
         .from("credit_customers")
         .update({
-          outstanding_balance: Number(custNow.outstanding_balance || 0) + payload.amountKes,
+          outstanding_balance: Number(custNow.outstanding_balance || 0) + todayDebt,
+          updated_at: nowIso,
         })
         .eq("credit_customer_id", payload.customer.credit_customer_id)
     }
 
+    const stationObj = stations.find((s) => s.station_id === payload.stationId) || stations[0]
+    const pumpObj = pumps.find((p) => p.pump_id === payload.pumpId)
+    const ftId = payload.fuelTypeId ?? pumpObj?.fuel_type_id ?? null
+    const fuelObj = ftId ? fuelTypes.find((f) => f.fuel_type_id === ftId) : null
+    const attendantObj = users.find((u) => u.user_id === payload.attendantId)
+    const addrParts = [stationObj?.physical_address, stationObj?.city, stationObj?.county].filter(Boolean)
+
+    const receiptDoc: CreditReceiptDocumentData = {
+      receiptNo: insertedSale.sale_id_no,
+      invoiceNo: `INV-${insertedSale.sale_id_no}`,
+      saleDateIso: nowIso,
+      companyName: "ALPHA ENERGY PETROLEUM GROUP",
+      stationName: stationObj?.station_name || "Main Service Station",
+      stationCode: stationObj?.station_code || null,
+      stationAddress: addrParts.length > 0 ? addrParts.join(" · ") : "Kenya Forecourt Operations",
+      stationPhone: stationObj?.station_phone || null,
+      stationTill: stationObj?.mpesa_till_number || null,
+      stationShortcode: stationObj?.mpesa_shortcode || null,
+      customerName: payload.customer.customer_name,
+      customerPhone: payload.customer.phone || "—",
+      customerEmail: payload.customer.email || null,
+      customerAddress: payload.customer.address || null,
+      isRegisteredAccount: true,
+      vehicleReg: payload.vehicleReg || null,
+      pumpName: pumpObj?.pump_name || `Pump #${payload.pumpId}`,
+      fuelName: fuelObj?.fuel_name || "Fuel",
+      litersSold: payload.litersSold,
+      pricePerLiter: payload.pricePerLiter,
+      totalAmount: payload.amountKes,
+      paymentMethod: payload.paymentMethod,
+      mpesaCode: payload.mpesaCode || null,
+      upfrontPaymentMethod: isCredit && paidNowKes > 0 ? payload.upfrontMethod : null,
+      paidAmount: paidNowKes,
+      todayDebt,
+      previousDebt,
+      totalOutstandingDebt,
+      creditLimit: Number(payload.customer.credit_limit || 0),
+      attendantName: attendantObj?.full_name || receivedByDefault || "Office",
+      shiftId: resolvedShiftId,
+    }
+
     toast.success(
-      "Office Credit Sale Recorded",
-      `${insertedSale.sale_id_no} · ${payload.customer.customer_name} (+${formatCurrency(payload.amountKes)})`
+      isCredit ? "Credit Sale Recorded" : "Customer Sales Receipt Recorded",
+      `${insertedSale.sale_id_no} · ${payload.customer.customer_name} (${formatCurrency(payload.amountKes)})`
     )
     await fetchData(true)
+    return receiptDoc
   }
 
-  // Enrich all credit sales across lifetime (for accurate account statement & unregistered detection)
+  // Enrich all credit & counter sales across lifetime (for accurate account statement & unregistered detection)
   const enrichedAllSales = useMemo(
     () =>
       enrichCreditSales({
@@ -327,8 +438,9 @@ export default function CreditSalesPage() {
         pumps,
         fuelTypes,
         users,
+        payments,
       }),
-    [creditSales, customers, stations, pumps, fuelTypes, users]
+    [creditSales, customers, stations, pumps, fuelTypes, users, payments]
   )
 
   const { accounts: allAccounts, unregisteredDebtors } = useMemo(
@@ -1020,11 +1132,17 @@ export default function CreditSalesPage() {
             onReceivePayment={(c) => openReceivePayment(c)}
             onOpenStatement={(c) => setStatementCustomer(c)}
             onViewSaleInvoice={(sale) => setInvoiceSale(sale)}
+            onPrintSaleThermalDirect={(sale) => {
+              const acc = sale.matchedCustomer
+                ? allAccounts.find((a) => a.customer.credit_customer_id === sale.matchedCustomer?.credit_customer_id)
+                : null
+              printThermalCreditReceipt(sale, acc, stations)
+            }}
             onPrintSaleInvoiceDirect={(sale) => {
               const acc = sale.matchedCustomer
                 ? allAccounts.find((a) => a.customer.credit_customer_id === sale.matchedCustomer?.credit_customer_id)
                 : null
-              printDetailedCreditInvoice(sale, acc)
+              printDetailedCreditInvoice(sale, acc, stations)
             }}
             onRegisterDebtor={handleRegisterDebtor}
             onViewPaymentReceipt={(p) => {
@@ -1048,8 +1166,13 @@ export default function CreditSalesPage() {
           pumps={pumps}
           fuelTypes={fuelTypes}
           users={users}
+          initialCustomerId={saleModalCustomerId}
+          onQuickAddCustomer={handleQuickAddCustomer}
           onSubmit={handleCreateCreditSale}
-          onClose={() => setShowNewCreditSaleModal(false)}
+          onClose={() => {
+            setShowNewCreditSaleModal(false)
+            setSaleModalCustomerId(null)
+          }}
         />
       )}
 
@@ -1089,10 +1212,11 @@ export default function CreditSalesPage() {
         />
       )}
 
-      {/* Detailed Credit Sale Invoice Modal */}
+      {/* Detailed Credit Sale Thermal Receipt & A5 Invoice Modal */}
       {invoiceSale && (
         <CreditSaleInvoiceModal
           sale={invoiceSale}
+          stations={stations}
           account={
             invoiceSale.matchedCustomer
               ? allAccounts.find((a) => a.customer.credit_customer_id === invoiceSale.matchedCustomer?.credit_customer_id)

@@ -46,6 +46,7 @@ import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import { c2bHostClient, nairobiDateDaysAgo } from "@/components/c2b-payments/c2b-intelligence"
+import { printCreditThermalReceipt } from "@/lib/credit-receipt-print"
 
 interface MpesaTransaction {
   id: string
@@ -1178,19 +1179,53 @@ export default function MpesaPage() {
                               </button>
                             </td>
                             <td className="py-3 px-4 text-right no-print">
-                              <button
-                                type="button"
-                                onClick={() => handleCheckStatus(tx.checkout_request_id)}
-                                disabled={verifyingId === tx.checkout_request_id}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] transition disabled:opacity-50"
-                              >
-                                {verifyingId === tx.checkout_request_id ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <RefreshCw className="w-3 h-3" />
-                                )}
-                                Verify
-                              </button>
+                              <div className="inline-flex items-center gap-1.5 justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCheckStatus(tx.checkout_request_id)}
+                                  disabled={verifyingId === tx.checkout_request_id}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] transition disabled:opacity-50"
+                                >
+                                  {verifyingId === tx.checkout_request_id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="w-3 h-3" />
+                                  )}
+                                  Verify
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const ok = printCreditThermalReceipt({
+                                      receiptNo: rcpt || tx.checkout_request_id.slice(-10),
+                                      saleDateIso: tx.completed_at || tx.created_at,
+                                      stationName: tx.station_id ? stationMap.get(tx.station_id) || `Station #${tx.station_id}` : "Main Station",
+                                      customerName: tx.account_ref || "M-Pesa Customer",
+                                      customerPhone: tx.phone ? `+${tx.phone.replace(/^\+/, "")}` : "—",
+                                      taxCategory: "fuel",
+                                      pumpName: "M-Pesa STK Express",
+                                      fuelName: "Forecourt Fuel Sale",
+                                      litersSold: 1,
+                                      unitLabel: "txn",
+                                      qtyPrecision: 0,
+                                      pricePerLiter: Number(tx.amount || 0),
+                                      totalAmount: Number(tx.amount || 0),
+                                      paymentMethod: "mpesa",
+                                      mpesaCode: rcpt || tx.checkout_request_id,
+                                      paidAmount: Number(tx.amount || 0),
+                                      todayDebt: 0,
+                                      previousDebt: 0,
+                                      totalOutstandingDebt: 0,
+                                      attendantName: "M-Pesa STK",
+                                    })
+                                    if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
+                                  }}
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition"
+                                  title="Quick Print 80mm Thermal Receipt (16% VAT Incl.)"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         )
@@ -1213,6 +1248,7 @@ export default function MpesaPage() {
                       <th className="py-3 px-4 text-left">Customer</th>
                       <th className="py-3 px-4 text-right">Amount</th>
                       <th className="py-3 px-4 text-center">Reconciliation</th>
+                      <th className="py-3 px-4 text-center no-print">Receipt</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
@@ -1234,6 +1270,41 @@ export default function MpesaPage() {
                           >
                             {c.is_linked ? "Linked to Sale" : "Unlinked Till Receipt"}
                           </span>
+                        </td>
+                        <td className="py-3 px-4 text-center no-print">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ok = printCreditThermalReceipt({
+                                receiptNo: c.mpesa_receipt,
+                                saleDateIso: c.transaction_time || new Date().toISOString(),
+                                stationName: stations[0]?.station_name || "Main Station",
+                                stationTill: stations[0]?.mpesa_till_number || null,
+                                customerName: c.customer_name || "M-Pesa Customer",
+                                customerPhone: c.phone || "—",
+                                taxCategory: "fuel",
+                                pumpName: "M-Pesa C2B Till",
+                                fuelName: "M-Pesa Till Fuel Payment",
+                                litersSold: 1,
+                                unitLabel: "txn",
+                                qtyPrecision: 0,
+                                pricePerLiter: Number(c.amount || 0),
+                                totalAmount: Number(c.amount || 0),
+                                paymentMethod: "mpesa",
+                                mpesaCode: c.mpesa_receipt,
+                                paidAmount: Number(c.amount || 0),
+                                todayDebt: 0,
+                                previousDebt: 0,
+                                totalOutstandingDebt: 0,
+                                attendantName: "M-Pesa C2B",
+                              })
+                              if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition"
+                            title="Print 80mm Thermal Receipt (16% VAT Incl.)"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
                         </td>
                       </tr>
                     ))}

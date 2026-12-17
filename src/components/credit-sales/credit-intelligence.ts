@@ -8,6 +8,8 @@ export interface CreditSaleRaw {
   customer_mobile_no: string | null
   transaction_status: string
   payment_method: string | null
+  mpesa_receipt_number?: string | null
+  checkout_request_id?: string | null
   liters_sold: number | null
   price_per_liter: number | null
   fuel_type_id: number | null
@@ -46,6 +48,13 @@ export interface CreditPaymentRow {
 export interface StationMeta {
   station_id: number
   station_name: string
+  station_code?: string | null
+  physical_address?: string | null
+  city?: string | null
+  county?: string | null
+  station_phone?: string | null
+  mpesa_till_number?: string | null
+  mpesa_shortcode?: string | null
 }
 
 export interface PumpMeta {
@@ -72,6 +81,7 @@ export interface EnrichedCreditSale {
   receiptNo: string
   saleDateIso: string
   stationName: string
+  stationMeta: StationMeta | null
   pumpName: string
   fuelName: string
   fuelColor: string
@@ -79,6 +89,12 @@ export interface EnrichedCreditSale {
   exactRate: number
   litersSold: number
   amountKes: number
+  isCreditSale: boolean
+  paymentMethod: string
+  mpesaCode: string | null
+  paidNowKes: number
+  upfrontMethod: string | null
+  todayDebtKes: number
   matchedCustomer: CreditCustomerRow | null
   displayCustomerName: string
   displayPhone: string
@@ -195,7 +211,7 @@ export function matchSaleToCustomer(
 }
 
 /**
- * Enrich POS credit sale records with station, pump, fuel grade, attendant & matched customer.
+ * Enrich POS credit & customer counter sale records with station, pump, fuel grade, tender, upfront payment & matched customer.
  */
 export function enrichCreditSales(params: {
   sales: CreditSaleRaw[]
@@ -204,20 +220,32 @@ export function enrichCreditSales(params: {
   pumps: PumpMeta[]
   fuelTypes: FuelTypeMeta[]
   users: UserMeta[]
+  payments?: CreditPaymentRow[]
 }): EnrichedCreditSale[] {
-  const { sales, customers, stations, pumps, fuelTypes, users } = params
+  const { sales, customers, stations, pumps, fuelTypes, users, payments = [] } = params
   const stMap = new Map(stations.map((s) => [s.station_id, s]))
   const pmpMap = new Map(pumps.map((p) => [p.pump_id, p]))
   const ftMap = new Map(fuelTypes.map((f) => [f.fuel_type_id, f]))
   const uMap = new Map(users.map((u) => [u.user_id, u]))
 
   return sales.map((sale) => {
-    const station = stMap.get(sale.station_id)
+    const station = stMap.get(sale.station_id) || null
     const pump = pmpMap.get(sale.pump_id)
     const ftId = sale.fuel_type_id ?? pump?.fuel_type_id ?? null
     const fuel = ftId ? ftMap.get(ftId) : undefined
     const attendant = uMap.get(sale.attendant_id)
     const customer = matchSaleToCustomer(sale, customers)
+
+    const receiptNo = sale.sale_id_no || `RCP-${String(sale.sale_id).padStart(5, "0")}`
+    const rawMethod = (sale.payment_method || (sale.transaction_status === "CREDIT" ? "credit" : "cash")).toLowerCase()
+    const isCreditSale = rawMethod === "credit" || sale.transaction_status === "CREDIT"
+    const paymentMethod = isCreditSale
+      ? "credit"
+      : rawMethod.includes("mpesa") || rawMethod.includes("m-pesa")
+      ? "mpesa"
+      : rawMethod.includes("card") || rawMethod.includes("visa")
+      ? "card"
+      : "cash"
 
     const amountKes = Number(sale.total_amount ?? sale.amount ?? 0)
     const exactRate = Number(sale.price_per_liter || fuel?.price_per_liter || 0)
@@ -228,11 +256,24 @@ export function enrichCreditSales(params: {
         ? amountKes / exactRate
         : 0
 
+    // Match upfront counter deposit linked via `UPFRONT|<receiptNo>` in credit_payments.notes
+    const upfrontTag = `UPFRONT|${receiptNo}`
+    const upfrontPays = isCreditSale
+      ? payments.filter((p) => (p.notes || "").includes(upfrontTag))
+      : []
+    const upfrontPaidSum = upfrontPays.reduce((acc, p) => acc + Number(p.amount || 0), 0)
+    const primaryUpfront = upfrontPays[0] || null
+
+    const paidNowKes = isCreditSale ? Math.min(amountKes, upfrontPaidSum) : amountKes
+    const todayDebtKes = isCreditSale ? Math.max(0, amountKes - paidNowKes) : 0
+    const mpesaCode = sale.mpesa_receipt_number || primaryUpfront?.reference_number || null
+
     return {
       raw: sale,
-      receiptNo: sale.sale_id_no || `RCP-${String(sale.sale_id).padStart(5, "0")}`,
+      receiptNo,
       saleDateIso: sale.sale_time || sale.created_at,
       stationName: station?.station_name || "—",
+      stationMeta: station,
       pumpName: pump?.pump_name || `Pump #${sale.pump_id}`,
       fuelName: fuel?.fuel_name || "Fuel",
       fuelColor: fuel?.color_code || "#7c3aed",
@@ -240,6 +281,12 @@ export function enrichCreditSales(params: {
       exactRate,
       litersSold,
       amountKes,
+      isCreditSale,
+      paymentMethod,
+      mpesaCode,
+      paidNowKes,
+      upfrontMethod: primaryUpfront?.payment_method || null,
+      todayDebtKes,
       matchedCustomer: customer,
       displayCustomerName: customer?.customer_name || sale.customer_mobile_no || "Unassigned Debtor",
       displayPhone: customer?.phone || (sale.customer_mobile_no && /\d{6,}/.test(sale.customer_mobile_no) ? sale.customer_mobile_no : "—"),
@@ -260,7 +307,9 @@ export function buildEnrichedCreditAccounts(
   unregisteredDebtors: UnregisteredDebtorSummary[]
 } {
   const accounts: EnrichedCreditAccount[] = customers.map((c) => {
-    const cSales = enrichedSales.filter((s) => s.matchedCustomer?.credit_customer_id === c.credit_customer_id)
+    const cSales = enrichedSales.filter(
+      (s) => s.isCreditSale && s.matchedCustomer?.credit_customer_id === c.credit_customer_id
+    )
     const cPays = payments
       .filter((p) => p.credit_customer_id === c.credit_customer_id)
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
@@ -312,7 +361,7 @@ export function buildEnrichedCreditAccounts(
   // Unregistered debtors (POS credit sales not linked to any registered credit_customers row)
   const unregMap = new Map<string, UnregisteredDebtorSummary>()
   for (const s of enrichedSales) {
-    if (s.matchedCustomer) continue
+    if (s.matchedCustomer || !s.isCreditSale) continue
     const rawName = (s.raw.customer_mobile_no || "").trim()
     if (!rawName) continue
     const key = rawName.toLowerCase()
@@ -362,7 +411,7 @@ export function buildCustomerStatement(params: {
   const { customer, enrichedSales, payments, fromDate, toDate } = params
 
   const matchedSales = enrichedSales.filter(
-    (s) => s.matchedCustomer?.credit_customer_id === customer.credit_customer_id
+    (s) => s.isCreditSale && s.matchedCustomer?.credit_customer_id === customer.credit_customer_id
   )
   const matchedPays = payments.filter((p) => p.credit_customer_id === customer.credit_customer_id)
 
@@ -500,7 +549,7 @@ export function buildDailyCreditFlow(
   }
 
   for (const s of sales) {
-    if (!s.saleDateIso) continue
+    if (!s.saleDateIso || !s.isCreditSale) continue
     const k = new Date(s.saleDateIso).toISOString().slice(0, 10)
     const pt = getOrInit(k)
     pt.creditIssuedKes += s.amountKes

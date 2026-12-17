@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { printCreditThermalReceipt } from "@/lib/credit-receipt-print"
 
 // ==================== INTERFACES ====================
 interface MpesaTransaction {
@@ -615,7 +616,43 @@ export default function MpesaStatementPage() {
                                                     ) : <span className="text-gray-400 text-sm">-</span>}
                                                 </td>
                                                 <td className="py-4 px-3 text-center">
-                                                    <button className="p-2 hover:bg-blue-100 rounded-lg transition-colors"><Eye className="w-4 h-4 text-gray-400 hover:text-blue-600" /></button>
+                                                    <div className="inline-flex items-center gap-1">
+                                                        <button className="p-2 hover:bg-blue-100 rounded-lg transition-colors"><Eye className="w-4 h-4 text-gray-400 hover:text-blue-600" /></button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const rcpt = tx.mpesa_receipt_number || tx.mpesa_receipt || tx.checkout_request_id.slice(-10)
+                                                                const ok = printCreditThermalReceipt({
+                                                                    receiptNo: rcpt,
+                                                                    saleDateIso: tx.completed_at || tx.created_at,
+                                                                    stationName: tx.station?.station_name || "Main Station",
+                                                                    stationCode: tx.station?.station_code || null,
+                                                                    customerName: tx.account_ref || "M-Pesa Customer",
+                                                                    customerPhone: tx.phone || "—",
+                                                                    taxCategory: "fuel",
+                                                                    pumpName: tx.pump_name || "Forecourt M-Pesa",
+                                                                    fuelName: "Forecourt Fuel Sale",
+                                                                    litersSold: tx.liters_sold || 1,
+                                                                    unitLabel: tx.liters_sold ? "L" : "txn",
+                                                                    qtyPrecision: tx.liters_sold ? 2 : 0,
+                                                                    pricePerLiter: tx.price_per_liter || Number(tx.amount || 0),
+                                                                    totalAmount: Number(tx.amount || 0),
+                                                                    paymentMethod: "mpesa",
+                                                                    mpesaCode: tx.mpesa_receipt_number || tx.mpesa_receipt || rcpt,
+                                                                    paidAmount: Number(tx.amount || 0),
+                                                                    todayDebt: 0,
+                                                                    previousDebt: 0,
+                                                                    totalOutstandingDebt: 0,
+                                                                    attendantName: tx.attendant?.full_name || "M-Pesa POS",
+                                                                })
+                                                                if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
+                                                            }}
+                                                            title="Print 80mm Thermal Receipt"
+                                                            className="p-2 bg-slate-900 hover:bg-emerald-700 text-white rounded-lg transition-colors"
+                                                        >
+                                                            <Printer className="w-4 h-4" />
+                                                        </button>
+                                                    </div>
                                                 </td>
                                             </tr>
                                         ))}

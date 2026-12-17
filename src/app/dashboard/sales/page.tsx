@@ -52,6 +52,10 @@ import {
   type TenderFilterKey,
 } from "@/components/sales/sales-visuals"
 import { SalesMassiveDataGrid } from "@/components/sales/sales-datagrid"
+import {
+  buildReceiptDataFromGeneralSale,
+  printCreditThermalReceipt,
+} from "@/lib/credit-receipt-print"
 
 type ViewSection = "all" | "analytics" | "grid"
 type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
@@ -122,7 +126,7 @@ export default function SalesPage() {
 
     try {
       const [stRes, pmpRes, ftRes, usrRes, shRes, psRes, salesRes, countRes] = await Promise.all([
-        supabase.from("stations").select("station_id, station_name, station_code").eq("is_active", true).order("station_name"),
+        supabase.from("stations").select("*").eq("is_active", true).order("station_name"),
         supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true).order("pump_name"),
         supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true).order("fuel_name"),
         supabase.from("users_new").select("user_id, full_name").eq("is_active", true).order("full_name"),
@@ -809,13 +813,24 @@ export default function SalesPage() {
             activeTender={activeTender}
             onSelectTender={setActiveTender}
             onInspectSale={(s) => setInspectSale(s)}
+            onPrintThermalSale={(s) => {
+              const ok = printCreditThermalReceipt(
+                buildReceiptDataFromGeneralSale(s, stations),
+                { autoPrint: true, widthMm: 80 }
+              )
+              if (!ok) toast.error("Popup Blocked", "Allow popups in your browser to print thermal receipt")
+            }}
           />
         )}
       </div>
 
       {/* Receipt Inspection Modal */}
       {inspectSale && (
-        <SaleReceiptModal sale={inspectSale} onClose={() => setInspectSale(null)} />
+        <SaleReceiptModal
+          sale={inspectSale}
+          stations={stations}
+          onClose={() => setInspectSale(null)}
+        />
       )}
 
       {/* Ultra Record Sale Modal */}

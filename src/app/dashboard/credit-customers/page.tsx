@@ -57,6 +57,7 @@ import {
   CustomerStatementModal,
   PaymentReceiptViewModal,
   printDetailedCreditInvoice,
+  printThermalCreditReceipt,
   ReceivablesHealthAndDebtorsCard,
   ReceiveCreditPaymentModal,
 } from "@/components/credit-sales/credit-visuals"
@@ -1102,12 +1103,19 @@ export default function CreditCustomersPage() {
                 }}
                 onOpenStatement={(cust) => setStatementCustomer(cust)}
                 onViewSaleInvoice={(sale) => setInvoiceSale(sale)}
+                onPrintSaleThermalDirect={(sale) => {
+                  const cust = sale.matchedCustomer || null
+                  const acc = cust
+                    ? ledgerSummary.accounts.find((a) => a.customer.credit_customer_id === cust.credit_customer_id)
+                    : null
+                  printThermalCreditReceipt(sale, acc, stations)
+                }}
                 onPrintSaleInvoiceDirect={(sale) => {
                   const cust = sale.matchedCustomer || null
                   const acc = cust
                     ? ledgerSummary.accounts.find((a) => a.customer.credit_customer_id === cust.credit_customer_id)
                     : null
-                  printDetailedCreditInvoice(sale, acc)
+                  printDetailedCreditInvoice(sale, acc, stations)
                 }}
                 onRegisterDebtor={handleRegisterDebtor}
                 onViewPaymentReceipt={(p) => {
@@ -1174,6 +1182,7 @@ export default function CreditCustomersPage() {
       {invoiceSale && (
         <CreditSaleInvoiceModal
           sale={invoiceSale}
+          stations={stations}
           account={
             invoiceSale.matchedCustomer
               ? ledgerSummary.accounts.find(

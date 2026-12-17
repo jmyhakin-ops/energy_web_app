@@ -23,6 +23,11 @@ import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, formatExactPrice } from "@/lib/utils"
 import {
+  buildReceiptDataFromGeneralSale,
+  printCreditThermalReceipt,
+} from "@/lib/credit-receipt-print"
+import { computeInclusiveVat, isVatEnabledForCategory, loadTaxConfig } from "@/lib/tax-settings"
+import {
   PAYMENT_BADGE_MAP,
   type EnrichedSale,
   type DailySalesPoint,
@@ -372,12 +377,16 @@ export function TenderAndMixCard({
 
 export function SaleReceiptModal({
   sale,
+  stations,
   onClose,
 }: {
   sale: EnrichedSale
+  stations?: StationOption[]
   onClose: () => void
 }) {
   const badge = PAYMENT_BADGE_MAP[sale.paymentType]
+  const taxCfg = useMemo(() => loadTaxConfig(), [])
+  const vat = computeInclusiveVat(sale.amountKes, isVatEnabledForCategory("fuel", taxCfg), taxCfg.vatRatePct)
   return (
     <UltraModalShell
       open
@@ -394,9 +403,25 @@ export function SaleReceiptModal({
       }
       footer={
         <div className="flex items-center justify-between gap-2">
-          <Button type="button" variant="outline" onClick={() => window.print()} className="rounded-xl">
-            <Printer className="w-4 h-4" /> Print
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white"
+              onClick={() => {
+                const ok = printCreditThermalReceipt(
+                  buildReceiptDataFromGeneralSale(sale, stations),
+                  { autoPrint: true, widthMm: 80 }
+                )
+                if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
+              }}
+            >
+              <Printer className="w-4 h-4 text-emerald-400" /> Print Thermal (80mm)
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => window.print()} className="rounded-xl">
+              Quick Print
+            </Button>
+          </div>
           <Button type="button" variant="aurora" onClick={onClose} className="rounded-xl">
             Done
           </Button>
@@ -449,6 +474,16 @@ export function SaleReceiptModal({
               {sale.mpesaCode || sale.raw.checkout_request_id || "—"}
             </p>
           </div>
+          {vat.isVatApplied && (
+            <div className="col-span-2 p-3 rounded-xl bg-blue-50/70 border border-blue-200 flex items-center justify-between">
+              <span className="font-bold text-blue-900">
+                Taxable Base: <span className="font-mono">{formatCurrency(vat.netAmount)}</span>
+              </span>
+              <span className="font-black text-blue-800">
+                VAT ({vat.vatRatePct}% Incl.): <span className="font-mono">{formatCurrency(vat.vatAmount)}</span>
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </UltraModalShell>

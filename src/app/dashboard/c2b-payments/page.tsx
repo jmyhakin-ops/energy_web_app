@@ -85,6 +85,10 @@ import {
   C2BMassiveDataGrid,
   type C2BStatusTab,
 } from "@/components/c2b-payments/c2b-datagrid"
+import {
+  buildReceiptDataFromC2B,
+  printCreditThermalReceipt,
+} from "@/lib/credit-receipt-print"
 
 type DatePreset = "today" | "since_yesterday" | "7d" | "30d" | "all"
 type ViewSection = "all" | "charts" | "grid"
@@ -1735,6 +1739,13 @@ export default function C2BPaymentsPage() {
             linkedCount={stats.linkedCount}
             apkVisibilitySeconds={creditorSettings.apkC2bVisibilitySeconds}
             onInspectTxn={setInspectTxn}
+            onPrintThermalTxn={(txn) => {
+              const ok = printCreditThermalReceipt(
+                buildReceiptDataFromC2B(txn, stations),
+                { autoPrint: true, widthMm: 80 }
+              )
+              if (!ok) toast.error("Popup Blocked", "Allow popups in your browser to print thermal receipt")
+            }}
             onOpenBulkLink={(selected) => setBulkLinkTxns(selected)}
             onExportExcel={(rows, q) => exportToExcel(rows, q)}
             onExportPdf={(rows, q) => exportToPdfOrPrint(rows, q, true)}

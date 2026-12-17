@@ -37,6 +37,12 @@ import {
   printCustomerStatementA4,
 } from "@/lib/credit-customers-export"
 import {
+  buildReceiptDataFromSale,
+  printCreditA5Invoice,
+  printCreditThermalReceipt,
+  resolveReceiptVat,
+} from "@/lib/credit-receipt-print"
+import {
   buildCustomerStatement,
   type DailyCreditFlowPoint,
   type EnrichedCreditAccount,
@@ -1417,201 +1423,86 @@ export function CustomerStatementModal({
   )
 }
 
-// ==================== 6. DETAILED CREDIT SALE INVOICE PRINT & MODAL ====================
+// ==================== 6. SUPER-PREMIUM THERMAL RECEIPT + A5 INVOICE MODAL ====================
 
-function escHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
-}
+import type { StationMeta } from "./credit-intelligence"
 
 /**
- * Open a clean A4 printable detailed Credit Fuel Dispatch Tax/Account Invoice window.
+ * Open a Super-Premium A5 Printable Detailed Fuel Receipt / Invoice window.
  */
 export function printDetailedCreditInvoice(
   sale: EnrichedCreditSale,
-  account?: EnrichedCreditAccount | null
+  account?: EnrichedCreditAccount | null,
+  stations?: StationMeta[]
 ) {
-  const invoiceNo = `INV-${sale.receiptNo}`
-  const cust = sale.matchedCustomer || account?.customer || null
-  const acctBal = account ? account.effectiveBalance : Number(cust?.outstanding_balance || 0)
-  const creditLimit = Number(cust?.credit_limit || 0)
-  const unitRateStr = sale.exactRate > 0 ? `${formatExactPrice(sale.exactRate)}/L` : "Standard Rate"
-  const issuedStr = formatDateTime(sale.saleDateIso)
-  const printedStr = new Date().toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })
-
-  const win = window.open("", "_blank", "width=920,height=1040")
-  if (!win) {
-    toast.error("Popup Blocked", "Allow popups in your browser to print credit sale invoice")
-    return
+  const data = buildReceiptDataFromSale(sale, account, stations)
+  const opened = printCreditA5Invoice(data, { autoPrint: true, paperSize: "A5" })
+  if (!opened) {
+    toast.error("Popup Blocked", "Allow popups in your browser to print A5 invoice")
   }
+}
 
-  win.document.open()
-  win.document.write(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>Credit Invoice ${escHtml(invoiceNo)} · ${escHtml(sale.displayCustomerName)}</title>
-  <style>
-    @page { size: A4; margin: 14mm; }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', 'Segoe UI', Arial, sans-serif; }
-    body { background: #f1f5f9; padding: 24px; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .sheet { max-width: 780px; margin: 0 auto; background: #fff; border-radius: 18px; border: 1px solid #cbd5e1; overflow: hidden; box-shadow: 0 20px 50px rgba(15,23,42,0.12); }
-    .banner { background: linear-gradient(135deg, #071b45 0%, #5b21b6 55%, #059669 100%); color: #fff; padding: 26px 30px; display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
-    .brand h1 { font-size: 21px; font-weight: 900; letter-spacing: 0.04em; }
-    .brand p { font-size: 11px; color: #cbd5e1; margin-top: 4px; }
-    .inv-meta { text-align: right; }
-    .inv-badge { display: inline-block; background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.3); padding: 4px 12px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: 0.08em; margin-bottom: 8px; }
-    .inv-num { font-size: 20px; font-weight: 900; font-family: monospace; }
-    .inv-date { font-size: 11px; color: #e2e8f0; margin-top: 3px; }
-    .body { padding: 26px 30px; }
-    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 22px; }
-    .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 16px; }
-    .box h4 { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; margin-bottom: 8px; font-weight: 800; }
-    .box .name { font-size: 15px; font-weight: 900; color: #0f172a; margin-bottom: 4px; }
-    .kv { font-size: 11.5px; color: #334155; line-height: 1.65; }
-    .kv strong { color: #0f172a; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 22px; border-radius: 12px; overflow: hidden; border: 1px solid #cbd5e1; }
-    thead tr { background: #0f172a; color: #fff; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
-    th, td { padding: 11px 14px; font-size: 12px; border-bottom: 1px solid #e2e8f0; }
-    td.num, th.num { text-align: right; font-family: monospace; }
-    .item-name { font-weight: 800; color: #0f172a; }
-    .item-sub { font-size: 10.5px; color: #64748b; margin-top: 2px; }
-    .summary-wrap { display: grid; grid-template-columns: 1.2fr 1fr; gap: 18px; margin-bottom: 26px; align-items: stretch; }
-    .terms { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 14px 16px; font-size: 11px; color: #1e3a8a; line-height: 1.6; }
-    .terms h5 { font-size: 10px; font-weight: 900; text-transform: uppercase; margin-bottom: 5px; color: #1d4ed8; }
-    .totals { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px 16px; }
-    .tot-row { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px dashed #cbd5e1; }
-    .tot-row.grand { border-bottom: none; padding-top: 10px; font-size: 16px; font-weight: 900; color: #5b21b6; }
-    .tot-row.bal { border-bottom: none; font-size: 12px; font-weight: 800; color: #be123c; padding-top: 6px; }
-    .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; margin-top: 28px; padding-top: 14px; }
-    .sig-line { border-top: 1px solid #64748b; padding-top: 6px; font-size: 11px; color: #475569; font-weight: 600; }
-    .foot { background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 12px 30px; display: flex; justify-content: space-between; font-size: 10px; color: #64748b; }
-    @media print { body { background: #fff; padding: 0; } .sheet { box-shadow: none; border: none; } }
-  </style>
-</head>
-<body>
-  <div class="sheet">
-    <div class="banner">
-      <div class="brand">
-        <h1>ALPHA ENERGY LIMITED</h1>
-        <p>Multi-Station Forecourt Petroleum &amp; Fleet Credit Supply</p>
-        <p>Station: ${escHtml(sale.stationName)} · Pump: ${escHtml(sale.pumpName)}</p>
-      </div>
-      <div class="inv-meta">
-        <div class="inv-badge">CREDIT FUEL INVOICE</div>
-        <div class="inv-num">${escHtml(invoiceNo)}</div>
-        <div class="inv-date">Dispatch Date: ${escHtml(issuedStr)}</div>
-      </div>
-    </div>
-
-    <div class="body">
-      <div class="grid2">
-        <div class="box">
-          <h4>Bill To · Credit Customer</h4>
-          <div class="name">${escHtml(sale.displayCustomerName)}</div>
-          <div class="kv">
-            <div><strong>Phone:</strong> ${escHtml(sale.displayPhone)}</div>
-            ${cust?.email ? `<div><strong>Email:</strong> ${escHtml(cust.email)}</div>` : ""}
-            ${cust?.address ? `<div><strong>Address:</strong> ${escHtml(cust.address)}</div>` : ""}
-            <div><strong>Status:</strong> ${sale.isRegisteredAccount ? "Registered Credit Account" : "POS Credit Dispatch"}</div>
-            ${creditLimit > 0 ? `<div><strong>Credit Limit:</strong> ${escHtml(formatCurrency(creditLimit))}</div>` : ""}
-          </div>
-        </div>
-        <div class="box">
-          <h4>Forecourt Dispatch Telemetry</h4>
-          <div class="kv">
-            <div><strong>POS Receipt Ref:</strong> ${escHtml(sale.receiptNo)}</div>
-            <div><strong>Station:</strong> ${escHtml(sale.stationName)}</div>
-            <div><strong>Dispenser Nozzle:</strong> ${escHtml(sale.pumpName)}</div>
-            <div><strong>Fuel Attendant:</strong> ${escHtml(sale.attendantName)}</div>
-            <div><strong>Shift Session:</strong> ${sale.raw.pump_shift_id ? `#${sale.raw.pump_shift_id}` : "—"}</div>
-            <div><strong>Settlement Mode:</strong> ON CREDIT</div>
-          </div>
-        </div>
-      </div>
-
-      <table>
-        <thead>
-          <tr>
-            <th style="width:8%">#</th>
-            <th style="width:42%">Fuel Description</th>
-            <th class="num" style="width:16%">Qty (Liters)</th>
-            <th class="num" style="width:17%">Unit Rate</th>
-            <th class="num" style="width:17%">Amount (KES)</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>1</td>
-            <td>
-              <div class="item-name">${escHtml(sale.fuelName)} · Automotive Fuel</div>
-              <div class="item-sub">Dispensed via ${escHtml(sale.pumpName)} at ${escHtml(sale.stationName)} · Ticket ${escHtml(sale.receiptNo)}</div>
-            </td>
-            <td class="num">${sale.litersSold.toFixed(2)} L</td>
-            <td class="num">${escHtml(unitRateStr)}</td>
-            <td class="num" style="font-weight:900">${escHtml(formatCurrency(sale.amountKes))}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="summary-wrap">
-        <div class="terms">
-          <h5>Settlement &amp; Remittance Instructions</h5>
-          <p>Goods supplied on approved credit terms. Please quote <strong>${escHtml(invoiceNo)}</strong> or customer account name when settling via <strong>M-Pesa, Bank EFT/RTGS, Cheque, or Office Cash</strong>.</p>
-        </div>
-        <div class="totals">
-          <div class="tot-row"><span>Invoice Subtotal</span><span style="font-family:monospace;font-weight:700">${escHtml(formatCurrency(sale.amountKes))}</span></div>
-          <div class="tot-row"><span>Tax / Statutory</span><span style="font-family:monospace">Included in pump rate</span></div>
-          <div class="tot-row grand"><span>INVOICE TOTAL</span><span style="font-family:monospace">${escHtml(formatCurrency(sale.amountKes))}</span></div>
-          ${sale.isRegisteredAccount ? `<div class="tot-row bal"><span>Account Total Balance Due</span><span style="font-family:monospace">${escHtml(formatCurrency(acctBal))}</span></div>` : ""}
-        </div>
-      </div>
-
-      <div class="sigs">
-        <div><div class="sig-line">Authorized Signature / Station Manager (${escHtml(sale.attendantName)})</div></div>
-        <div><div class="sig-line">Received By / Driver Name, ID &amp; Vehicle Reg</div></div>
-      </div>
-    </div>
-
-    <div class="foot">
-      <span>Alpha Energy Credit Billing &amp; Forecourt Control</span>
-      <span>Printed: ${escHtml(printedStr)}</span>
-    </div>
-  </div>
-  <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
-</body>
-</html>`)
-  win.document.close()
+export function printThermalCreditReceipt(
+  sale: EnrichedCreditSale,
+  account?: EnrichedCreditAccount | null,
+  stations?: StationMeta[],
+  widthMm: 80 | 58 = 80
+) {
+  const data = buildReceiptDataFromSale(sale, account, stations)
+  const opened = printCreditThermalReceipt(data, { autoPrint: true, widthMm })
+  if (!opened) {
+    toast.error("Popup Blocked", "Allow popups in your browser to print thermal receipt")
+  }
 }
 
 export function CreditSaleInvoiceModal({
   sale,
   account,
+  stations,
   onReceivePayment,
   onOpenStatement,
   onClose,
 }: {
   sale: EnrichedCreditSale
   account?: EnrichedCreditAccount | null
+  stations?: StationMeta[]
   onReceivePayment: (c: CreditCustomerRow) => void
   onOpenStatement: (c: CreditCustomerRow) => void
   onClose: () => void
 }) {
-  const invoiceNo = `INV-${sale.receiptNo}`
+  const [previewMode, setPreviewMode] = useState<"thermal" | "a5">("thermal")
+  const [rollWidth, setRollWidth] = useState<80 | 58>(80)
+
+  const doc = useMemo(
+    () => buildReceiptDataFromSale(sale, account, stations),
+    [sale, account, stations]
+  )
+  const { breakdown: vatInfo, kraPin } = useMemo(() => resolveReceiptVat(doc), [doc])
+  const invoiceNo = doc.invoiceNo || `INV-${sale.receiptNo}`
   const cust = sale.matchedCustomer || account?.customer || null
-  const acctBal = account ? account.effectiveBalance : Number(cust?.outstanding_balance || 0)
+  const isCredit = doc.paymentMethod === "credit"
+  const docHeading = isCredit ? "CREDIT SALE RECEIPT" : "SALES RECEIPT"
+  const tenderUpper =
+    doc.paymentMethod === "mpesa"
+      ? "M-PESA"
+      : doc.paymentMethod === "card"
+      ? "VISA / CARD"
+      : doc.paymentMethod === "cash"
+      ? "CASH"
+      : "CREDIT ACCOUNT"
 
   return (
     <UltraModalShell
       open
       onClose={onClose}
-      maxWidth="max-w-2xl"
+      maxWidth="max-w-3xl"
       gradient="linear-gradient(135deg, #071b45 0%, #5b21b6 55%, #059669 100%)"
       icon={<ReceiptText className="w-5 h-5 text-emerald-200" />}
-      title={`Detailed Credit Fuel Invoice · ${invoiceNo}`}
-      subtitle={`${sale.displayCustomerName} · ${sale.stationName} (${sale.pumpName}) · ${formatDateTime(sale.saleDateIso)}`}
+      title={`${docHeading} & A5 Invoice · ${doc.receiptNo}`}
+      subtitle={`Sold To: ${doc.customerName} · ${doc.stationName} (${doc.pumpName}) · ${formatDateTime(doc.saleDateIso)}`}
       badge={
         <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-black">
-          CREDIT DISPATCH
+          {isCredit ? "CREDIT DISPATCH" : tenderUpper}
         </span>
       }
       footer={
@@ -1645,80 +1536,362 @@ export function CreditSaleInvoiceModal({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Close
             </Button>
             <Button
               type="button"
+              size="sm"
+              className="bg-slate-900 hover:bg-slate-800 text-white"
+              onClick={() => printCreditThermalReceipt(doc, { autoPrint: true, widthMm: rollWidth })}
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" /> Print Thermal ({rollWidth}mm)
+            </Button>
+            <Button
+              type="button"
               variant="aurora"
               size="sm"
-              onClick={() => printDetailedCreditInvoice(sale, account)}
+              onClick={() => printCreditA5Invoice(doc, { autoPrint: true, paperSize: "A5" })}
             >
-              <Printer className="w-4 h-4" /> Print Detailed Invoice
+              <ReceiptText className="w-3.5 h-3.5" /> Print A5 Invoice
             </Button>
           </div>
         </div>
       }
     >
-      <div className="p-5 sm:p-6 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-1">
-            <p className="text-[10px] font-black uppercase text-purple-600">Bill To · Customer Account</p>
-            <p className="text-sm font-black text-slate-900">{sale.displayCustomerName}</p>
-            <p className="text-slate-600 font-mono">Phone: {sale.displayPhone}</p>
-            {cust?.address && <p className="text-slate-500">{cust.address}</p>}
-            {cust && (
-              <p className="text-[11px] font-bold text-rose-700 pt-1">
-                Total Account Balance Due: <span className="font-mono">{formatCurrency(acctBal)}</span>
+      <div className="p-4 sm:p-5 space-y-4">
+        {/* Top Switcher Bar: Super Thermal Receipt ON TOP OF A5 Invoice */}
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-2xl bg-slate-100 border border-slate-200">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPreviewMode("thermal")}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                previewMode === "thermal"
+                  ? "bg-slate-900 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" />
+              Thermal Receipt ({rollWidth}mm)
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewMode("a5")}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                previewMode === "a5"
+                  ? "bg-purple-700 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              A5 Commercial Invoice
+            </button>
+          </div>
+
+          {previewMode === "thermal" && (
+            <div className="flex items-center gap-1">
+              {([80, 58] as const).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => setRollWidth(w)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    rollWidth === w ? "bg-purple-700 text-white" : "bg-white text-slate-600 border border-slate-200"
+                  }`}
+                >
+                  {w}mm
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {previewMode === "thermal" ? (
+          /* LIVE REALISTIC THERMAL RECEIPT PREVIEW */
+          <div className="flex justify-center py-2 px-2 bg-slate-200/70 rounded-2xl border border-slate-200">
+            <div
+              style={{ width: rollWidth === 58 ? 255 : 335 }}
+              className="bg-white text-slate-950 font-mono text-[11px] border-t-4 border-slate-950 shadow-xl p-4 space-y-2.5 max-w-full"
+            >
+              {/* Company & Station Header */}
+              <div className="text-center space-y-0.5">
+                <span className="inline-block border-2 border-slate-950 px-2 py-0.5 text-[9px] font-black tracking-widest">
+                  FORECOURT POS
+                </span>
+                <p className="text-[13px] font-black uppercase leading-tight pt-1">{doc.stationName}</p>
+                <p className="text-[10px] text-slate-700 leading-tight">
+                  {doc.companyName} {doc.stationCode ? `(${doc.stationCode})` : ""}
+                </p>
+                {doc.stationAddress && <p className="text-[9.5px] text-slate-600">{doc.stationAddress}</p>}
+                {(doc.stationPhone || doc.stationTill || kraPin) && (
+                  <p className="text-[9.5px] text-slate-700 font-bold">
+                    {doc.stationPhone ? `TEL: ${doc.stationPhone}` : ""}
+                    {doc.stationPhone && doc.stationTill ? " · " : ""}
+                    {doc.stationTill ? `TILL: ${doc.stationTill}` : ""}
+                    {kraPin ? ` · PIN: ${kraPin}` : ""}
+                  </p>
+                )}
+              </div>
+
+              <div className="border-t-2 border-dashed border-slate-900" />
+
+              {/* Conditional Document Banner */}
+              <div className="bg-slate-950 text-white text-center py-1.5 px-2">
+                <p className="text-[12px] font-black tracking-wider">{docHeading}</p>
+                <p className="text-[9px] font-bold tracking-wide opacity-90">
+                  {doc.paymentMethod === "mpesa"
+                    ? "PAID VIA M-PESA"
+                    : doc.paymentMethod === "card"
+                    ? "PAID VIA VISA / CARD"
+                    : doc.paymentMethod === "cash"
+                    ? "PAID VIA CASH"
+                    : doc.paidAmount > 0
+                    ? "CREDIT + PARTIAL DEPOSIT"
+                    : "CUSTOMER CREDIT DISPATCH"}
+                </p>
+              </div>
+
+              {/* Sold To Box */}
+              <div className="border border-slate-900 bg-slate-50 p-2 space-y-0.5">
+                <p className="text-[8.5px] font-bold uppercase text-slate-500">SOLD TO CUSTOMER:</p>
+                <p className="text-[12px] font-black uppercase text-slate-950">{doc.customerName}</p>
+                <p className="text-[9.5px] font-bold text-slate-700">TEL: {doc.customerPhone || "N/A"}</p>
+              </div>
+
+              {/* Metadata */}
+              <div className="space-y-0.5 text-[10px]">
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Receipt:</span>
+                  <span className="font-black">{doc.receiptNo}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Date:</span>
+                  <span className="font-bold">{formatDateTime(doc.saleDateIso)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Pump:</span>
+                  <span className="font-bold">{doc.pumpName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Attendant:</span>
+                  <span className="font-bold">{doc.attendantName}</span>
+                </div>
+              </div>
+
+              {/* Line Item */}
+              <div className="border-y border-slate-900 py-1.5 text-[10px]">
+                <div className="flex justify-between font-black text-[9px] uppercase border-b border-dashed border-slate-400 pb-1 mb-1">
+                  <span>Item</span>
+                  <span>Qty x Rate</span>
+                  <span>Total</span>
+                </div>
+                <div className="flex justify-between items-start gap-1">
+                  <span className="font-bold">{doc.fuelName}</span>
+                  <span>
+                    {doc.litersSold.toFixed(2)}L × {doc.pricePerLiter > 0 ? formatExactPrice(doc.pricePerLiter) : "—"}
+                  </span>
+                  <span className="font-black">{formatCurrency(doc.totalAmount)}</span>
+                </div>
+              </div>
+
+              {/* VAT 16% Inclusive Breakdown */}
+              {vatInfo.isVatApplied && (
+                <div className="border-b border-dashed border-slate-900 pb-1.5 space-y-0.5 text-[9.5px]">
+                  <div className="flex justify-between">
+                    <span>Taxable Amt (Excl. VAT):</span>
+                    <span className="font-bold">{formatCurrency(vatInfo.netAmount)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>VAT ({vatInfo.vatRatePct}% Inclusive):</span>
+                    <span className="font-bold">{formatCurrency(vatInfo.vatAmount)}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Tender & Conditional Debt Summary */}
+              {doc.paymentMethod === "mpesa" && (
+                <div className="border border-dashed border-slate-900 bg-slate-100 p-1.5 text-center">
+                  <p className="text-[8.5px] font-bold">M-PESA CONFIRMATION CODE</p>
+                  <p className="text-[12px] font-black tracking-wider">{doc.mpesaCode || "VERIFIED COUNTER"}</p>
+                </div>
+              )}
+
+              {vatInfo.isVatApplied && (
+              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-blue-900">
+                  Taxable Amt (Excl. VAT): <span className="font-mono">{formatCurrency(vatInfo.netAmount)}</span>
+                </span>
+                <span className="font-bold text-blue-800">
+                  VAT ({vatInfo.vatRatePct}% Inclusive): <span className="font-mono">{formatCurrency(vatInfo.vatAmount)}</span>
+                </span>
+                <span className="font-black text-slate-900">
+                  Gross (VAT Incl.): <span className="font-mono">{formatCurrency(vatInfo.grossAmount)}</span>
+                </span>
+              </div>
+            )}
+
+            {isCredit ? (
+                <div className="border-2 border-slate-900 bg-slate-50 p-2 space-y-1 text-[10px]">
+                  <p className="text-center text-[9px] font-black border-b border-dashed border-slate-800 pb-1">
+                    DEBT &amp; SETTLEMENT SUMMARY
+                  </p>
+                  <div className="flex justify-between">
+                    <span>Previous Debt B/F:</span>
+                    <span className="font-bold">{formatCurrency(doc.previousDebt)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Sale Total Today:</span>
+                    <span className="font-bold">{formatCurrency(doc.totalAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-800">
+                    <span>Paid Amount:</span>
+                    <span className="font-black">{formatCurrency(doc.paidAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-amber-900">
+                    <span>Today&apos;s Debt:</span>
+                    <span className="font-black">{formatCurrency(doc.todayDebt)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-slate-900 pt-1 text-[11px] font-black">
+                    <span>TOTAL OUTSTANDING:</span>
+                    <span>{formatCurrency(doc.totalOutstandingDebt)}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <div className="flex justify-between border-y border-slate-900 py-1 font-black text-[11.5px]">
+                    <span>PAID ({tenderUpper}):</span>
+                    <span>{formatCurrency(doc.paidAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-[10px]">
+                    <span>Receipt Balance:</span>
+                    <span className="font-black">KES 0.00 (SETTLED)</span>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-center text-[9px] text-slate-600 pt-1 border-t border-dashed border-slate-400">
+                Thank you for fueling with {doc.stationName}!
               </p>
+            </div>
+          </div>
+        ) : (
+          /* LIVE A5 COMMERCIAL INVOICE PREVIEW */
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-1">
+                <p className="text-[10px] font-black uppercase text-purple-600">Sold To · Customer Account</p>
+                <p className="text-sm font-black text-slate-900">{doc.customerName}</p>
+                <p className="text-slate-600 font-mono">Phone: {doc.customerPhone}</p>
+                {doc.customerAddress && <p className="text-slate-500">{doc.customerAddress}</p>}
+                {vatInfo.isVatApplied && (
+              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-blue-900">
+                  Taxable Amt (Excl. VAT): <span className="font-mono">{formatCurrency(vatInfo.netAmount)}</span>
+                </span>
+                <span className="font-bold text-blue-800">
+                  VAT ({vatInfo.vatRatePct}% Inclusive): <span className="font-mono">{formatCurrency(vatInfo.vatAmount)}</span>
+                </span>
+                <span className="font-black text-slate-900">
+                  Gross (VAT Incl.): <span className="font-mono">{formatCurrency(vatInfo.grossAmount)}</span>
+                </span>
+              </div>
+            )}
+
+            {isCredit ? (
+                  <p className="text-[11px] font-bold text-rose-700 pt-1">
+                    Total Outstanding Debt: <span className="font-mono">{formatCurrency(doc.totalOutstandingDebt)}</span>
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-bold text-emerald-700 pt-1">
+                    Settled via {tenderUpper} {doc.mpesaCode ? `· Code: ${doc.mpesaCode}` : ""}
+                  </p>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-1">
+                <p className="text-[10px] font-black uppercase text-blue-600">Forecourt &amp; Company Details</p>
+                <p className="font-bold text-slate-900">{doc.stationName} · {doc.pumpName}</p>
+                <p className="text-slate-600">Attendant: <span className="font-semibold text-slate-800">{doc.attendantName}</span></p>
+                <p className="text-slate-600 font-mono">Invoice: {invoiceNo} · Receipt: {doc.receiptNo}</p>
+                <p className="text-slate-500">{formatDateTime(doc.saleDateIso)}</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-900 text-white text-[10px] font-black uppercase">
+                    <th className="py-2.5 px-3.5 text-left">Fuel Product</th>
+                    <th className="py-2.5 px-3.5 text-right">Dispensed Qty</th>
+                    <th className="py-2.5 px-3.5 text-right">Exact Unit Rate</th>
+                    <th className="py-2.5 px-3.5 text-right">Line Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="py-3.5 px-3.5">
+                      <p className="font-black text-slate-900">{doc.fuelName}</p>
+                      <p className="text-[10.5px] text-slate-500">{isCredit ? "Credit Fuel Dispatch" : `${tenderUpper} Fuel Sale`}</p>
+                    </td>
+                    <td className="py-3.5 px-3.5 text-right font-mono font-bold text-cyan-700">
+                      {doc.litersSold.toFixed(2)} L
+                    </td>
+                    <td className="py-3.5 px-3.5 text-right font-mono font-semibold text-slate-700">
+                      {doc.pricePerLiter > 0 ? `${formatExactPrice(doc.pricePerLiter)}/L` : "—"}
+                    </td>
+                    <td className="py-3.5 px-3.5 text-right font-mono font-black text-purple-800 text-sm">
+                      {formatCurrency(doc.totalAmount)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {vatInfo.isVatApplied && (
+              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-blue-900">
+                  Taxable Amt (Excl. VAT): <span className="font-mono">{formatCurrency(vatInfo.netAmount)}</span>
+                </span>
+                <span className="font-bold text-blue-800">
+                  VAT ({vatInfo.vatRatePct}% Inclusive): <span className="font-mono">{formatCurrency(vatInfo.vatAmount)}</span>
+                </span>
+                <span className="font-black text-slate-900">
+                  Gross (VAT Incl.): <span className="font-mono">{formatCurrency(vatInfo.grossAmount)}</span>
+                </span>
+              </div>
+            )}
+
+            {isCredit ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <p className="text-[9.5px] font-bold uppercase text-slate-400">Previous Debt</p>
+                  <p className="font-mono font-black text-slate-800">{formatCurrency(doc.previousDebt)}</p>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <p className="text-[9.5px] font-bold uppercase text-emerald-700">Paid Now</p>
+                  <p className="font-mono font-black text-emerald-800">{formatCurrency(doc.paidAmount)}</p>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                  <p className="text-[9.5px] font-bold uppercase text-amber-700">Today&apos;s Debt</p>
+                  <p className="font-mono font-black text-amber-900">{formatCurrency(doc.todayDebt)}</p>
+                </div>
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200">
+                  <p className="text-[9.5px] font-bold uppercase text-rose-700">Total Outstanding</p>
+                  <p className="font-mono font-black text-rose-800">{formatCurrency(doc.totalOutstandingDebt)}</p>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold">
+                  Settled in Full via {tenderUpper} {doc.mpesaCode ? `(M-Pesa Code: ${doc.mpesaCode})` : ""}
+                </span>
+                <span className="font-black font-mono text-sm">Paid: {formatCurrency(doc.paidAmount)} · Bal: KES 0.00</span>
+              </div>
             )}
           </div>
-
-          <div className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-1">
-            <p className="text-[10px] font-black uppercase text-blue-600">Forecourt Dispatch Telemetry</p>
-            <p className="font-bold text-slate-900">{sale.stationName} · {sale.pumpName}</p>
-            <p className="text-slate-600">Attendant: <span className="font-semibold text-slate-800">{sale.attendantName}</span></p>
-            <p className="text-slate-600 font-mono">Receipt: {sale.receiptNo} {sale.raw.pump_shift_id ? `· Shift #${sale.raw.pump_shift_id}` : ""}</p>
-            <p className="text-slate-500">{formatDateTime(sale.saleDateIso)}</p>
-          </div>
-        </div>
-
-        {/* Itemized Line Table */}
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="bg-slate-900 text-white text-[10px] font-black uppercase">
-                <th className="py-2.5 px-3.5 text-left">Fuel Product</th>
-                <th className="py-2.5 px-3.5 text-right">Dispensed Qty</th>
-                <th className="py-2.5 px-3.5 text-right">Exact Unit Rate</th>
-                <th className="py-2.5 px-3.5 text-right">Line Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td className="py-3.5 px-3.5">
-                  <p className="font-black text-slate-900">{sale.fuelName}</p>
-                  <p className="text-[10.5px] text-slate-500">Approved Credit Fuel Dispatch</p>
-                </td>
-                <td className="py-3.5 px-3.5 text-right font-mono font-bold text-cyan-700">
-                  {sale.litersSold.toFixed(2)} L
-                </td>
-                <td className="py-3.5 px-3.5 text-right font-mono font-semibold text-slate-700">
-                  {sale.exactRate > 0 ? `${formatExactPrice(sale.exactRate)}/L` : "—"}
-                </td>
-                <td className="py-3.5 px-3.5 text-right font-mono font-black text-purple-800 text-sm">
-                  {formatCurrency(sale.amountKes)}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div className="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs text-purple-900 flex items-center justify-between">
-          <span className="font-bold">Invoice Reference: <span className="font-mono">{invoiceNo}</span></span>
-          <span className="font-black font-mono text-sm">Total Due: {formatCurrency(sale.amountKes)}</span>
-        </div>
+        )}
       </div>
     </UltraModalShell>
   )

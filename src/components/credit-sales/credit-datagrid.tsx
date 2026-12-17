@@ -43,6 +43,7 @@ export function CreditMassiveDataGrid({
   onReceivePayment,
   onOpenStatement,
   onViewSaleInvoice,
+  onPrintSaleThermalDirect,
   onPrintSaleInvoiceDirect,
   onRegisterDebtor,
   onViewPaymentReceipt,
@@ -59,6 +60,7 @@ export function CreditMassiveDataGrid({
   onReceivePayment: (customer: CreditCustomerRow) => void
   onOpenStatement: (customer: CreditCustomerRow) => void
   onViewSaleInvoice: (sale: EnrichedCreditSale) => void
+  onPrintSaleThermalDirect: (sale: EnrichedCreditSale) => void
   onPrintSaleInvoiceDirect: (sale: EnrichedCreditSale) => void
   onRegisterDebtor: (d: UnregisteredDebtorSummary) => Promise<void>
   onViewPaymentReceipt: (p: CreditPaymentRow) => void
@@ -371,7 +373,26 @@ export function CreditMassiveDataGrid({
                         </td>
 
                         <td className={`${pad} text-right font-mono bg-rose-50/15 whitespace-nowrap`}>
-                          <span className="text-sm font-black text-rose-700">{formatCurrency(row.amountKes)}</span>
+                          <div className="space-y-0.5">
+                            <span className={`text-sm font-black ${row.isCreditSale ? "text-rose-700" : "text-emerald-700"}`}>
+                              {formatCurrency(row.amountKes)}
+                            </span>
+                            <div className="flex justify-end gap-1 text-[9.5px] font-bold">
+                              {row.isCreditSale ? (
+                                row.paidNowKes > 0 ? (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                                    Paid {formatCurrency(row.paidNowKes)} · Debt {formatCurrency(row.todayDebtKes)}
+                                  </span>
+                                ) : (
+                                  <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-800">ON CREDIT</span>
+                                )
+                              ) : (
+                                <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 uppercase">
+                                  {row.paymentMethod}{row.mpesaCode ? ` · ${row.mpesaCode}` : ""}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </td>
 
                         <td className={`${pad} text-center bg-emerald-50/15 whitespace-nowrap`}>
@@ -380,17 +401,25 @@ export function CreditMassiveDataGrid({
                               type="button"
                               onClick={() => onViewSaleInvoice(row)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[10px] font-extrabold transition"
-                              title="Preview Detailed Credit Invoice"
+                              title="Preview Thermal Receipt & A5 Invoice"
                             >
-                              <FileText className="w-3 h-3" /> Inv
+                              <Eye className="w-3 h-3" /> View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPrintSaleThermalDirect(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-900 hover:bg-emerald-700 text-white text-[10px] font-extrabold transition shadow-xs"
+                              title="Quick Print 80mm Thermal Receipt"
+                            >
+                              <Receipt className="w-3 h-3 text-emerald-300" /> Thermal
                             </button>
                             <button
                               type="button"
                               onClick={() => onPrintSaleInvoiceDirect(row)}
-                              className="p-1.5 rounded-full bg-slate-900 hover:bg-purple-700 text-white transition shadow-xs"
-                              title="Quick Print Detailed Credit Invoice"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-purple-700 hover:bg-purple-800 text-white text-[10px] font-extrabold transition shadow-xs"
+                              title="Print Super A5 Invoice"
                             >
-                              <Printer className="w-3 h-3" />
+                              <Printer className="w-3 h-3" /> A5
                             </button>
                             {cust ? (
                               <>

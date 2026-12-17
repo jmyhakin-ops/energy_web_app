@@ -17,6 +17,7 @@ import {
   Link2Off,
   Loader2,
   Plus,
+  Printer,
   Receipt,
   RefreshCw,
   ShieldCheck,
@@ -31,6 +32,10 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
+import {
+  buildReceiptDataFromC2B,
+  printCreditThermalReceipt,
+} from "@/lib/credit-receipt-print"
 import type {
   AttendantC2BRollup,
   C2BAttendantAssignmentMeta,
@@ -942,6 +947,20 @@ export function C2BInspectorModal({
             Web Manager C2B Console · Audit ID #{txn.id}
           </span>
           <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                const ok = printCreditThermalReceipt(
+                  buildReceiptDataFromC2B(txn, stations),
+                  { autoPrint: true, widthMm: 80 }
+                )
+                if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
+              }}
+              className="rounded-xl border-emerald-300 text-emerald-800 hover:bg-emerald-50 font-bold"
+            >
+              <Printer className="w-3.5 h-3.5 mr-1" /> Thermal Receipt
+            </Button>
             {txn.isLinked && (
               <Button
                 type="button"
