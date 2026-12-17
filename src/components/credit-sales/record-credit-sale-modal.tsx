@@ -408,7 +408,7 @@ export function RecordCreditSaleModal({
                   <span className="font-bold text-blue-900">
                     {postVat.isVatApplied
                       ? `VAT ${postVat.vatRatePct}% Inclusive Applied · Taxable Base: ${formatCurrency(postVat.netAmount)} · VAT: ${formatCurrency(postVat.vatAmount)}`
-                      : "Tax Exempt (VAT 16% Disabled for Fuel in Settings)"}
+                      : `Tax Exempt (VAT ${taxCfg.vatRatePct}% Disabled for Fuel in Settings)`}
                   </span>
                 </div>
               )

@@ -666,7 +666,7 @@ export function C2BMassiveDataGrid({
                             type="button"
                             onClick={() => onPrintThermalTxn(row)}
                             className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition shadow-xs"
-                            title="Quick Print 80mm Thermal Receipt (16% VAT Incl.)"
+                            title="Quick Print 80mm Thermal Receipt (VAT Incl.)"
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>

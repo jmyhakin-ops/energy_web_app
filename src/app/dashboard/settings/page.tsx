@@ -238,12 +238,14 @@ function SettingsContent() {
   }, [])
 
   const updateTaxConfig = (patch: Partial<StationTaxConfig>, quiet = false) => {
+    let nextRate = taxConfig.vatRatePct
     setTaxConfig((prev) => {
       const saved = saveTaxConfig({ ...prev, ...patch }, activeSchema)
+      nextRate = saved.vatRatePct
       return saved
     })
     if (!quiet) {
-      toast.success("VAT 16% Tax Config Updated", "Applied live to Thermal Receipts, Invoices & Sales")
+      toast.success(`VAT ${nextRate}% Tax Config Updated`, "Applied live to Thermal Receipts, Invoices & Sales")
     }
   }
 
@@ -317,7 +319,7 @@ function SettingsContent() {
     },
     {
       id: "tax",
-      label: "VAT & Tax (16%)",
+      label: `VAT & Tax (${taxConfig.vatRatePct}%)`,
       sub: "Fuel, Lubes & Gases VAT Incl.",
       icon: <Receipt className="w-4 h-4" />,
     },
@@ -586,13 +588,13 @@ function SettingsContent() {
           </div>
         )}
 
-        {/* TAB 4: VAT 16% Inclusive Tax Configuration */}
+        {/* TAB 4: VAT Inclusive Tax Configuration */}
         {activeTab === "tax" && (
           <div className="space-y-4">
             <ApkWaveCard
               icon={<Receipt className="w-4 h-4" />}
               title={`Station VAT (${taxConfig.vatRatePct}% Inclusive) Configuration`}
-              description="Check categories subject to VAT 16% inclusive — reflected live across Thermal Receipts, A5 Invoices, Fuel Sales, Lubes & Gases"
+              description={`Check categories subject to VAT ${taxConfig.vatRatePct}% inclusive — reflected live across Thermal Receipts, A5 Invoices, Fuel Sales, Lubes & Gases`}
               gradId="taxVatConfigWave"
             >
               <div className="space-y-4">
@@ -602,10 +604,10 @@ function SettingsContent() {
                       Tax Formula: <span className="font-mono text-[#1D4ED8]">Net Base = Gross ÷ (1 + {taxConfig.vatRatePct}/100)</span>
                     </p>
                     <p className="text-[11px] text-slate-600 mt-0.5">
-                      Example KES 1,160.00 sale → Excl. Base{" "}
-                      <strong>KES {computeInclusiveVat(1160, true, taxConfig.vatRatePct).netAmount.toFixed(2)}</strong> +{" "}
+                      Example KES 1,080.00 sale → Excl. Base{" "}
+                      <strong>KES {computeInclusiveVat(1080, true, taxConfig.vatRatePct).netAmount.toFixed(2)}</strong> +{" "}
                       VAT ({taxConfig.vatRatePct}%){" "}
-                      <strong>KES {computeInclusiveVat(1160, true, taxConfig.vatRatePct).vatAmount.toFixed(2)}</strong>
+                      <strong>KES {computeInclusiveVat(1080, true, taxConfig.vatRatePct).vatAmount.toFixed(2)}</strong>
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -645,19 +647,19 @@ function SettingsContent() {
                       key: "vatEnabledFuel" as const,
                       checked: taxConfig.vatEnabledFuel,
                       title: "Fuel (PMS, AGO, DPK)",
-                      desc: "Applies 16% VAT inclusive on all Pump Forecourt sales, C2B links, Credit dispatches & Fuel receipts.",
+                      desc: `Applies ${taxConfig.vatRatePct}% VAT inclusive on all Pump Forecourt sales, C2B links, Credit dispatches & Fuel receipts.`,
                     },
                     {
                       key: "vatEnabledLubes" as const,
                       checked: taxConfig.vatEnabledLubes,
                       title: "Lubricants (Engine Oil, Coolant)",
-                      desc: "Applies 16% VAT inclusive on all Lubricant counter sales & printed lubricant receipts.",
+                      desc: `Applies ${taxConfig.vatRatePct}% VAT inclusive on all Lubricant counter sales & printed lubricant receipts.`,
                     },
                     {
                       key: "vatEnabledGases" as const,
                       checked: taxConfig.vatEnabledGases,
                       title: "LPG Gases (Cylinders & Refills)",
-                      desc: "Applies 16% VAT inclusive on 6kg / 13kg / 50kg LPG gas sales & printed gas receipts.",
+                      desc: `Applies ${taxConfig.vatRatePct}% VAT inclusive on 6kg / 13kg / 50kg LPG gas sales & printed gas receipts.`,
                     },
                   ].map((item) => (
                     <label
@@ -695,9 +697,27 @@ function SettingsContent() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div>
-                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
-                      Standard VAT Rate (%)
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-[#0A224E]">
+                        Standard VAT Rate (%)
+                      </label>
+                      <div className="flex items-center gap-1">
+                        {[8, 16].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => updateTaxConfig({ vatRatePct: preset })}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black transition ${
+                              taxConfig.vatRatePct === preset
+                                ? "bg-[#1D4ED8] text-white"
+                                : "bg-slate-100 text-slate-600 hover:bg-blue-100"
+                            }`}
+                          >
+                            {preset}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <input
                       type="number"
                       step="0.5"
@@ -741,7 +761,7 @@ function SettingsContent() {
                 </div>
 
                 <ApkToggle
-                  label="Display Taxable Amount + 16% VAT Breakdown Lines on All Thermal Receipts & A5 Invoices"
+                  label={`Display Taxable Amount + ${taxConfig.vatRatePct}% VAT Breakdown Lines on All Thermal Receipts & A5 Invoices`}
                   checked={taxConfig.showVatBreakdownOnReceipts}
                   onChange={(val) => updateTaxConfig({ showVatBreakdownOnReceipts: val })}
                 />

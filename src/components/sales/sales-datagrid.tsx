@@ -498,7 +498,7 @@ export function SalesMassiveDataGrid({
                                 type="button"
                                 onClick={() => onPrintThermalSale(row)}
                                 className="p-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-xs"
-                                title="Quick Print 80mm Thermal Receipt (16% VAT Incl.)"
+                                title="Quick Print 80mm Thermal Receipt (VAT Incl.)"
                               >
                                 <Printer className="w-3 h-3" />
                               </button>

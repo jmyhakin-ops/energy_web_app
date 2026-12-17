@@ -352,7 +352,7 @@ export function buildReceiptDataFromRetailItem(params: {
  * - Shows Company & Station branding header + KRA PIN at top
  * - Shows CREDIT SALE RECEIPT when sold on credit (with Paid Amount, Today Debt, Total Outstanding Debt)
  * - Shows SALES RECEIPT when settled via Cash, Visa/Card, or M-Pesa (explicitly showing M-Pesa Code)
- * - Reflects 16% VAT INCLUSIVE Tax Breakdown when enabled in Settings for Fuel / Lubes / Gases
+ * - Reflects Configured VAT INCLUSIVE Tax Breakdown (8% default) when enabled in Settings for Fuel / Lubes / Gases
  * - Always clearly prints SOLD TO Customer Name
  */
 export function printCreditThermalReceipt(

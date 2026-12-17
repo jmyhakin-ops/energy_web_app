@@ -1221,7 +1221,7 @@ export default function MpesaPage() {
                                     if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
                                   }}
                                   className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition"
-                                  title="Quick Print 80mm Thermal Receipt (16% VAT Incl.)"
+                                  title="Quick Print 80mm Thermal Receipt (VAT Incl.)"
                                 >
                                   <Printer className="w-3.5 h-3.5" />
                                 </button>
@@ -1301,7 +1301,7 @@ export default function MpesaPage() {
                               if (!ok) toast.error("Popup Blocked", "Allow popups to print thermal receipt")
                             }}
                             className="p-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white transition"
-                            title="Print 80mm Thermal Receipt (16% VAT Incl.)"
+                            title="Print 80mm Thermal Receipt (VAT Incl.)"
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>
