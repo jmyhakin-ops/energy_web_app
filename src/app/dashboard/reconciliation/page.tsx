@@ -18,7 +18,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   UserMinus,
   Users,
 } from "lucide-react"
@@ -627,64 +626,62 @@ export default function SuperReconciliationPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-5 pb-12">
-        {/* Executive Aurora Banner */}
-        <div className="bg-white/95 backdrop-blur-xl rounded-[26px] border border-white shadow-[0_10px_40px_rgba(12,35,90,0.08)] p-5 sm:p-6">
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-3 py-1 rounded-full bg-[#071b45] text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3 h-3 text-emerald-300" />
-                  ENTERPRISE 360° MASTER RECONCILIATION
-                </span>
-                <span className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-black">
-                  Schema: {activeSchema}
-                </span>
-                <span
-                  className={`px-2.5 py-1 rounded-full border text-[10px] font-black ${
-                    exceptionsFeed.some((e) => e.severity === "high")
-                      ? "bg-rose-50 border-rose-200 text-rose-700"
-                      : "bg-emerald-50 border-emerald-200 text-emerald-700"
-                  }`}
-                >
-                  {exceptionsFeed.filter((e) => e.severity !== "ok").length} Audit Alert(s)
-                </span>
+      <div className="space-y-5">
+        {/* 1. COMPACT PEARL COMMAND HEADER (matches /dashboard/sales density) */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(16,185,129,0.28)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #2563eb 50%, #059669 100%)" }}
+              >
+                <ShieldCheck className="w-6 h-6 text-emerald-300" />
               </div>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-                <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
-                Super Station-Wide Financial, Stock, M-Pesa, Debtors &amp; Bank Reconciliation
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
-                Unified command matrix cross-checking Fuel Meters vs POS, Safaricom M-Pesa C2B Callbacks, Attendant
-                Cash Drops, Safe Banking, Debtor Cash/EFT Collections, Expenses, and Underground Tank Dipsticks.
-              </p>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                    360° Master Audit &amp; Reconciliation Suite
+                  </h1>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10.5px] font-extrabold shrink-0 ${
+                      exceptionsFeed.some((e) => e.severity === "high")
+                        ? "bg-rose-50 border-rose-200 text-rose-700"
+                        : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                    }`}
+                  >
+                    {exceptionsFeed.filter((e) => e.severity !== "ok").length} Audit Alerts
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Fuel meters vs POS, Safaricom M-Pesa C2B callbacks, Cash Drops, Office Banking, Debtors &amp; Tank Dips
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button type="button" variant="outline" onClick={loadAll} disabled={refreshing} className="rounded-xl gap-1.5">
-                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Refresh All
-              </Button>
-              <Link
-                href="/dashboard/cash-drops"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
-              >
-                <Coins className="w-3.5 h-3.5" /> Cash Drops
-              </Link>
-              <Link
-                href="/dashboard/banking"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shadow-sm transition"
-              >
-                <Landmark className="w-3.5 h-3.5" /> Office Banking
-              </Link>
-              <Link
-                href="/dashboard/shorts"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition"
-              >
-                <UserMinus className="w-3.5 h-3.5" /> Staff Shorts
-              </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden 2xl:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/cash-drops"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
+                >
+                  <Coins className="w-3.5 h-3.5" /> Cash Drops
+                </Link>
+                <Link
+                  href="/dashboard/banking"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                >
+                  <Landmark className="w-3.5 h-3.5" /> Office Banking
+                </Link>
+                <Link
+                  href="/dashboard/shorts"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition"
+                >
+                  <UserMinus className="w-3.5 h-3.5" /> Shorts
+                </Link>
+              </div>
               <Button
-                type="button"
                 variant="outline"
+                size="sm"
                 onClick={() =>
                   exportSuperReconciliationExcel({
                     companyName: companyDisplayName,
@@ -697,12 +694,14 @@ export default function SuperReconciliationPage() {
                     debtorPayments,
                   })
                 }
-                className="rounded-xl gap-1.5 border-emerald-200 text-emerald-700"
+                className="text-emerald-700 border-emerald-200"
               >
-                <FileSpreadsheet className="w-4 h-4" /> Excel Audit
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Excel</span>
               </Button>
               <Button
-                type="button"
+                variant="outline"
+                size="sm"
                 onClick={() =>
                   printSuperReconciliationReport({
                     companyName: companyDisplayName,
@@ -716,15 +715,17 @@ export default function SuperReconciliationPage() {
                     debtorPayments,
                   })
                 }
-                className="rounded-xl bg-[#071b45] hover:bg-blue-900 text-white font-bold gap-1.5"
               >
-                <Printer className="w-4 h-4" /> Print A4 Board Sheet
+                <Printer className="w-3.5 h-3.5" />
+              </Button>
+              <Button variant="outline" size="sm" onClick={loadAll} disabled={refreshing}>
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
               </Button>
             </div>
           </div>
 
           {/* Period + Station Filters */}
-          <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
@@ -739,8 +740,10 @@ export default function SuperReconciliationPage() {
                   key={p.id}
                   type="button"
                   onClick={() => applyPreset(p.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
-                    preset === p.id ? "bg-[#071b45] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                    preset === p.id
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                      : "bg-[#f8fbff] text-slate-600 border-slate-200 hover:border-blue-300"
                   }`}
                 >
                   {p.label}
@@ -749,7 +752,7 @@ export default function SuperReconciliationPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs">
+              <div className="flex items-center gap-1.5 bg-[#f8fbff] border border-slate-200 rounded-full px-3 py-1 text-xs">
                 <Calendar className="w-3.5 h-3.5 text-slate-400" />
                 <input
                   type="date"
@@ -771,11 +774,10 @@ export default function SuperReconciliationPage() {
                   className="bg-transparent font-semibold outline-none"
                 />
               </div>
-
               <select
                 value={stationFilter === "all" ? "all" : String(stationFilter)}
                 onChange={(e) => setStationFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+                className="px-3 py-1.5 bg-[#f8fbff] border border-slate-200 rounded-full text-xs font-bold text-slate-700"
               >
                 <option value="all">All Stations ({stations.length})</option>
                 {stations.map((s) => (
@@ -789,55 +791,55 @@ export default function SuperReconciliationPage() {
         </div>
 
         {/* 6 Master Executive KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
           <UltraHeroCard
             variant="blue"
-            icon={<Fuel className="w-5 h-5 text-white" />}
+            icon={<Fuel className="w-4 h-4" />}
             label="Gross Station Sales"
             value={formatCurrency(revenueTelemetry.totalGrossRevenue)}
-            sublabel={`Fuel ${formatCurrency(revenueTelemetry.fuelRev)} · Lubes+Gas ${formatCurrency(revenueTelemetry.lubesRev + revenueTelemetry.gasesRev)}`}
+            sublabel={`Fuel ${formatCurrency(revenueTelemetry.fuelRev)}`}
             badge={`${revenueTelemetry.fuelLiters.toFixed(0)} L`}
+            trendSeries={dailyReconcileChart.map((d) => d["Safe Pool"])}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<Smartphone className="w-5 h-5 text-white" />}
+            icon={<Smartphone className="w-4 h-4" />}
             label="M-Pesa C2B & Till"
             value={formatCurrency(revenueTelemetry.mpesaRev)}
-            sublabel={`C2B Linked ${formatCurrency(revenueTelemetry.c2bLinked)} · Unlinked ${revenueTelemetry.c2bUnlinkedCount}`}
-            badge={revenueTelemetry.c2bUnlinkedCount === 0 ? "100% LINKED" : `${revenueTelemetry.c2bUnlinkedCount} QUEUE`}
+            sublabel={`Linked ${formatCurrency(revenueTelemetry.c2bLinked)}`}
+            badge={revenueTelemetry.c2bUnlinkedCount === 0 ? "100% LINK" : `${revenueTelemetry.c2bUnlinkedCount} QUEUE`}
           />
           <UltraHeroCard
             variant="cyan"
-            icon={<Landmark className="w-5 h-5 text-white" />}
-            label="Cash Dropped & Banked"
+            icon={<Landmark className="w-4 h-4" />}
+            label="Dropped & Banked"
             value={formatCurrency(cashBankSummary.totalDepositedToBank)}
-            sublabel={`Drops ${formatCurrency(cashBankSummary.cashDropsTotal)} · Safe ${formatCurrency(cashBankSummary.unbankedCashInSafe)}`}
+            sublabel={`Drops ${formatCurrency(cashBankSummary.cashDropsTotal)}`}
             badge="TREASURY"
+            trendSeries={dailyReconcileChart.map((d) => d.Banked)}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<HandCoins className="w-5 h-5 text-white" />}
+            icon={<HandCoins className="w-4 h-4" />}
             label="Debtor Receivables"
             value={formatCurrency(totalDebtorExposure)}
-            sublabel={`Collected ${formatCurrency(cashBankSummary.totalDebtorCollections)} (EFT ${formatCurrency(cashBankSummary.debtorBankEft)})`}
+            sublabel={`Collected ${formatCurrency(cashBankSummary.totalDebtorCollections)}`}
             badge={`${debtorAccounts.length} ACCTS`}
           />
           <UltraHeroCard
             variant="amber"
-            icon={<Gauge className="w-5 h-5 text-white" />}
-            label="Underground Tank Book"
+            icon={<Gauge className="w-4 h-4" />}
+            label="Tank Book Stock"
             value={`${tankSnapshots.reduce((s, t) => s + t.currentBookLiters, 0).toLocaleString("en-KE", { maximumFractionDigits: 0 })} L`}
-            sublabel={`${tankSnapshots.length} active underground tank(s)`}
+            sublabel={`${tankSnapshots.length} active tank(s)`}
             badge="STOCK"
           />
           <UltraHeroCard
-            variant={
-              exceptionsFeed.some((e) => e.severity === "high") ? "rose" : "emerald"
-            }
-            icon={<ShieldAlert className="w-5 h-5 text-white" />}
-            label="Shift & Bank Variance"
+            variant={exceptionsFeed.some((e) => e.severity === "high") ? "rose" : "emerald"}
+            icon={<ShieldAlert className="w-4 h-4" />}
+            label="Bank & Shift Var"
             value={`${cashBankSummary.bankReconciliationVariance >= 0 ? "+" : ""}${formatCurrency(cashBankSummary.bankReconciliationVariance)}`}
-            sublabel={`Shifts Var: ${revenueTelemetry.shiftVarianceNet >= 0 ? "+" : ""}${formatCurrency(revenueTelemetry.shiftVarianceNet)}`}
+            sublabel={`Shifts: ${revenueTelemetry.shiftVarianceNet >= 0 ? "+" : ""}${formatCurrency(revenueTelemetry.shiftVarianceNet)}`}
             badge={Math.abs(cashBankSummary.bankReconciliationVariance) < 5 ? "CLEAN" : "CHECK"}
           />
         </div>

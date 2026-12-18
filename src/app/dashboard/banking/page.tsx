@@ -3,12 +3,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
-  AlertTriangle,
   ArrowRight,
   Banknote,
   Building2,
   Calendar,
   CheckCircle2,
+  Coins,
   FileSpreadsheet,
   Filter,
   HandCoins,
@@ -19,7 +19,6 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Trash2,
   TrendingUp,
   Wallet,
@@ -91,7 +90,6 @@ export default function ManagerOfficeBankingPage() {
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [tableMissing, setTableMissing] = useState(false)
   const [activeTab, setActiveTab] = useState<BankingTab>("reconciliation")
 
   const [preset, setPreset] = useState<PeriodPreset>("30d")
@@ -225,7 +223,6 @@ export default function ManagerOfficeBankingPage() {
           : ((c2bRes.data || []) as Array<{ amount?: number }>).reduce((s, r) => s + Number(r.amount || 0), 0)
       )
       setDeposits(depositsRes.deposits)
-      setTableMissing(depositsRes.tableMissing)
     } catch (err) {
       toast.error("Load Failed", getErrorMessage(err))
     } finally {
@@ -425,54 +422,59 @@ export default function ManagerOfficeBankingPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-5 pb-12">
-        {/* Executive Aurora Manager Banking Canopy */}
-        <div className="bg-white/95 backdrop-blur-xl rounded-[26px] border border-white shadow-[0_10px_40px_rgba(12,35,90,0.08)] p-5 sm:p-6">
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-3 py-1 rounded-full bg-[#071b45] text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3 h-3 text-sky-300" />
-                  ENTERPRISE OFFICE BANKING &amp; TREASURY MATCHING
-                </span>
-                <span className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-black">
-                  Manager Treasury Desk · Separate From Attendant Cash Drops
-                </span>
-                <span
-                  className={`px-2.5 py-1 rounded-full border text-[10px] font-black ${
-                    Math.abs(summary.unbankedCashInSafe) < 5
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                      : "bg-amber-50 border-amber-200 text-amber-800"
-                  }`}
-                >
-                  {summary.unbankedCashInSafe > 5
-                    ? `Cash Awaiting Bank Deposit: ${formatCurrency(summary.unbankedCashInSafe)}`
-                    : "All Office Cash Banked"}
-                </span>
+      <div className="space-y-5">
+        {/* 1. COMPACT PEARL COMMAND HEADER (matches /dashboard/sales density) */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(37,99,235,0.28)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #1d4ed8 55%, #0284c7 100%)" }}
+              >
+                <Landmark className="w-6 h-6 text-sky-200" />
               </div>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-                <Landmark className="w-6 h-6 text-blue-700 shrink-0" />
-                Manager Banking, Debtor Settlements &amp; Bank Statement Reconciliation
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
-                Record corporate bank deposits by managers, reconcile daily office cash book against actual bank
-                statement credits, clear debtor cash/cheque/EFT settlements, and monitor M-Pesa Till-to-Bank sweeps.
-              </p>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                    Office Banking &amp; Bank Statement Reconciliation
+                  </h1>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10.5px] font-extrabold shrink-0 ${
+                      Math.abs(summary.unbankedCashInSafe) < 5
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-amber-50 text-amber-800 border-amber-200"
+                    }`}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    {summary.unbankedCashInSafe > 5
+                      ? `Unbanked: ${formatCurrency(summary.unbankedCashInSafe)}`
+                      : `${filteredDeposits.length} Slips · Cash Balanced`}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Manager bank deposit slips, daily Cash Book vs statement 1:1 matching, debtor EFT/cash clearance &amp; Till sweeps
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button type="button" variant="outline" onClick={loadAllData} disabled={refreshing} className="rounded-xl gap-1.5">
-                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Sync
-              </Button>
-              <Link
-                href="/dashboard/cash-drops"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold"
-              >
-                Attendant Cash Drops <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden 2xl:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/cash-drops"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
+                >
+                  <Coins className="w-3.5 h-3.5" /> Cash Drops
+                </Link>
+                <Link
+                  href="/dashboard/credit-payments"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition"
+                >
+                  <HandCoins className="w-3.5 h-3.5" /> Debtors
+                </Link>
+              </div>
               <Button
-                type="button"
                 variant="outline"
+                size="sm"
                 onClick={() =>
                   exportSuperReconciliationExcel({
                     companyName: companyDisplayName,
@@ -485,13 +487,14 @@ export default function ManagerOfficeBankingPage() {
                     debtorPayments: filteredDebtors,
                   })
                 }
-                className="rounded-xl gap-1.5 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                className="text-emerald-700 border-emerald-200"
               >
-                <FileSpreadsheet className="w-4 h-4" /> Excel (4 Sheets)
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Excel</span>
               </Button>
               <Button
-                type="button"
                 variant="outline"
+                size="sm"
                 onClick={() =>
                   printSuperReconciliationReport({
                     companyName: companyDisplayName,
@@ -505,12 +508,15 @@ export default function ManagerOfficeBankingPage() {
                     debtorPayments: filteredDebtors,
                   })
                 }
-                className="rounded-xl gap-1.5 border-indigo-200 text-indigo-700 hover:bg-indigo-50"
               >
-                <Printer className="w-4 h-4" /> Print A4
+                <Printer className="w-3.5 h-3.5" />
+              </Button>
+              <Button variant="outline" size="sm" onClick={loadAllData} disabled={refreshing}>
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
               </Button>
               <Button
-                type="button"
+                variant="aurora"
+                size="sm"
                 onClick={() =>
                   openBankModal({
                     dateKey: todayIso,
@@ -518,14 +524,13 @@ export default function ManagerOfficeBankingPage() {
                     debtorCashAmt: summary.debtorCashAndCheque,
                   })
                 }
-                className="rounded-xl bg-[#071b45] hover:bg-blue-900 text-white font-bold gap-1.5 shadow-sm"
               >
-                <Plus className="w-4 h-4" /> Record Bank Deposit
+                <Plus className="w-4 h-4" /> Record Deposit
               </Button>
             </div>
           </div>
 
-          <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
@@ -540,8 +545,10 @@ export default function ManagerOfficeBankingPage() {
                   key={p.id}
                   type="button"
                   onClick={() => applyPreset(p.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
-                    preset === p.id ? "bg-[#071b45] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                    preset === p.id
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                      : "bg-[#f8fbff] text-slate-600 border-slate-200 hover:border-blue-300"
                   }`}
                 >
                   {p.label}
@@ -550,7 +557,7 @@ export default function ManagerOfficeBankingPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs">
+              <div className="flex items-center gap-1.5 bg-[#f8fbff] border border-slate-200 rounded-full px-3 py-1 text-xs">
                 <Calendar className="w-3.5 h-3.5 text-slate-400" />
                 <input
                   type="date"
@@ -576,7 +583,7 @@ export default function ManagerOfficeBankingPage() {
               <select
                 value={stationFilter === "all" ? "all" : String(stationFilter)}
                 onChange={(e) => setStationFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+                className="px-3 py-1.5 rounded-full border border-slate-200 bg-[#f8fbff] text-xs font-bold text-slate-700"
               >
                 <option value="all">All Stations ({stations.length})</option>
                 {stations.map((s) => (
@@ -587,79 +594,69 @@ export default function ManagerOfficeBankingPage() {
               </select>
 
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-blue-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search bank, slip ref, debtor..."
-                  className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium w-56 outline-none"
+                  className="pl-8 pr-3 py-1.5 rounded-full border border-slate-200 bg-[#f5f8fd] text-xs font-semibold text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-400 outline-none w-48 sm:w-56"
                 />
               </div>
             </div>
           </div>
         </div>
 
-        {tableMissing && (
-          <div className="rounded-[20px] bg-amber-50 border border-amber-200 p-4 flex items-center gap-3 text-xs text-amber-900">
-            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-            <span>
-              Bank deposit table is initializing for schema <strong>{activeSchema}</strong>. Contact your system
-              administrator if new deposit slips fail to save.
-            </span>
-          </div>
-        )}
-
         {/* Row 1: 6 Executive 3D Hero KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
           <UltraHeroCard
             variant="blue"
-            icon={<Banknote className="w-5 h-5 text-white" />}
-            label="Net Office Cash Pool"
+            icon={<Banknote className="w-4 h-4" />}
+            label="Office Cash Pool"
             value={formatCurrency(summary.expectedTotalCashPool)}
-            sublabel={`Cash ${formatCurrency(summary.forecourtCashSales)} + Debtors − Exp`}
+            sublabel={`Cash ${formatCurrency(summary.forecourtCashSales)} + Debtors`}
             badge="CASH BOOK"
             trendSeries={summary.dailyRows.slice(0, 7).reverse().map((r) => r.expectedCashPoolToBank)}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<HandCoins className="w-5 h-5 text-white" />}
+            icon={<HandCoins className="w-4 h-4" />}
             label="Debtor Receipts"
             value={formatCurrency(summary.totalDebtorCollections)}
-            sublabel={`Cash/Chq ${formatCurrency(summary.debtorCashAndCheque)} · EFT ${formatCurrency(summary.debtorBankEft)}`}
+            sublabel={`Cash ${formatCurrency(summary.debtorCashAndCheque)} · EFT ${formatCurrency(summary.debtorBankEft)}`}
             badge="DEBTORS"
           />
           <UltraHeroCard
             variant="cyan"
-            icon={<Landmark className="w-5 h-5 text-white" />}
-            label="Total Banked Slips"
+            icon={<Landmark className="w-4 h-4" />}
+            label="Banked Slips"
             value={formatCurrency(summary.totalDepositedToBank)}
-            sublabel={`${filteredDeposits.length} deposit slips posted`}
+            sublabel={`${filteredDeposits.length} deposit slip(s)`}
             badge={`${coveragePct}% BANKED`}
             trendSeries={summary.dailyRows.slice(0, 7).reverse().map((r) => r.bankedAmount)}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<ShieldCheck className="w-5 h-5 text-white" />}
-            label="Statement Verified"
+            icon={<ShieldCheck className="w-4 h-4" />}
+            label="Stmt Verified"
             value={formatCurrency(summary.totalBankStatementConfirmed)}
-            sublabel={`${summary.reconciledDepositCount} matched · ${summary.pendingReconcileCount} pending`}
-            badge="RECONCILED"
+            sublabel={`${summary.reconciledDepositCount} matched · ${summary.pendingReconcileCount} pend`}
+            badge="VERIFIED"
           />
           <UltraHeroCard
             variant="amber"
-            icon={<Smartphone className="w-5 h-5 text-white" />}
-            label="M-Pesa Till Swept"
+            icon={<Smartphone className="w-4 h-4" />}
+            label="M-Pesa Sweeps"
             value={formatCurrency(totalMpesaSwept)}
-            sublabel={`Live C2B Volume: ${formatCurrency(mpesaC2bTotal)}`}
-            badge="TILL SWEEP"
+            sublabel={`C2B Total: ${formatCurrency(mpesaC2bTotal)}`}
+            badge="SWEEPS"
           />
           <UltraHeroCard
             variant={summary.unbankedCashInSafe > 50 || summary.bankReconciliationVariance < -50 ? "rose" : "emerald"}
-            icon={<Wallet className="w-5 h-5 text-white" />}
-            label="Unbanked Office Cash"
+            icon={<Wallet className="w-4 h-4" />}
+            label="Unbanked Cash"
             value={formatCurrency(summary.unbankedCashInSafe)}
-            sublabel={`Stmt Variance: ${summary.bankReconciliationVariance >= 0 ? "+" : ""}${formatCurrency(summary.bankReconciliationVariance)}`}
+            sublabel={`Var: ${summary.bankReconciliationVariance >= 0 ? "+" : ""}${formatCurrency(summary.bankReconciliationVariance)}`}
             badge={Math.abs(summary.unbankedCashInSafe) < 5 ? "CLEARED" : "BANK RUN"}
           />
         </div>

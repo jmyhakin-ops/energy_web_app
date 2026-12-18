@@ -382,6 +382,34 @@ function isMissingTableError(error: unknown): boolean {
   )
 }
 
+function getSchemaTag(): string {
+  return (getActiveDbSchema() || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public"
+}
+
+function readLocalStore<T>(prefix: string): T[] {
+  if (typeof window === "undefined") return []
+  try {
+    const raw = window.localStorage.getItem(`${prefix}${getSchemaTag()}`)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as T[]) : []
+  } catch {
+    return []
+  }
+}
+
+function writeLocalStore<T>(prefix: string, rows: T[]): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(`${prefix}${getSchemaTag()}`, JSON.stringify(rows))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+const LOCAL_DROPS_PREFIX = "alpha_energy_cash_drops_v1_"
+const LOCAL_DEPOSITS_PREFIX = "alpha_energy_bank_deposits_v1_"
+
 export function generateDropCode(): string {
   const now = new Date()
   const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`
@@ -416,7 +444,13 @@ export async function fetchCashDrops(options?: {
 
     const res = await query
     if (res.error) {
-      if (isMissingTableError(res.error)) return { drops: [], tableMissing: true }
+      if (isMissingTableError(res.error)) {
+        let localRows = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
+        if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+        if (options?.attendantId) localRows = localRows.filter((r) => r.attendant_id === options.attendantId)
+        if (options?.pumpShiftId) localRows = localRows.filter((r) => r.pump_shift_id === options.pumpShiftId)
+        return { drops: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+      }
       // Fallback query without FK hint in case constraint name differs
       let plainQuery = supabase
         .from("cash_drops")
@@ -428,7 +462,13 @@ export async function fetchCashDrops(options?: {
       if (options?.pumpShiftId) plainQuery = plainQuery.eq("pump_shift_id", options.pumpShiftId)
       const fallback = await plainQuery
       if (fallback.error) {
-        if (isMissingTableError(fallback.error)) return { drops: [], tableMissing: true }
+        if (isMissingTableError(fallback.error)) {
+          let localRows = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
+          if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+          if (options?.attendantId) localRows = localRows.filter((r) => r.attendant_id === options.attendantId)
+          if (options?.pumpShiftId) localRows = localRows.filter((r) => r.pump_shift_id === options.pumpShiftId)
+          return { drops: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+        }
         throw fallback.error
       }
       return {
@@ -444,15 +484,19 @@ export async function fetchCashDrops(options?: {
     }))
     return { drops: rows, tableMissing: false }
   } catch (err) {
-    if (isMissingTableError(err)) return { drops: [], tableMissing: true }
+    if (isMissingTableError(err)) {
+      let localRows = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
+      if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+      if (options?.attendantId) localRows = localRows.filter((r) => r.attendant_id === options.attendantId)
+      if (options?.pumpShiftId) localRows = localRows.filter((r) => r.pump_shift_id === options.pumpShiftId)
+      return { drops: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+    }
     throw err
   }
 }
 
 export async function insertCashDrop(input: CreateCashDropInput): Promise<CashDropRecord> {
-  if (!isSupabaseConfigured() || !supabase) {
-    throw new Error("Supabase is not configured.")
-  }
+  const nowIso = new Date().toISOString()
   const payload = {
     drop_code: generateDropCode(),
     station_id: input.stationId || null,
@@ -465,18 +509,35 @@ export async function insertCashDrop(input: CreateCashDropInput): Promise<CashDr
     remaining_cash_in_hand: Number(Math.max(0, Number(input.remainingCashInHand || 0)).toFixed(2)),
     notes_breakdown: input.notesBreakdown?.trim() || null,
     status: input.status || "confirmed",
-    drop_time: input.dropTime || new Date().toISOString(),
+    drop_time: input.dropTime || nowIso,
   }
 
-  const res = await supabase.from("cash_drops").insert(payload).select("*").single()
-  if (res.error) throw res.error
-  return res.data as CashDropRecord
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase.from("cash_drops").insert(payload).select("*").single()
+    if (!res.error) return res.data as CashDropRecord
+    if (!isMissingTableError(res.error)) throw res.error
+  }
+
+  const localList = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
+  const nextId = localList.reduce((mx, r) => Math.max(mx, Number(r.drop_id || 0)), 0) + 1
+  const created: CashDropRecord = {
+    drop_id: nextId,
+    ...payload,
+    bank_deposit_id: null,
+    created_at: nowIso,
+  }
+  writeLocalStore(LOCAL_DROPS_PREFIX, [created, ...localList])
+  return created
 }
 
 export async function deleteCashDrop(dropId: number): Promise<void> {
-  if (!isSupabaseConfigured() || !supabase) return
-  const res = await supabase.from("cash_drops").delete().eq("drop_id", dropId)
-  if (res.error) throw res.error
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase.from("cash_drops").delete().eq("drop_id", dropId)
+    if (!res.error) return
+    if (!isMissingTableError(res.error)) throw res.error
+  }
+  const localList = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX).filter((r) => r.drop_id !== dropId)
+  writeLocalStore(LOCAL_DROPS_PREFIX, localList)
 }
 
 export async function fetchBankDeposits(options?: {
@@ -496,14 +557,22 @@ export async function fetchBankDeposits(options?: {
 
     const res = await query
     if (res.error) {
-      if (isMissingTableError(res.error)) return { deposits: [], tableMissing: true }
+      if (isMissingTableError(res.error)) {
+        let localRows = readLocalStore<BankDepositRecord>(LOCAL_DEPOSITS_PREFIX)
+        if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+        return { deposits: localRows.slice(0, options?.limit ?? 500), tableMissing: false }
+      }
       const plain = await supabase
         .from("bank_deposits")
         .select("*")
         .order("deposit_date", { ascending: false })
         .limit(options?.limit ?? 500)
       if (plain.error) {
-        if (isMissingTableError(plain.error)) return { deposits: [], tableMissing: true }
+        if (isMissingTableError(plain.error)) {
+          let localRows = readLocalStore<BankDepositRecord>(LOCAL_DEPOSITS_PREFIX)
+          if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+          return { deposits: localRows.slice(0, options?.limit ?? 500), tableMissing: false }
+        }
         throw plain.error
       }
       return { deposits: (plain.data || []) as BankDepositRecord[], tableMissing: false }
@@ -515,19 +584,21 @@ export async function fetchBankDeposits(options?: {
     }))
     return { deposits: rows, tableMissing: false }
   } catch (err) {
-    if (isMissingTableError(err)) return { deposits: [], tableMissing: true }
+    if (isMissingTableError(err)) {
+      let localRows = readLocalStore<BankDepositRecord>(LOCAL_DEPOSITS_PREFIX)
+      if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+      return { deposits: localRows.slice(0, options?.limit ?? 500), tableMissing: false }
+    }
     throw err
   }
 }
 
 export async function insertBankDeposit(input: CreateBankDepositInput): Promise<BankDepositRecord> {
-  if (!isSupabaseConfigured() || !supabase) {
-    throw new Error("Supabase is not configured.")
-  }
   const deposited = Number(Number(input.depositedAmount || 0).toFixed(2))
   const expected = Number(Number(input.expectedAmount || 0).toFixed(2))
   const statementAmt = input.bankStatementAmount != null ? Number(Number(input.bankStatementAmount).toFixed(2)) : null
   const variance = statementAmt != null ? Number((statementAmt - expected).toFixed(2)) : Number((deposited - expected).toFixed(2))
+  const nowIso = new Date().toISOString()
 
   const payload = {
     deposit_code: generateDepositCode(),
@@ -542,7 +613,7 @@ export async function insertBankDeposit(input: CreateBankDepositInput): Promise<
     bank_statement_amount: statementAmt,
     variance_amount: variance,
     reconciliation_status: input.reconciliationStatus || (statementAmt != null ? (Math.abs(variance) < 1 ? "reconciled" : "discrepancy") : "deposited"),
-    reconciled_at: statementAmt != null ? new Date().toISOString() : null,
+    reconciled_at: statementAmt != null ? nowIso : null,
     reconciled_by: input.reconciledBy?.trim() || null,
     deposited_by_id: input.depositedById || null,
     deposited_by_name: input.depositedByName?.trim() || null,
@@ -551,17 +622,29 @@ export async function insertBankDeposit(input: CreateBankDepositInput): Promise<
     notes: input.notes?.trim() || null,
   }
 
-  const res = await supabase.from("bank_deposits").insert(payload).select("*").single()
-  if (res.error) throw res.error
-  const created = res.data as BankDepositRecord
-
-  if (input.markDropIds && input.markDropIds.length > 0 && created.deposit_id) {
-    await supabase
-      .from("cash_drops")
-      .update({ status: "banked", bank_deposit_id: created.deposit_id })
-      .in("drop_id", input.markDropIds)
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase.from("bank_deposits").insert(payload).select("*").single()
+    if (!res.error) {
+      const created = res.data as BankDepositRecord
+      if (input.markDropIds && input.markDropIds.length > 0 && created.deposit_id) {
+        await supabase
+          .from("cash_drops")
+          .update({ status: "banked", bank_deposit_id: created.deposit_id })
+          .in("drop_id", input.markDropIds)
+      }
+      return created
+    }
+    if (!isMissingTableError(res.error)) throw res.error
   }
 
+  const localList = readLocalStore<BankDepositRecord>(LOCAL_DEPOSITS_PREFIX)
+  const nextId = localList.reduce((mx, r) => Math.max(mx, Number(r.deposit_id || 0)), 0) + 1
+  const created: BankDepositRecord = {
+    deposit_id: nextId,
+    ...payload,
+    created_at: nowIso,
+  }
+  writeLocalStore(LOCAL_DEPOSITS_PREFIX, [created, ...localList])
   return created
 }
 
@@ -573,41 +656,69 @@ export async function reconcileBankDeposit(params: {
   reconciledBy: string
   notes?: string | null
 }): Promise<BankDepositRecord> {
-  if (!isSupabaseConfigured() || !supabase) {
-    throw new Error("Supabase is not configured.")
-  }
   const stmt = Number(Number(params.bankStatementAmount || 0).toFixed(2))
   const variance = Number((stmt - Number(params.expectedAmount || 0)).toFixed(2))
   const status = Math.abs(variance) < 1 ? "reconciled" : "discrepancy"
+  const nowIso = new Date().toISOString()
 
   const updatePayload: Record<string, unknown> = {
     bank_statement_amount: stmt,
     variance_amount: variance,
     reconciliation_status: status,
-    reconciled_at: new Date().toISOString(),
+    reconciled_at: nowIso,
     reconciled_by: params.reconciledBy.trim() || "Finance Manager",
   }
   if (params.bankSlipRef !== undefined) updatePayload.bank_slip_ref = params.bankSlipRef?.trim() || null
   if (params.notes !== undefined) updatePayload.notes = params.notes?.trim() || null
 
-  const res = await supabase
-    .from("bank_deposits")
-    .update(updatePayload)
-    .eq("deposit_id", params.depositId)
-    .select("*")
-    .single()
-  if (res.error) throw res.error
-  return res.data as BankDepositRecord
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase
+      .from("bank_deposits")
+      .update(updatePayload)
+      .eq("deposit_id", params.depositId)
+      .select("*")
+      .single()
+    if (!res.error) return res.data as BankDepositRecord
+    if (!isMissingTableError(res.error)) throw res.error
+  }
+
+  const localList = readLocalStore<BankDepositRecord>(LOCAL_DEPOSITS_PREFIX)
+  let updated: BankDepositRecord | null = null
+  const nextList = localList.map((r) => {
+    if (r.deposit_id !== params.depositId) return r
+    updated = {
+      ...r,
+      bank_statement_amount: stmt,
+      variance_amount: variance,
+      reconciliation_status: status,
+      reconciled_at: nowIso,
+      reconciled_by: params.reconciledBy.trim() || "Finance Manager",
+      ...(params.bankSlipRef !== undefined ? { bank_slip_ref: params.bankSlipRef?.trim() || null } : {}),
+      ...(params.notes !== undefined ? { notes: params.notes?.trim() || null } : {}),
+    }
+    return updated
+  })
+  writeLocalStore(LOCAL_DEPOSITS_PREFIX, nextList)
+  if (!updated) throw new Error("Bank deposit record not found")
+  return updated
 }
 
 export async function deleteBankDeposit(depositId: number): Promise<void> {
-  if (!isSupabaseConfigured() || !supabase) return
-  await supabase
-    .from("cash_drops")
-    .update({ status: "confirmed", bank_deposit_id: null })
-    .eq("bank_deposit_id", depositId)
-  const res = await supabase.from("bank_deposits").delete().eq("deposit_id", depositId)
-  if (res.error) throw res.error
+  if (isSupabaseConfigured() && supabase) {
+    const chk = await supabase
+      .from("cash_drops")
+      .update({ status: "confirmed", bank_deposit_id: null })
+      .eq("bank_deposit_id", depositId)
+    if (!chk.error || isMissingTableError(chk.error)) {
+      const res = await supabase.from("bank_deposits").delete().eq("deposit_id", depositId)
+      if (!res.error) return
+      if (!isMissingTableError(res.error)) throw res.error
+    } else {
+      throw chk.error
+    }
+  }
+  const localDeps = readLocalStore<BankDepositRecord>(LOCAL_DEPOSITS_PREFIX).filter((r) => r.deposit_id !== depositId)
+  writeLocalStore(LOCAL_DEPOSITS_PREFIX, localDeps)
 }
 
 export function toEatDateKey(raw?: string | null): string {

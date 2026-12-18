@@ -53,6 +53,33 @@ export interface ShortsPayrollDeductMeta {
 
 const SHORTS_TAG_OPEN = "[SHORTS_DEDUCT]"
 const SHORTS_TAG_CLOSE = "[/SHORTS_DEDUCT]"
+const LOCAL_SHORTS_KEY_PREFIX = "alpha_energy_employee_shorts_v1_"
+
+function getLocalShortsKey(): string {
+  const s = (getActiveDbSchema() || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public"
+  return `${LOCAL_SHORTS_KEY_PREFIX}${s}`
+}
+
+function readLocalShorts(): EmployeeShortRecord[] {
+  if (typeof window === "undefined") return []
+  try {
+    const raw = window.localStorage.getItem(getLocalShortsKey())
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as EmployeeShortRecord[]) : []
+  } catch {
+    return []
+  }
+}
+
+function writeLocalShorts(rows: EmployeeShortRecord[]): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(getLocalShortsKey(), JSON.stringify(rows))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function buildEmployeeShortsSql(schema?: string | null, includeGrants = true): string {
   const s = (schema || getActiveDbSchema() || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public"
@@ -186,7 +213,12 @@ export async function fetchEmployeeShorts(options?: {
 
     const res = await query
     if (res.error) {
-      if (isMissingShortTableError(res.error)) return { shorts: [], tableMissing: true }
+      if (isMissingShortTableError(res.error)) {
+        let localRows = readLocalShorts()
+        if (options?.userId) localRows = localRows.filter((r) => r.user_id === options.userId)
+        if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+        return { shorts: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+      }
       let plainQuery = supabase
         .from("employee_shorts")
         .select("*")
@@ -196,7 +228,12 @@ export async function fetchEmployeeShorts(options?: {
       if (options?.stationId) plainQuery = plainQuery.eq("station_id", options.stationId)
       const fallback = await plainQuery
       if (fallback.error) {
-        if (isMissingShortTableError(fallback.error)) return { shorts: [], tableMissing: true }
+        if (isMissingShortTableError(fallback.error)) {
+          let localRows = readLocalShorts()
+          if (options?.userId) localRows = localRows.filter((r) => r.user_id === options.userId)
+          if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+          return { shorts: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+        }
         throw fallback.error
       }
       return { shorts: (fallback.data || []) as EmployeeShortRecord[], tableMissing: false }
@@ -213,18 +250,23 @@ export async function fetchEmployeeShorts(options?: {
     }))
     return { shorts: rows, tableMissing: false }
   } catch (err) {
-    if (isMissingShortTableError(err)) return { shorts: [], tableMissing: true }
+    if (isMissingShortTableError(err)) {
+      let localRows = readLocalShorts()
+      if (options?.userId) localRows = localRows.filter((r) => r.user_id === options.userId)
+      if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
+      return { shorts: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+    }
     throw err
   }
 }
 
 export async function insertEmployeeShort(input: CreateEmployeeShortInput): Promise<EmployeeShortRecord> {
-  if (!isSupabaseConfigured() || !supabase) throw new Error("Supabase is not configured.")
   const totalAmt = Number(Number(input.amount || 0).toFixed(2))
   const paidNow = Math.min(totalAmt, Math.max(0, Number(Number(input.amountPaidNow || 0).toFixed(2))))
   const remaining = Math.max(0, Number((totalAmt - paidNow).toFixed(2)))
   const status = remaining <= 0 ? "cleared" : paidNow > 0 ? "partially_paid" : "open"
   const graceDate = input.graceDeadlineDate?.trim() || computeShortGraceDeadline(input.shortDate)
+  const nowIso = new Date().toISOString()
 
   const payload = {
     short_code: generateShortCode(),
@@ -239,16 +281,32 @@ export async function insertEmployeeShort(input: CreateEmployeeShortInput): Prom
     amount_paid: paidNow,
     remaining_balance: remaining,
     status,
-    cleared_at: remaining <= 0 ? new Date().toISOString() : null,
+    cleared_at: remaining <= 0 ? nowIso : null,
     payment_method: paidNow > 0 ? input.paymentMethod || "cash" : null,
     payment_reference: paidNow > 0 ? input.paymentReference?.trim() || null : null,
     recorded_by_name: input.recordedByName?.trim() || "Station Manager",
     notes: input.notes?.trim() || null,
   }
 
-  const res = await supabase.from("employee_shorts").insert(payload).select("*").single()
-  if (res.error) throw res.error
-  return res.data as EmployeeShortRecord
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase.from("employee_shorts").insert(payload).select("*").single()
+    if (!res.error) return res.data as EmployeeShortRecord
+    if (!isMissingShortTableError(res.error)) throw res.error
+  }
+
+  const localList = readLocalShorts()
+  const nextId = localList.reduce((maxId, r) => Math.max(maxId, Number(r.short_id || 0)), 0) + 1
+  const created: EmployeeShortRecord = {
+    short_id: nextId,
+    ...payload,
+    payroll_id: null,
+    deducted_pay_period: null,
+    deducted_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  writeLocalShorts([created, ...localList])
+  return created
 }
 
 export async function recordEmployeeShortRepayment(params: {
@@ -258,33 +316,50 @@ export async function recordEmployeeShortRepayment(params: {
   paymentReference?: string | null
   notes?: string | null
 }): Promise<EmployeeShortRecord> {
-  if (!isSupabaseConfigured() || !supabase) throw new Error("Supabase is not configured.")
   const { shortRecord, paymentAmount, paymentMethod, paymentReference, notes } = params
   const addPay = Math.max(0, Number(Number(paymentAmount || 0).toFixed(2)))
   const nextPaid = Math.min(Number(shortRecord.amount || 0), Number((Number(shortRecord.amount_paid || 0) + addPay).toFixed(2)))
   const nextRemaining = Math.max(0, Number((Number(shortRecord.amount || 0) - nextPaid).toFixed(2)))
   const nextStatus = nextRemaining <= 0 ? "cleared" : "partially_paid"
+  const nowIso = new Date().toISOString()
   const mergedNotes = [shortRecord.notes, notes?.trim() ? `[Repaid ${addPay} via ${paymentMethod}] ${notes.trim()}` : null]
     .filter(Boolean)
     .join("\n")
 
-  const res = await supabase
-    .from("employee_shorts")
-    .update({
-      amount_paid: nextPaid,
-      remaining_balance: nextRemaining,
-      status: nextStatus,
-      cleared_at: nextRemaining <= 0 ? new Date().toISOString() : null,
-      payment_method: paymentMethod,
-      payment_reference: paymentReference?.trim() || shortRecord.payment_reference || null,
-      notes: mergedNotes || null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("short_id", shortRecord.short_id)
-    .select("*")
-    .single()
-  if (res.error) throw res.error
-  return res.data as EmployeeShortRecord
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase
+      .from("employee_shorts")
+      .update({
+        amount_paid: nextPaid,
+        remaining_balance: nextRemaining,
+        status: nextStatus,
+        cleared_at: nextRemaining <= 0 ? nowIso : null,
+        payment_method: paymentMethod,
+        payment_reference: paymentReference?.trim() || shortRecord.payment_reference || null,
+        notes: mergedNotes || null,
+        updated_at: nowIso,
+      })
+      .eq("short_id", shortRecord.short_id)
+      .select("*")
+      .single()
+    if (!res.error) return res.data as EmployeeShortRecord
+    if (!isMissingShortTableError(res.error)) throw res.error
+  }
+
+  const localList = readLocalShorts()
+  const updated: EmployeeShortRecord = {
+    ...shortRecord,
+    amount_paid: nextPaid,
+    remaining_balance: nextRemaining,
+    status: nextStatus,
+    cleared_at: nextRemaining <= 0 ? nowIso : null,
+    payment_method: paymentMethod,
+    payment_reference: paymentReference?.trim() || shortRecord.payment_reference || null,
+    notes: mergedNotes || null,
+    updated_at: nowIso,
+  }
+  writeLocalShorts(localList.map((r) => (r.short_id === shortRecord.short_id ? updated : r)))
+  return updated
 }
 
 export async function markShortsDeductedInPayroll(params: {
@@ -292,41 +367,78 @@ export async function markShortsDeductedInPayroll(params: {
   payrollId: number | null
   payPeriod: string
 }): Promise<void> {
-  if (!isSupabaseConfigured() || !supabase || params.shortIds.length === 0) return
+  if (params.shortIds.length === 0) return
   const nowIso = new Date().toISOString()
-  for (const sid of params.shortIds) {
-    const { data: existing } = await supabase
-      .from("employee_shorts")
-      .select("amount, notes")
-      .eq("short_id", sid)
-      .maybeSingle()
-    const totalAmt = Number((existing as { amount?: number } | null)?.amount || 0)
-    const oldNotes = (existing as { notes?: string | null } | null)?.notes
-    const stampNote = `[Auto-Deducted in Payroll ${params.payPeriod}]`
-    const nextNotes = [oldNotes, stampNote].filter(Boolean).join("\n")
 
-    await supabase
-      .from("employee_shorts")
-      .update({
-        amount_paid: totalAmt,
-        remaining_balance: 0,
-        status: "deducted_in_payroll",
-        payroll_id: params.payrollId,
-        deducted_pay_period: params.payPeriod,
-        deducted_at: nowIso,
-        cleared_at: nowIso,
-        payment_method: "payroll_deduction",
-        notes: nextNotes,
-        updated_at: nowIso,
-      })
-      .eq("short_id", sid)
+  if (isSupabaseConfigured() && supabase) {
+    let hitMissing = false
+    for (const sid of params.shortIds) {
+      const { data: existing, error: fetchErr } = await supabase
+        .from("employee_shorts")
+        .select("amount, notes")
+        .eq("short_id", sid)
+        .maybeSingle()
+      if (fetchErr && isMissingShortTableError(fetchErr)) {
+        hitMissing = true
+        break
+      }
+      const totalAmt = Number((existing as { amount?: number } | null)?.amount || 0)
+      const oldNotes = (existing as { notes?: string | null } | null)?.notes
+      const stampNote = `[Auto-Deducted in Payroll ${params.payPeriod}]`
+      const nextNotes = [oldNotes, stampNote].filter(Boolean).join("\n")
+
+      const upd = await supabase
+        .from("employee_shorts")
+        .update({
+          amount_paid: totalAmt,
+          remaining_balance: 0,
+          status: "deducted_in_payroll",
+          payroll_id: params.payrollId,
+          deducted_pay_period: params.payPeriod,
+          deducted_at: nowIso,
+          cleared_at: nowIso,
+          payment_method: "payroll_deduction",
+          notes: nextNotes,
+          updated_at: nowIso,
+        })
+        .eq("short_id", sid)
+      if (upd.error && isMissingShortTableError(upd.error)) {
+        hitMissing = true
+        break
+      }
+    }
+    if (!hitMissing) return
   }
+
+  const idSet = new Set(params.shortIds)
+  const localList = readLocalShorts().map((r) => {
+    if (!idSet.has(r.short_id)) return r
+    const stampNote = `[Auto-Deducted in Payroll ${params.payPeriod}]`
+    return {
+      ...r,
+      amount_paid: r.amount,
+      remaining_balance: 0,
+      status: "deducted_in_payroll" as const,
+      payroll_id: params.payrollId,
+      deducted_pay_period: params.payPeriod,
+      deducted_at: nowIso,
+      cleared_at: nowIso,
+      payment_method: "payroll_deduction",
+      notes: [r.notes, stampNote].filter(Boolean).join("\n"),
+      updated_at: nowIso,
+    }
+  })
+  writeLocalShorts(localList)
 }
 
 export async function deleteEmployeeShort(shortId: number): Promise<void> {
-  if (!isSupabaseConfigured() || !supabase) return
-  const res = await supabase.from("employee_shorts").delete().eq("short_id", shortId)
-  if (res.error) throw res.error
+  if (isSupabaseConfigured() && supabase) {
+    const res = await supabase.from("employee_shorts").delete().eq("short_id", shortId)
+    if (!res.error) return
+    if (!isMissingShortTableError(res.error)) throw res.error
+  }
+  const localList = readLocalShorts().filter((r) => r.short_id !== shortId)
+  writeLocalShorts(localList)
 }
 
 export function serializeShortsDeductionTag(meta: ShortsPayrollDeductMeta, existingNotes?: string | null): string {

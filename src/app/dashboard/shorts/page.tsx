@@ -3,8 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
-  AlertTriangle,
-  ArrowRight,
   BadgeAlert,
   Calendar,
   CheckCircle2,
@@ -17,7 +15,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UserMinus,
   Users,
@@ -41,7 +38,7 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { UltraPagination } from "@/components/ui/ultra-pagination"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, getErrorMessage } from "@/lib/utils"
-import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { exportUltraMultiSheetExcel } from "@/lib/ultra-excel-export"
 import { loadTaxConfig } from "@/lib/tax-settings"
 import {
@@ -485,12 +482,10 @@ function RepayEmployeeShortModal({
 }
 
 export default function EmployeeShortsPage() {
-  const activeSchema = useMemo(() => getActiveDbSchema(), [])
   const todayIso = useMemo(() => getEatTodayDateIso(), [])
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [tableMissing, setTableMissing] = useState(false)
   const [shorts, setShorts] = useState<EmployeeShortRecord[]>([])
   const [employees, setEmployees] = useState<StaffUserRef[]>([])
   const [stations, setStations] = useState<StationRef[]>([])
@@ -535,7 +530,6 @@ export default function EmployeeShortsPage() {
       setEmployees((empRes.data || []) as StaffUserRef[])
       setStations((stRes.data || []) as StationRef[])
       setShorts(shortsRes.shorts)
-      setTableMissing(shortsRes.tableMissing)
     } catch (err) {
       toast.error("Load Failed", getErrorMessage(err))
     } finally {
@@ -804,78 +798,82 @@ export default function EmployeeShortsPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-5 pb-12">
-        {/* Executive Aurora Header */}
-        <div className="bg-white/95 backdrop-blur-xl rounded-[26px] border border-white shadow-[0_10px_40px_rgba(12,35,90,0.08)] p-5 sm:p-6">
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-3 py-1 rounded-full bg-[#071b45] text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3 h-3 text-rose-300" />
-                  STAFF SHORTS &amp; PAYROLL RECOVERY ENGINE
-                </span>
-                <span className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-black">
-                  2nd-of-Month Auto-Payroll Rule Active
-                </span>
+      <div className="space-y-5">
+        {/* 1. COMPACT PEARL COMMAND HEADER (matches /dashboard/sales density) */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(15,40,95,0.07)] p-4 sm:p-5 space-y-3.5 no-print">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(225,29,72,0.28)] ring-1 ring-white/40"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #be123c 55%, #f43f5e 100%)" }}
+              >
+                <UserMinus className="w-6 h-6 text-rose-200" />
               </div>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-                <UserMinus className="w-6 h-6 text-rose-600 shrink-0" />
-                Employee Shorts &amp; Monthly Payroll Auto-Deduction
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
-                Record shift cash shortages, meter variances, or stock shorts per employee. Any short not paid/cleared
-                before the <strong>2nd of every month</strong> automatically surfaces in{" "}
-                <strong>Payroll → Shorts Deduction</strong> and deducts from net salary.
-              </p>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                    Employee Shorts &amp; Payroll Auto-Recovery
+                  </h1>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold shrink-0">
+                    <ShieldCheck className="w-3 h-3" />
+                    {shorts.length} Logged · 2nd Monthly Auto-Deduct
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Unpaid shift shortages or variances past the 2nd of every month deduct automatically in Monthly Payroll
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button type="button" variant="outline" onClick={loadData} disabled={refreshing} className="rounded-xl gap-1.5">
-                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} /> Refresh
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden 2xl:flex items-center gap-1.5 mr-1">
+                <Link
+                  href="/dashboard/payroll"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition"
+                >
+                  <Wallet className="w-3.5 h-3.5" /> Payroll
+                </Link>
+                <Link
+                  href="/dashboard/cash-drops"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                >
+                  <HandCoins className="w-3.5 h-3.5" /> Cash Drops
+                </Link>
+              </div>
+              <Button variant="outline" size="sm" onClick={handleExportExcel} className="text-emerald-700 border-emerald-200">
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Excel</span>
               </Button>
-              <Button type="button" variant="outline" onClick={handleExportExcel} className="rounded-xl gap-1.5 text-emerald-700 border-emerald-200">
-                <FileSpreadsheet className="w-4 h-4" /> Excel
+              <Button variant="outline" size="sm" onClick={() => window.print()}>
+                <Printer className="w-3.5 h-3.5" />
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => window.print()}
-                className="rounded-xl gap-1.5"
-              >
-                <Printer className="w-4 h-4" /> Print
+              <Button variant="outline" size="sm" onClick={loadData} disabled={refreshing}>
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
               </Button>
-              <Link
-                href="/dashboard/payroll"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
-              >
-                Open Payroll <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-              <Button
-                type="button"
-                onClick={() => setShowAddModal(true)}
-                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold gap-1.5 shadow-sm"
-              >
-                <Plus className="w-4 h-4" /> Enter Employee Short
+              <Button variant="aurora" size="sm" onClick={() => setShowAddModal(true)}>
+                <Plus className="w-4 h-4" /> Enter Short
               </Button>
             </div>
           </div>
 
-          <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               {[
-                { id: "all", label: `All Shorts (${shorts.length})` },
-                { id: "payroll_ready", label: `Past 2nd Cutoff · Payroll Ready (${kpis.pastCutoffCount})` },
+                { id: "all", label: `All (${shorts.length})` },
+                { id: "payroll_ready", label: `Due Past 2nd (${kpis.pastCutoffCount})` },
                 { id: "open", label: "Open" },
-                { id: "partially_paid", label: "Partially Paid" },
-                { id: "cleared", label: "Cleared Direct" },
-                { id: "deducted_in_payroll", label: "Deducted in Payroll" },
+                { id: "partially_paid", label: "Partial" },
+                { id: "cleared", label: "Cleared" },
+                { id: "deducted_in_payroll", label: "Payroll Deducted" },
               ].map((st) => (
                 <button
                   key={st.id}
                   type="button"
                   onClick={() => setStatusFilter(st.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
-                    statusFilter === st.id ? "bg-[#071b45] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                    statusFilter === st.id
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                      : "bg-[#f8fbff] text-slate-600 border-slate-200 hover:border-blue-300"
                   }`}
                 >
                   {st.label}
@@ -887,7 +885,7 @@ export default function EmployeeShortsPage() {
               <select
                 value={stationFilter === "all" ? "all" : String(stationFilter)}
                 onChange={(e) => setStationFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+                className="px-3 py-1.5 rounded-full border border-slate-200 bg-[#f8fbff] text-xs font-bold text-slate-700"
               >
                 <option value="all">All Stations</option>
                 {stations.map((s) => (
@@ -897,78 +895,72 @@ export default function EmployeeShortsPage() {
                 ))}
               </select>
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-blue-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search staff, short code..."
-                  className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium w-52 outline-none"
+                  placeholder="Search staff or code..."
+                  className="pl-8 pr-3 py-1.5 rounded-full border border-slate-200 bg-[#f5f8fd] text-xs font-semibold text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-400 outline-none w-48 sm:w-56"
                 />
               </div>
             </div>
           </div>
         </div>
 
-        {tableMissing && (
-          <div className="rounded-[22px] bg-amber-50/90 border border-amber-200 p-4 flex items-center gap-3 text-xs text-amber-900">
-            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-            <span>
-              The employee shorts ledger is currently initializing for schema <strong>{activeSchema}</strong>. Contact
-              your system administrator if shorts cannot be saved.
-            </span>
-          </div>
-        )}
-
-        {/* 6 UltraHero KPI Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        {/* 2. 6-CARD 3D GLOWING ORB KPI STRIP (non-truncating responsive 2xl:grid-cols-6) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
           <UltraHeroCard
             variant="rose"
-            icon={<BadgeAlert className="w-5 h-5 text-white" />}
-            label="Past 2nd Cutoff (Payroll Due)"
+            icon={<BadgeAlert className="w-4 h-4" />}
+            label="Past 2nd Due"
             value={formatCurrency(kpis.pastCutoffPayrollDue)}
-            sublabel={`${kpis.pastCutoffCount} short(s) ready for auto-deduct`}
-            badge="AUTO PAYROLL"
+            sublabel={`${kpis.pastCutoffCount} due next payroll`}
+            badge="AUTO DEDUCT"
+            trendSeries={shorts.slice(0, 8).map((s) => s.remaining_balance)}
+            onClick={() => setStatusFilter("payroll_ready")}
           />
           <UltraHeroCard
             variant="amber"
-            icon={<ShieldAlert className="w-5 h-5 text-white" />}
-            label="Total Unpaid Shorts"
+            icon={<ShieldAlert className="w-4 h-4" />}
+            label="Unpaid Shorts"
             value={formatCurrency(kpis.unpaidBalance)}
-            sublabel={`${kpis.affectedStaffCount} staff with balance`}
-            badge="EXPOSURE"
+            sublabel={`${kpis.affectedStaffCount} staff w/ balance`}
+            badge="OPEN"
+            trendSeries={shorts.slice(0, 8).map((s) => s.amount)}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<HandCoins className="w-5 h-5 text-white" />}
-            label="Cleared Before Cutoff"
+            icon={<HandCoins className="w-4 h-4" />}
+            label="Repaid Direct"
             value={formatCurrency(kpis.repaidDirect)}
-            sublabel="Paid direct Cash / M-Pesa"
+            sublabel="Cleared before cutoff"
             badge="REPAID"
+            trendSeries={shorts.slice(0, 8).map((s) => s.amount_paid)}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<Wallet className="w-5 h-5 text-white" />}
-            label="Deducted in Payroll"
+            icon={<Wallet className="w-4 h-4" />}
+            label="Payroll Deduct"
             value={formatCurrency(kpis.deductedInPayroll)}
-            sublabel="Recovered from monthly salaries"
-            badge="RECOVERED"
+            sublabel="Recovered in salary runs"
+            badge="PAYROLL"
           />
           <UltraHeroCard
             variant="blue"
-            icon={<Calendar className="w-5 h-5 text-white" />}
-            label="Total Shorts Logged"
+            icon={<Calendar className="w-4 h-4" />}
+            label="Total Logged"
             value={formatCurrency(kpis.totalOriginal)}
-            sublabel={`${shorts.length} total incidents`}
+            sublabel={`${shorts.length} total incident(s)`}
             badge="ALL TIME"
           />
           <UltraHeroCard
             variant="cyan"
-            icon={<Users className="w-5 h-5 text-white" />}
-            label="Cutoff Rule Window"
+            icon={<Users className="w-4 h-4" />}
+            label="Cutoff Policy"
             value="2nd Monthly"
-            sublabel={`Today EAT: ${todayIso}`}
-            badge="POLICY"
+            sublabel={`Today: ${todayIso}`}
+            badge="ACTIVE"
           />
         </div>
 
