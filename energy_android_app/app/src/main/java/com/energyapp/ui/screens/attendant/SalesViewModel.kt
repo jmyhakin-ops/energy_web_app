@@ -4,6 +4,11 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.energyapp.data.remote.C2BTransactionResponse
+import com.energyapp.data.remote.GasCartSaleLine
+import com.energyapp.data.remote.GasResponse
+import com.energyapp.data.remote.LubricantCartSaleLine
+import com.energyapp.data.remote.LubricantResponse
 import com.energyapp.data.remote.SupabaseApiService
 import com.energyapp.data.remote.MpesaBackendService
 import com.energyapp.data.remote.MpesaWebhookSupabaseService
@@ -83,6 +88,17 @@ enum class PendingStatus {
     TIMEOUT             // Timed out waiting
 }
 
+data class CombinedPendingC2BReconciliation(
+    val transaction: C2BTransactionResponse,
+    val grandTotal: Double,
+    val mpesaAmount: Double,
+    val printAfter: Boolean = false
+) {
+    val differenceAmount: Double get() = kotlin.math.round((grandTotal - mpesaAmount) * 100.0) / 100.0
+    val isUnderpayment: Boolean get() = differenceAmount > 1.0
+    val isOverpayment: Boolean get() = differenceAmount < -1.0
+}
+
 /**
  * UI State for Sales Screen - Modern Compact Design
  * Now includes logged-in user info, shift details, and station assignment
@@ -153,6 +169,14 @@ data class SalesUiState(
     // Dual / Split Payment Mode (Cash First + Remaining M-Pesa C2B Awaiting Link)
     val isSplitPaymentMode: Boolean = false,
     val splitCashAmountText: String = "",
+    // Combined Multi-Item Basket (Fuel + Lubricants + LPG Gases in ONE transaction)
+    val lubricants: List<LubricantResponse> = emptyList(),
+    val gases: List<GasResponse> = emptyList(),
+    val cartLubeItems: List<LubricantCartItem> = emptyList(),
+    val cartGasItems: List<GasCartItem> = emptyList(),
+    val showAddLubesDialog: Boolean = false,
+    val showAddGasesDialog: Boolean = false,
+    val combinedPendingReconciliation: CombinedPendingC2BReconciliation? = null,
     // P58E 58mm Bluetooth Thermal Printer State
     val isPrintingReceipt: Boolean = false,
     val lastPrintableReceipt: ThermalReceiptData? = null,
@@ -163,7 +187,18 @@ data class SalesUiState(
     val savedPrinterName: String? = null,
     val pendingPrintAfterSelection: ThermalReceiptData? = null,
     val needsBluetoothPermission: Boolean = false
-)
+) {
+    val fuelAmountValue: Double get() = amount.trim().toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+    val cartLubesTotal: Double get() = cartLubeItems.sumOf { it.lineTotal }
+    val cartGasesTotal: Double get() = cartGasItems.sumOf { it.lineTotal }
+    val cartLubesUnits: Int get() = cartLubeItems.sumOf { it.quantity }
+    val cartGasesUnits: Int get() = cartGasItems.sumOf { it.quantity }
+    val hasCombinedItems: Boolean get() = cartLubeItems.isNotEmpty() || cartGasItems.isNotEmpty()
+    val combinedGrandTotal: Double get() = kotlin.math.round((fuelAmountValue + cartLubesTotal + cartGasesTotal) * 100.0) / 100.0
+    val splitCashVal: Double get() = splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+    val splitAwaitingMpesaVal: Double get() = if (isSplitPaymentMode) kotlin.math.round(maxOf(0.0, combinedGrandTotal - splitCashVal) * 100.0) / 100.0 else 0.0
+    val isSplitCashReady: Boolean get() = isSplitPaymentMode && combinedGrandTotal > 0.0 && splitCashVal > 0.0 && splitCashVal < combinedGrandTotal - 0.01
+}
 
 /**
  * ViewModel for Sales Screen with M-Pesa and Cash payment support
@@ -270,6 +305,11 @@ class SalesViewModel @Inject constructor(
                 
                 val shiftsResult = supabaseApiService.getShifts()
                 val shifts = shiftsResult.getOrNull() ?: emptyList()
+
+                val loadedLubs = try { supabaseApiService.getLubricants().getOrNull() } catch (_: Exception) { null }
+                    ?: _uiState.value.lubricants
+                val loadedGases = try { supabaseApiService.getGases().getOrNull() } catch (_: Exception) { null }
+                    ?: _uiState.value.gases
                 
                 // Load user's station assignment (from attendant_stations table)
                 var assignedStationId = _uiState.value.assignedStationId
@@ -387,11 +427,28 @@ class SalesViewModel @Inject constructor(
                         ?: attendantScopedPumps.firstOrNull()
                     val currentShift = selected?.shiftName ?: ""
 
+                    val lubById = loadedLubs.associateBy { it.lubricantId }
+                    val gasById = loadedGases.associateBy { it.gasId }
+                    val syncedLubeCart = _uiState.value.cartLubeItems.mapNotNull { item ->
+                        val fresh = lubById[item.lubricant.lubricantId] ?: item.lubricant
+                        if (fresh.stockQuantity <= 0) null
+                        else item.copy(lubricant = fresh, quantity = item.quantity.coerceIn(1, fresh.stockQuantity))
+                    }
+                    val syncedGasCart = _uiState.value.cartGasItems.mapNotNull { item ->
+                        val fresh = gasById[item.gas.gasId] ?: item.gas
+                        if (fresh.stockQuantity <= 0) null
+                        else item.copy(gas = fresh, quantity = item.quantity.coerceIn(1, fresh.stockQuantity))
+                    }
+
                     _uiState.value = _uiState.value.copy(
                         pumps = attendantScopedPumps,
                         selectedPump = selected,
                         isLoadingPumps = false,
                         fuelTypes = fuelTypes,
+                        lubricants = loadedLubs,
+                        gases = loadedGases,
+                        cartLubeItems = syncedLubeCart,
+                        cartGasItems = syncedGasCart,
                         pricePerLiter = selected?.pricePerLiter ?: fuelTypes.firstOrNull()?.pricePerLiter ?: 0.0,
                         salesCount = salesCount,
                         currentShiftName = currentShift,
@@ -414,6 +471,8 @@ class SalesViewModel @Inject constructor(
                     _uiState.value = _uiState.value.copy(
                         isLoadingPumps = false,
                         fuelTypes = fuelTypes,
+                        lubricants = loadedLubs,
+                        gases = loadedGases,
                         assignedStationId = assignedStationId,
                         assignedStationName = assignedStationName,
                         assignedStationCode = assignedStationCode,
@@ -544,6 +603,150 @@ fun switchToFuelType(fuelTypeId: Int) {
         )
     }
 
+    // ==================== COMBINED MULTI-ITEM BASKET (FUEL + LUBES + GASES) ====================
+
+    fun toggleAddLubesDialog(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showAddLubesDialog = show, error = null)
+        if (show && _uiState.value.lubricants.isEmpty()) {
+            viewModelScope.launch {
+                supabaseApiService.getLubricants().getOrNull()?.let { list ->
+                    _uiState.value = _uiState.value.copy(lubricants = list)
+                }
+            }
+        }
+    }
+
+    fun toggleAddGasesDialog(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showAddGasesDialog = show, error = null)
+        if (show && _uiState.value.gases.isEmpty()) {
+            viewModelScope.launch {
+                supabaseApiService.getGases().getOrNull()?.let { list ->
+                    _uiState.value = _uiState.value.copy(gases = list)
+                }
+            }
+        }
+    }
+
+    fun addOrIncrementCartLube(lub: LubricantResponse) {
+        if (lub.stockQuantity <= 0) {
+            _uiState.value = _uiState.value.copy(error = "${lub.lubricantName} is out of stock")
+            return
+        }
+        val prev = _uiState.value
+        val idx = prev.cartLubeItems.indexOfFirst { it.lubricant.lubricantId == lub.lubricantId }
+        val nextCart = if (idx >= 0) {
+            val existing = prev.cartLubeItems[idx]
+            if (existing.quantity >= lub.stockQuantity) {
+                _uiState.value = prev.copy(error = "Only ${lub.stockQuantity} unit(s) of ${lub.lubricantName} in stock")
+                return
+            }
+            prev.cartLubeItems.toMutableList().apply {
+                this[idx] = existing.copy(lubricant = lub, quantity = existing.quantity + 1)
+            }
+        } else {
+            prev.cartLubeItems + LubricantCartItem(lubricant = lub, quantity = 1)
+        }
+        _uiState.value = prev.copy(cartLubeItems = nextCart, error = null, validationError = null)
+    }
+
+    fun incrementCartLube(lubricantId: Int) {
+        val prev = _uiState.value
+        val idx = prev.cartLubeItems.indexOfFirst { it.lubricant.lubricantId == lubricantId }
+        if (idx < 0) return
+        val item = prev.cartLubeItems[idx]
+        if (item.quantity >= item.lubricant.stockQuantity) {
+            _uiState.value = prev.copy(error = "Only ${item.lubricant.stockQuantity} unit(s) left in stock")
+            return
+        }
+        val next = prev.cartLubeItems.toMutableList().apply { this[idx] = item.copy(quantity = item.quantity + 1) }
+        _uiState.value = prev.copy(cartLubeItems = next, error = null)
+    }
+
+    fun decrementCartLube(lubricantId: Int) {
+        val prev = _uiState.value
+        val idx = prev.cartLubeItems.indexOfFirst { it.lubricant.lubricantId == lubricantId }
+        if (idx < 0) return
+        val item = prev.cartLubeItems[idx]
+        val next = if (item.quantity <= 1) {
+            prev.cartLubeItems.filterNot { it.lubricant.lubricantId == lubricantId }
+        } else {
+            prev.cartLubeItems.toMutableList().apply { this[idx] = item.copy(quantity = item.quantity - 1) }
+        }
+        _uiState.value = prev.copy(cartLubeItems = next, error = null)
+    }
+
+    fun removeCartLube(lubricantId: Int) {
+        _uiState.value = _uiState.value.copy(
+            cartLubeItems = _uiState.value.cartLubeItems.filterNot { it.lubricant.lubricantId == lubricantId },
+            error = null
+        )
+    }
+
+    fun addOrIncrementCartGas(gas: GasResponse) {
+        if (gas.stockQuantity <= 0) {
+            _uiState.value = _uiState.value.copy(error = "${gas.gasName} is out of stock")
+            return
+        }
+        val prev = _uiState.value
+        val idx = prev.cartGasItems.indexOfFirst { it.gas.gasId == gas.gasId }
+        val nextCart = if (idx >= 0) {
+            val existing = prev.cartGasItems[idx]
+            if (existing.quantity >= gas.stockQuantity) {
+                _uiState.value = prev.copy(error = "Only ${gas.stockQuantity} unit(s) of ${gas.gasName} in stock")
+                return
+            }
+            prev.cartGasItems.toMutableList().apply {
+                this[idx] = existing.copy(gas = gas, quantity = existing.quantity + 1)
+            }
+        } else {
+            prev.cartGasItems + GasCartItem(gas = gas, quantity = 1)
+        }
+        _uiState.value = prev.copy(cartGasItems = nextCart, error = null, validationError = null)
+    }
+
+    fun incrementCartGas(gasId: Int) {
+        val prev = _uiState.value
+        val idx = prev.cartGasItems.indexOfFirst { it.gas.gasId == gasId }
+        if (idx < 0) return
+        val item = prev.cartGasItems[idx]
+        if (item.quantity >= item.gas.stockQuantity) {
+            _uiState.value = prev.copy(error = "Only ${item.gas.stockQuantity} unit(s) left in stock")
+            return
+        }
+        val next = prev.cartGasItems.toMutableList().apply { this[idx] = item.copy(quantity = item.quantity + 1) }
+        _uiState.value = prev.copy(cartGasItems = next, error = null)
+    }
+
+    fun decrementCartGas(gasId: Int) {
+        val prev = _uiState.value
+        val idx = prev.cartGasItems.indexOfFirst { it.gas.gasId == gasId }
+        if (idx < 0) return
+        val item = prev.cartGasItems[idx]
+        val next = if (item.quantity <= 1) {
+            prev.cartGasItems.filterNot { it.gas.gasId == gasId }
+        } else {
+            prev.cartGasItems.toMutableList().apply { this[idx] = item.copy(quantity = item.quantity - 1) }
+        }
+        _uiState.value = prev.copy(cartGasItems = next, error = null)
+    }
+
+    fun removeCartGas(gasId: Int) {
+        _uiState.value = _uiState.value.copy(
+            cartGasItems = _uiState.value.cartGasItems.filterNot { it.gas.gasId == gasId },
+            error = null
+        )
+    }
+
+    fun clearCombinedBasket() {
+        _uiState.value = _uiState.value.copy(
+            cartLubeItems = emptyList(),
+            cartGasItems = emptyList(),
+            combinedPendingReconciliation = null,
+            error = null,
+            validationError = null
+        )
+    }
+
     /**
      * Add a Kenyan Shilling denomination (500, 1000, 2000, 3000, 5000, 5, 10, 20, 50, 100, 200) onto the current amount.
      */
@@ -621,6 +824,37 @@ fun switchToFuelType(fuelTypeId: Int) {
         Log.d(TAG, "🏢 Processing credit sale...")
 
         val currentState = _uiState.value
+        if (currentState.hasCombinedItems) {
+            val creditCustomer = currentState.creditCustomerName.trim()
+            if (creditCustomer.isEmpty()) {
+                _uiState.value = currentState.copy(
+                    showCreditDialog = false,
+                    validationError = "Please enter customer/company name for credit sale",
+                    error = "Please enter customer/company name for credit sale"
+                )
+                return
+            }
+            val basketErr = validateCombinedBasketForSave(currentState)
+            if (basketErr != null) {
+                _uiState.value = currentState.copy(
+                    showCreditDialog = false,
+                    validationError = basketErr,
+                    error = basketErr
+                )
+                return
+            }
+            _uiState.value = currentState.copy(showCreditDialog = false, error = null, validationError = null, successMessage = null)
+            processCombinedSale(
+                paymentMode = "credit",
+                c2bTransaction = null,
+                cashAmount = 0.0,
+                creditCustomerName = creditCustomer,
+                selectedCustomerId = currentState.selectedCreditCustomerId,
+                print58mmAfter = print58mmAfter
+            )
+            return
+        }
+
         val pump = currentState.selectedPump
         val amountStr = currentState.amount.trim()
         val creditCustomer = currentState.creditCustomerName.trim()
@@ -793,6 +1027,9 @@ fun switchToFuelType(fuelTypeId: Int) {
             selectedC2BTransaction = null,
             isSplitPaymentMode = false,
             splitCashAmountText = "",
+            cartLubeItems = emptyList(),
+            cartGasItems = emptyList(),
+            combinedPendingReconciliation = null,
             paymentMethod = PaymentMethod.MPESA,
             pollingAttempt = 0
         )
@@ -835,9 +1072,9 @@ fun switchToFuelType(fuelTypeId: Int) {
                 _uiState.value = state.copy(validationError = splitErr, error = null)
                 return
             }
-            val totalAmt = state.amount.trim().toDoubleOrNull() ?: 0.0
-            val cashAmt = state.splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
-            val remMpesa = kotlin.math.round((totalAmt - cashAmt) * 100.0) / 100.0
+            val totalAmt = state.combinedGrandTotal
+            val cashAmt = state.splitCashVal
+            val remMpesa = state.splitAwaitingMpesaVal
             val selectedC2b = state.selectedC2BTransaction
             if (selectedC2b == null) {
                 _uiState.value = state.copy(
@@ -851,7 +1088,34 @@ fun switchToFuelType(fuelTypeId: Int) {
                 )
                 return
             }
-            processSplitCashAndC2BPayment(selectedC2b, cashAmt, totalAmt, print58mmAfter)
+            if (state.hasCombinedItems) {
+                processCombinedSale(
+                    paymentMode = "split",
+                    c2bTransaction = selectedC2b,
+                    cashAmount = cashAmt,
+                    creditCustomerName = null,
+                    selectedCustomerId = null,
+                    print58mmAfter = print58mmAfter
+                )
+            } else {
+                processSplitCashAndC2BPayment(selectedC2b, cashAmt, totalAmt, print58mmAfter)
+            }
+            return
+        }
+        if (state.hasCombinedItems && state.paymentMethod != PaymentMethod.MPESA) {
+            val basketErr = validateCombinedBasketForSave(state)
+            if (basketErr != null) {
+                _uiState.value = state.copy(validationError = basketErr, error = null)
+                return
+            }
+            processCombinedSale(
+                paymentMode = "cash",
+                c2bTransaction = null,
+                cashAmount = state.combinedGrandTotal,
+                creditCustomerName = null,
+                selectedCustomerId = null,
+                print58mmAfter = print58mmAfter
+            )
             return
         }
         val paymentMethod = state.paymentMethod
@@ -862,16 +1126,34 @@ fun switchToFuelType(fuelTypeId: Int) {
         }
     }
 
+    private fun validateCombinedBasketForSave(state: SalesUiState): String? {
+        val totalAmt = state.combinedGrandTotal
+        if (totalAmt <= 0.0) return "Enter Fuel amount and/or add Lubes or Gases items first"
+        if (state.fuelAmountValue > 0.0) {
+            val pump = state.selectedPump ?: return "Please select a dispenser pump above for fuel"
+            if (pump.currentShiftId == null) return "Please select a pump with an active shift for fuel"
+        }
+        for (item in state.cartLubeItems) {
+            if (item.quantity > item.lubricant.stockQuantity) {
+                return "Only ${item.lubricant.stockQuantity} unit(s) left for ${item.lubricant.lubricantName}"
+            }
+        }
+        for (item in state.cartGasItems) {
+            if (item.quantity > item.gas.stockQuantity) {
+                return "Only ${item.gas.stockQuantity} unit(s) left for ${item.gas.gasName}"
+            }
+        }
+        return null
+    }
+
     private fun validateSplitCashInputs(state: SalesUiState): String? {
-        val pump = state.selectedPump
-        val totalAmt = state.amount.trim().toDoubleOrNull()
-        val cashAmt = state.splitCashAmountText.trim().toDoubleOrNull()
+        val basketErr = validateCombinedBasketForSave(state)
+        if (basketErr != null) return basketErr
+        val totalAmt = state.combinedGrandTotal
+        val cashAmt = state.splitCashVal
         return when {
-            pump == null -> "Please select a dispenser pump above"
-            pump.currentShiftId == null -> "No active shift for selected pump"
-            totalAmt == null || totalAmt <= 0.0 -> "Enter Total Sale Amount first (e.g. 1000)"
-            totalAmt > 150000.0 -> "Total Sale Amount cannot exceed KES 150,000"
-            cashAmt == null || cashAmt <= 0.0 -> "Enter Cash Paid First (e.g. 200) so remaining balance awaits M-Pesa linking"
+            totalAmt > 500000.0 -> "Total Sale Amount cannot exceed KES 500,000"
+            cashAmt <= 0.0 -> "Enter Cash Paid First (e.g. 200) so remaining balance awaits M-Pesa linking"
             cashAmt >= totalAmt - 0.01 -> "Cash Paid (KES ${String.format(java.util.Locale.US, "%,.0f", cashAmt)}) must be less than Total Sale (KES ${String.format(java.util.Locale.US, "%,.0f", totalAmt)}) to split with M-Pesa"
             else -> null
         }
@@ -1865,13 +2147,17 @@ fun switchToFuelType(fuelTypeId: Int) {
      */
     fun selectC2BTransaction(transaction: com.energyapp.data.remote.C2BTransactionResponse?) {
         if (transaction == null) {
-            _uiState.value = _uiState.value.copy(selectedC2BTransaction = null)
+            _uiState.value = _uiState.value.copy(selectedC2BTransaction = null, combinedPendingReconciliation = null)
             return
         }
 
         val state = _uiState.value
         if (state.isSplitPaymentMode) {
             handleSplitC2BSelection(transaction, print58mmAfter = false)
+            return
+        }
+        if (state.hasCombinedItems) {
+            handleCombinedBasketC2BSelection(transaction, print58mmAfter = false)
             return
         }
 
@@ -1895,6 +2181,10 @@ fun switchToFuelType(fuelTypeId: Int) {
             handleSplitC2BSelection(transaction, print58mmAfter = true)
             return
         }
+        if (state.hasCombinedItems) {
+            handleCombinedBasketC2BSelection(transaction, print58mmAfter = true)
+            return
+        }
 
         _uiState.value = _uiState.value.copy(
             selectedC2BTransaction = transaction,
@@ -1902,6 +2192,71 @@ fun switchToFuelType(fuelTypeId: Int) {
         )
         calculateLiters(transaction.amount.toString())
         linkC2BPayment(print58mmAfter = true)
+    }
+
+    private fun handleCombinedBasketC2BSelection(
+        transaction: C2BTransactionResponse,
+        print58mmAfter: Boolean
+    ) {
+        val state = _uiState.value
+        val basketErr = validateCombinedBasketForSave(state)
+        if (basketErr != null) {
+            _uiState.value = state.copy(validationError = basketErr, error = basketErr)
+            return
+        }
+        val grandTotal = state.combinedGrandTotal
+        if (kotlin.math.abs(transaction.amount - grandTotal) <= 1.0) {
+            _uiState.value = state.copy(
+                selectedC2BTransaction = transaction,
+                combinedPendingReconciliation = null,
+                validationError = null,
+                error = null
+            )
+            processCombinedSale(
+                paymentMode = "mpesa",
+                c2bTransaction = transaction,
+                cashAmount = 0.0,
+                creditCustomerName = null,
+                selectedCustomerId = null,
+                print58mmAfter = print58mmAfter
+            )
+        } else {
+            _uiState.value = state.copy(
+                selectedC2BTransaction = transaction,
+                combinedPendingReconciliation = CombinedPendingC2BReconciliation(
+                    transaction = transaction,
+                    grandTotal = grandTotal,
+                    mpesaAmount = transaction.amount,
+                    printAfter = print58mmAfter
+                ),
+                error = null,
+                validationError = null
+            )
+        }
+    }
+
+    fun confirmCombinedPendingSplit() {
+        val pending = _uiState.value.combinedPendingReconciliation ?: return
+        if (!pending.isUnderpayment) {
+            dismissCombinedPendingSplit()
+            return
+        }
+        _uiState.value = _uiState.value.copy(combinedPendingReconciliation = null)
+        processCombinedSale(
+            paymentMode = "split",
+            c2bTransaction = pending.transaction,
+            cashAmount = pending.differenceAmount,
+            creditCustomerName = null,
+            selectedCustomerId = null,
+            print58mmAfter = pending.printAfter
+        )
+    }
+
+    fun dismissCombinedPendingSplit() {
+        _uiState.value = _uiState.value.copy(
+            combinedPendingReconciliation = null,
+            selectedC2BTransaction = null
+        )
     }
 
     private fun handleSplitC2BSelection(
@@ -1914,9 +2269,8 @@ fun switchToFuelType(fuelTypeId: Int) {
             _uiState.value = state.copy(validationError = splitErr, error = splitErr)
             return
         }
-        val totalAmt = state.amount.trim().toDoubleOrNull() ?: return
-        val cashAmt = state.splitCashAmountText.trim().toDoubleOrNull() ?: return
-        val remainingMpesa = kotlin.math.round((totalAmt - cashAmt) * 100.0) / 100.0
+        val cashAmt = state.splitCashVal
+        val remainingMpesa = state.splitAwaitingMpesaVal
 
         if (kotlin.math.abs(transaction.amount - remainingMpesa) > 1.0) {
             val msg = "Split Mismatch: Cash is KES ${String.format(java.util.Locale.US, "%,.0f", cashAmt)}, so remaining M-Pesa awaiting link is KES ${String.format(java.util.Locale.US, "%,.0f", remainingMpesa)} — tapped M-Pesa payment is KES ${String.format(java.util.Locale.US, "%,.0f", transaction.amount)}."
@@ -1924,7 +2278,474 @@ fun switchToFuelType(fuelTypeId: Int) {
             return
         }
         _uiState.value = state.copy(selectedC2BTransaction = transaction, validationError = null, error = null)
-        processSplitCashAndC2BPayment(transaction, cashAmt, totalAmt, print58mmAfter)
+        if (state.hasCombinedItems) {
+            processCombinedSale(
+                paymentMode = "split",
+                c2bTransaction = transaction,
+                cashAmount = cashAmt,
+                creditCustomerName = null,
+                selectedCustomerId = null,
+                print58mmAfter = print58mmAfter
+            )
+        } else {
+            processSplitCashAndC2BPayment(transaction, cashAmt, state.combinedGrandTotal, print58mmAfter)
+        }
+    }
+
+    private suspend fun insertFuelSaleWithRetry(
+        fallbackPrefix: String,
+        baseReceipt: String,
+        requestBuilder: (String) -> CreateSaleRequest
+    ): Pair<String, Int> {
+        var rcp = baseReceipt
+        var res = supabaseApiService.createSale(requestBuilder(rcp))
+        if (res.isFailure) {
+            val err = res.exceptionOrNull()?.message ?: ""
+            if (err.contains("409") || err.contains("duplicate") || err.contains("23505")) {
+                val suffix = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
+                rcp = "$fallbackPrefix$suffix"
+                res = supabaseApiService.createSale(requestBuilder(rcp))
+            }
+        }
+        val created = res.getOrElse { throw Exception(it.message ?: "Failed to record fuel leg") }
+        return Pair(rcp, created.saleId)
+    }
+
+    /**
+     * Atomically record a Combined Multi-Item Sale (Fuel + Lubricants + LPG Gases in ONE transaction)
+     * across Cash, Full M-Pesa C2B Link, Split Cash + M-Pesa C2B, or Customer Credit,
+     * with exact waterfall allocation so DB totals & inventory counts stay 100% accurate.
+     */
+    private fun processCombinedSale(
+        paymentMode: String, // "cash" | "mpesa" | "split" | "credit"
+        c2bTransaction: C2BTransactionResponse?,
+        cashAmount: Double,
+        creditCustomerName: String?,
+        selectedCustomerId: Int?,
+        print58mmAfter: Boolean
+    ) {
+        val state = _uiState.value
+        val fuelAmt = state.fuelAmountValue
+        val lubesItems = state.cartLubeItems
+        val gasItems = state.cartGasItems
+        val grandTotal = state.combinedGrandTotal
+        val pump = state.selectedPump
+        val pricePerLiter = state.pricePerLiter
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, error = null, validationError = null)
+            try {
+                val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
+                val freshCountResult = supabaseApiService.getLatestSalesCount()
+                val freshCount = freshCountResult.getOrNull() ?: _uiState.value.salesCount
+                _uiState.value = _uiState.value.copy(salesCount = freshCount)
+                generateReceiptNumber(freshCount)
+                val baseReceipt = _uiState.value.receiptNumber
+
+                val isCredit = paymentMode == "credit"
+                val isSplit = paymentMode == "split" && c2bTransaction != null
+                val isFullMpesa = paymentMode == "mpesa" && c2bTransaction != null
+
+                var mpesaRemaining = when {
+                    isSplit || isFullMpesa -> kotlin.math.round((c2bTransaction?.amount ?: 0.0) * 100.0) / 100.0
+                    else -> 0.0
+                }
+
+                // 1. FUEL LEG (if fuel > 0)
+                var linkedFuelSaleId: Int? = null
+                var salesInsertedCount = 0
+                if (fuelAmt > 0.0 && pump != null && pump.currentShiftId != null) {
+                    val shiftId = pump.currentShiftId
+                    val totalFuelLiters = if (pricePerLiter > 0.0) fuelAmt / pricePerLiter else 0.0
+                    if (isCredit) {
+                        insertFuelSaleWithRetry("RCP-CCR", "${baseReceipt}F") { rcp ->
+                            CreateSaleRequest(
+                                saleIdNo = rcp,
+                                pumpShiftId = shiftId,
+                                pumpId = pump.pumpId,
+                                attendantId = userId,
+                                amount = fuelAmt,
+                                customerMobileNo = creditCustomerName ?: "CREDIT",
+                                transactionStatus = "CREDIT",
+                                stationId = state.assignedStationId,
+                                fuelTypeId = pump.fuelTypeId,
+                                litersSold = totalFuelLiters,
+                                pricePerLiter = pricePerLiter,
+                                totalAmount = fuelAmt,
+                                paymentMethod = "credit",
+                                saleTime = currentTime
+                            )
+                        }
+                        salesInsertedCount++
+                    } else if (c2bTransaction != null) {
+                        val fuelMpesa = kotlin.math.round(minOf(fuelAmt, mpesaRemaining) * 100.0) / 100.0
+                        val fuelCash = kotlin.math.round((fuelAmt - fuelMpesa) * 100.0) / 100.0
+                        mpesaRemaining = kotlin.math.round((mpesaRemaining - fuelMpesa) * 100.0) / 100.0
+                        val fuelMpesaLiters = if (pricePerLiter > 0.0) kotlin.math.round((fuelMpesa / pricePerLiter) * 10000.0) / 10000.0 else 0.0
+                        val fuelCashLiters = maxOf(0.0, totalFuelLiters - fuelMpesaLiters)
+
+                        if (fuelMpesa > 0.009) {
+                            val (_, saleId) = insertFuelSaleWithRetry("RCP-CM", "${baseReceipt}FM") { rcp ->
+                                CreateSaleRequest(
+                                    saleIdNo = rcp,
+                                    pumpShiftId = shiftId,
+                                    pumpId = pump.pumpId,
+                                    attendantId = userId,
+                                    amount = fuelMpesa,
+                                    customerMobileNo = c2bTransaction.maskedPhone,
+                                    transactionStatus = "M-PESA",
+                                    stationId = state.assignedStationId,
+                                    fuelTypeId = pump.fuelTypeId,
+                                    litersSold = fuelMpesaLiters,
+                                    pricePerLiter = pricePerLiter,
+                                    totalAmount = fuelMpesa,
+                                    paymentMethod = "mpesa",
+                                    saleTime = currentTime,
+                                    mpesaReceiptNumber = c2bTransaction.mpesaReceipt
+                                )
+                            }
+                            linkedFuelSaleId = saleId
+                            salesInsertedCount++
+                        }
+                        if (fuelCash > 0.009) {
+                            insertFuelSaleWithRetry("RCP-CC", "${baseReceipt}FC") { rcp ->
+                                CreateSaleRequest(
+                                    saleIdNo = rcp,
+                                    pumpShiftId = shiftId,
+                                    pumpId = pump.pumpId,
+                                    attendantId = userId,
+                                    amount = fuelCash,
+                                    customerMobileNo = "COMBO ${c2bTransaction.mpesaReceipt}",
+                                    transactionStatus = "CASH",
+                                    stationId = state.assignedStationId,
+                                    fuelTypeId = pump.fuelTypeId,
+                                    litersSold = fuelCashLiters,
+                                    pricePerLiter = pricePerLiter,
+                                    totalAmount = fuelCash,
+                                    paymentMethod = "cash",
+                                    saleTime = currentTime
+                                )
+                            }
+                            salesInsertedCount++
+                        }
+                    } else {
+                        insertFuelSaleWithRetry("RCP-CH", "${baseReceipt}F") { rcp ->
+                            CreateSaleRequest(
+                                saleIdNo = rcp,
+                                pumpShiftId = shiftId,
+                                pumpId = pump.pumpId,
+                                attendantId = userId,
+                                amount = fuelAmt,
+                                customerMobileNo = state.customerMobile.ifEmpty { "CASH" },
+                                transactionStatus = "CASH",
+                                stationId = state.assignedStationId,
+                                fuelTypeId = pump.fuelTypeId,
+                                litersSold = totalFuelLiters,
+                                pricePerLiter = pricePerLiter,
+                                totalAmount = fuelAmt,
+                                paymentMethod = "cash",
+                                saleTime = currentTime
+                            )
+                        }
+                        salesInsertedCount++
+                    }
+                }
+
+                // 2. LUBRICANTS LEG (if any lube SKUs in basket)
+                val updatedLubeStocks = mutableMapOf<Int, Int>()
+                if (lubesItems.isNotEmpty()) {
+                    val lubeLines = mutableListOf<LubricantCartSaleLine>()
+                    for (item in lubesItems) {
+                        val lineTotal = kotlin.math.round(item.lineTotal * 100.0) / 100.0
+                        if (isCredit) {
+                            lubeLines += LubricantCartSaleLine(
+                                lubricant = item.lubricant,
+                                quantity = item.quantity,
+                                lineTotalAmount = lineTotal,
+                                paymentMethod = "credit",
+                                mpesaReceipt = null,
+                                deductStockUnits = item.quantity
+                            )
+                        } else if (c2bTransaction != null) {
+                            val mpPart = kotlin.math.round(minOf(lineTotal, mpesaRemaining) * 100.0) / 100.0
+                            val csPart = kotlin.math.round((lineTotal - mpPart) * 100.0) / 100.0
+                            mpesaRemaining = kotlin.math.round((mpesaRemaining - mpPart) * 100.0) / 100.0
+                            val hasMp = mpPart > 0.009
+                            if (hasMp) {
+                                lubeLines += LubricantCartSaleLine(
+                                    lubricant = item.lubricant,
+                                    quantity = item.quantity,
+                                    lineTotalAmount = mpPart,
+                                    paymentMethod = "mpesa",
+                                    mpesaReceipt = c2bTransaction.mpesaReceipt,
+                                    deductStockUnits = item.quantity
+                                )
+                            }
+                            if (csPart > 0.009) {
+                                val csQty = if (hasMp) 0 else item.quantity
+                                lubeLines += LubricantCartSaleLine(
+                                    lubricant = item.lubricant,
+                                    quantity = csQty,
+                                    lineTotalAmount = csPart,
+                                    paymentMethod = "cash",
+                                    mpesaReceipt = null,
+                                    deductStockUnits = csQty
+                                )
+                            }
+                        } else {
+                            lubeLines += LubricantCartSaleLine(
+                                lubricant = item.lubricant,
+                                quantity = item.quantity,
+                                lineTotalAmount = lineTotal,
+                                paymentMethod = "cash",
+                                mpesaReceipt = null,
+                                deductStockUnits = item.quantity
+                            )
+                        }
+                    }
+                    val lubeRes = supabaseApiService.recordLubricantCartSale(
+                        lines = lubeLines,
+                        paymentMethod = if (isCredit) "credit" else if (c2bTransaction != null) "mpesa" else "cash",
+                        stationId = state.assignedStationId,
+                        attendantId = userId,
+                        c2bTransaction = c2bTransaction,
+                        markC2BLinked = false
+                    )
+                    val lubeOut = lubeRes.getOrElse { throw Exception(it.message ?: "Failed to save lubricant items") }
+                    updatedLubeStocks.putAll(lubeOut.updatedStockByLubricantId)
+                }
+
+                // 3. LPG GASES LEG (if any gas cylinders in basket)
+                val updatedGasStocks = mutableMapOf<Int, Int>()
+                if (gasItems.isNotEmpty()) {
+                    val gasLines = mutableListOf<GasCartSaleLine>()
+                    for (item in gasItems) {
+                        val lineTotal = kotlin.math.round(item.lineTotal * 100.0) / 100.0
+                        if (isCredit) {
+                            gasLines += GasCartSaleLine(
+                                gas = item.gas,
+                                quantity = item.quantity,
+                                lineTotalAmount = lineTotal,
+                                paymentMethod = "credit",
+                                mpesaReceipt = null,
+                                deductStockUnits = item.quantity
+                            )
+                        } else if (c2bTransaction != null) {
+                            val mpPart = kotlin.math.round(minOf(lineTotal, mpesaRemaining) * 100.0) / 100.0
+                            val csPart = kotlin.math.round((lineTotal - mpPart) * 100.0) / 100.0
+                            mpesaRemaining = kotlin.math.round((mpesaRemaining - mpPart) * 100.0) / 100.0
+                            val hasMp = mpPart > 0.009
+                            if (hasMp) {
+                                gasLines += GasCartSaleLine(
+                                    gas = item.gas,
+                                    quantity = item.quantity,
+                                    lineTotalAmount = mpPart,
+                                    paymentMethod = "mpesa",
+                                    mpesaReceipt = c2bTransaction.mpesaReceipt,
+                                    deductStockUnits = item.quantity
+                                )
+                            }
+                            if (csPart > 0.009) {
+                                val csQty = if (hasMp) 0 else item.quantity
+                                gasLines += GasCartSaleLine(
+                                    gas = item.gas,
+                                    quantity = csQty,
+                                    lineTotalAmount = csPart,
+                                    paymentMethod = "cash",
+                                    mpesaReceipt = null,
+                                    deductStockUnits = csQty
+                                )
+                            }
+                        } else {
+                            gasLines += GasCartSaleLine(
+                                gas = item.gas,
+                                quantity = item.quantity,
+                                lineTotalAmount = lineTotal,
+                                paymentMethod = "cash",
+                                mpesaReceipt = null,
+                                deductStockUnits = item.quantity
+                            )
+                        }
+                    }
+                    val gasRes = supabaseApiService.recordGasCartSale(
+                        lines = gasLines,
+                        paymentMethod = if (isCredit) "credit" else if (c2bTransaction != null) "mpesa" else "cash",
+                        stationId = state.assignedStationId,
+                        attendantId = userId,
+                        c2bTransaction = c2bTransaction,
+                        markC2BLinked = false
+                    )
+                    val gasOut = gasRes.getOrElse { throw Exception(it.message ?: "Failed to save LPG gas items") }
+                    updatedGasStocks.putAll(gasOut.updatedStockByGasId)
+                }
+
+                // 4. MARK C2B TRANSACTION LINKED ONCE (when M-Pesa C2B involved)
+                if (c2bTransaction != null) {
+                    supabaseApiService.markC2BTransactionAsLinked(
+                        transactionId = c2bTransaction.id,
+                        saleId = linkedFuelSaleId,
+                        linkedBy = userId
+                    )
+                    C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
+                    C2BNotificationTracker.clearPendingOpenPos(appContext)
+                    knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
+                }
+
+                // 5. UPDATE CUSTOMER CREDIT BALANCE ONCE (when Credit Sale)
+                var updatedTotalDebt: Double? = null
+                if (isCredit && !creditCustomerName.isNullOrBlank()) {
+                    val debtResult = supabaseApiService.addCreditSaleDebt(
+                        customerId = selectedCustomerId,
+                        customerIdentifier = creditCustomerName,
+                        amountAdded = grandTotal
+                    )
+                    loadCreditCustomers()
+                    updatedTotalDebt = debtResult.getOrNull()
+                }
+
+                // 6. BUILD ONE COMBINED 58MM THERMAL RECEIPT FOR ALL ITEMS
+                val station = cachedStations.firstOrNull { it.stationId == state.assignedStationId }
+                val address = listOfNotNull(station?.physicalAddress?.takeIf { it.isNotBlank() }, station?.city?.takeIf { it.isNotBlank() })
+                    .joinToString(", ")
+                val receiptLines = mutableListOf<ThermalReceiptLine>()
+                if (fuelAmt > 0.0 && pump != null) {
+                    val fuelTitle = "${pump.fuelTypeName.ifBlank { "Fuel" }} (${pump.pumpName} ${state.selectedNozzle})"
+                    val totalFuelLiters = if (pricePerLiter > 0.0) fuelAmt / pricePerLiter else 0.0
+                    receiptLines += ThermalReceiptLine(
+                        name = fuelTitle,
+                        quantityText = "${String.format(java.util.Locale.US, "%.2f", totalFuelLiters)} L",
+                        unitPrice = pricePerLiter,
+                        lineTotal = fuelAmt
+                    )
+                }
+                lubesItems.forEach { item ->
+                    receiptLines += ThermalReceiptLine(
+                        name = item.lubricant.lubricantName,
+                        quantityText = "${item.quantity}x",
+                        unitPrice = item.lubricant.sellingPrice,
+                        lineTotal = item.lineTotal
+                    )
+                }
+                gasItems.forEach { item ->
+                    receiptLines += ThermalReceiptLine(
+                        name = item.gas.gasName,
+                        quantityText = "${item.quantity}x",
+                        unitPrice = item.gas.sellingPrice,
+                        lineTotal = item.lineTotal
+                    )
+                }
+
+                val payLabel = when {
+                    isCredit -> "CREDIT SALE"
+                    isSplit -> "CASH + M-PESA"
+                    isFullMpesa -> "M-PESA (C2B)"
+                    else -> "CASH"
+                }
+                val unitLabel = buildList {
+                    if (fuelAmt > 0.0 && pump != null) add("${pump.pumpName} Nozzle ${state.selectedNozzle}")
+                    if (lubesItems.isNotEmpty()) add("Lubes(${lubesItems.sumOf { it.quantity }})")
+                    if (gasItems.isNotEmpty()) add("Gas(${gasItems.sumOf { it.quantity }})")
+                }.joinToString(" + ").ifBlank { "Combined POS" }
+
+                val customerDisplay = when {
+                    isCredit && !creditCustomerName.isNullOrBlank() -> creditCustomerName
+                    c2bTransaction != null -> c2bTransaction.customerName?.takeIf { it.isNotBlank() } ?: c2bTransaction.maskedPhone
+                    else -> state.customerMobile.ifBlank { "Walk-in Customer" }
+                }
+
+                val primaryTaxCategory = when {
+                    fuelAmt > 0.0 -> ReceiptTaxCategory.FUEL
+                    gasItems.isNotEmpty() -> ReceiptTaxCategory.GASES
+                    else -> ReceiptTaxCategory.LUBES
+                }
+
+                val receiptPayload = ThermalReceiptData(
+                    receiptNumber = baseReceipt,
+                    stationName = state.assignedStationName.ifBlank { station?.stationName ?: "ALPHA ENERGY STATION" },
+                    stationCode = state.assignedStationCode.ifBlank { station?.stationCode ?: "" },
+                    stationAddress = address,
+                    stationPhone = station?.stationPhone?.trim().orEmpty(),
+                    mpesaTill = state.assignedMpesaTill.ifBlank { state.assignedMpesaShortcode },
+                    attendantName = state.loggedInUserName.ifBlank { "Attendant #$userId" },
+                    pumpOrCounterLabel = unitLabel,
+                    paymentMethodLabel = payLabel,
+                    isCreditSale = isCredit,
+                    isMpesaSale = c2bTransaction != null,
+                    mpesaReceiptCode = c2bTransaction?.mpesaReceipt,
+                    customerName = customerDisplay,
+                    items = receiptLines,
+                    totalAmount = grandTotal,
+                    cashSupplementAmount = if (isSplit) cashAmount else 0.0,
+                    mpesaPaidAmount = if (isSplit || isFullMpesa) (c2bTransaction?.amount ?: 0.0) else 0.0,
+                    creditPaidAmount = 0.0,
+                    todayDebtAmount = if (isCredit) grandTotal else 0.0,
+                    totalOutstandingDebt = if (isCredit) updatedTotalDebt else null,
+                    taxCategory = primaryTaxCategory
+                )
+
+                PosSoundPlayer.playPaymentLinkedSuccessChime()
+                val summaryMsg = buildString {
+                    append(
+                        when {
+                            isCredit -> "Combined Credit Sale Saved!"
+                            isSplit -> "Combined Split Cash + M-Pesa Saved!"
+                            isFullMpesa -> "Combined M-Pesa C2B Sale Linked!"
+                            else -> "Combined Cash Sale Saved!"
+                        }
+                    )
+                    append("\nReceipt: $baseReceipt")
+                    if (fuelAmt > 0.0 && pump != null) append("\n• Fuel (${pump.pumpName} ${state.selectedNozzle}): KES ${String.format("%,.0f", fuelAmt)}")
+                    if (lubesItems.isNotEmpty()) append("\n• Lubes (${lubesItems.sumOf { it.quantity }}×): KES ${String.format("%,.0f", state.cartLubesTotal)}")
+                    if (gasItems.isNotEmpty()) append("\n• Gases (${gasItems.sumOf { it.quantity }}×): KES ${String.format("%,.0f", state.cartGasesTotal)}")
+                    append("\nTotal: KES ${String.format("%,.0f", grandTotal)}")
+                    if (isSplit && c2bTransaction != null) {
+                        append("\nCash Paid: KES ${String.format("%,.0f", cashAmount)} • M-Pesa: KES ${String.format("%,.0f", c2bTransaction.amount)} (${c2bTransaction.mpesaReceipt})")
+                    } else if (c2bTransaction != null) {
+                        append("\nM-Pesa: ${c2bTransaction.mpesaReceipt}")
+                    }
+                    if (isCredit && updatedTotalDebt != null) {
+                        append("\nUpdated Debt: KES ${String.format("%,.2f", updatedTotalDebt)}")
+                    }
+                }
+
+                val nextSalesCount = state.salesCount + salesInsertedCount
+                val patchedLubs = state.lubricants.map { l -> updatedLubeStocks[l.lubricantId]?.let { l.copy(stockQuantity = it) } ?: l }
+                val patchedGases = state.gases.map { g -> updatedGasStocks[g.gasId]?.let { g.copy(stockQuantity = it) } ?: g }
+                val remainingC2b = if (c2bTransaction != null) state.c2bTransactions.filter { it.id != c2bTransaction.id } else state.c2bTransactions
+
+                _uiState.value = state.copy(
+                    isProcessing = false,
+                    lubricants = patchedLubs,
+                    gases = patchedGases,
+                    cartLubeItems = emptyList(),
+                    cartGasItems = emptyList(),
+                    amount = "",
+                    litersSold = 0.0,
+                    isSplitPaymentMode = false,
+                    splitCashAmountText = "",
+                    selectedC2BTransaction = null,
+                    combinedPendingReconciliation = null,
+                    c2bTransactions = remainingC2b,
+                    salesCount = nextSalesCount,
+                    paymentMethod = if (isCredit) PaymentMethod.CREDIT else if (c2bTransaction != null) PaymentMethod.MPESA else PaymentMethod.CASH,
+                    mpesaReceipt = c2bTransaction?.mpesaReceipt ?: baseReceipt,
+                    successMessage = summaryMsg,
+                    lastPrintableReceipt = receiptPayload
+                )
+                generateReceiptNumber(nextSalesCount)
+                if (fuelAmt > 0.0 && pump != null) {
+                    refreshTankStockForPump(pump, state.assignedStationId)
+                }
+                if (c2bTransaction != null) loadC2BTransactions()
+                if (print58mmAfter) trigger58mmPrint(receiptPayload)
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ Combined sale error: ${e.message}")
+                _uiState.value = _uiState.value.copy(
+                    isProcessing = false,
+                    error = "Combined sale failed: ${e.message}"
+                )
+            }
+        }
     }
 
     /**

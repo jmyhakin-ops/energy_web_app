@@ -3118,6 +3118,12 @@ class SupabaseApiService @Inject constructor(
         linkedBy: Int
     ): Result<C2BTransactionResponse> = markC2BTransactionLinked(transactionId, saleId, linkedBy)
 
+    suspend fun markC2BTransactionAsLinked(
+        transactionId: Int,
+        saleId: Int?,
+        linkedBy: Int
+    ): Result<C2BTransactionResponse> = markC2BTransactionLinked(transactionId, saleId, linkedBy)
+
     /**
      * Fetch active lubricant catalog
      */
@@ -3151,7 +3157,8 @@ class SupabaseApiService @Inject constructor(
         paymentMethod: String,
         stationId: Int,
         attendantId: Int,
-        c2bTransaction: C2BTransactionResponse? = null
+        c2bTransaction: C2BTransactionResponse? = null,
+        markC2BLinked: Boolean = true
     ): Result<LubricantBatchSaleOutcome> = withContext(Dispatchers.IO) {
         try {
             if (lines.isEmpty()) {
@@ -3237,7 +3244,7 @@ class SupabaseApiService @Inject constructor(
             }
 
             // 4. Mark C2B transaction linked once after sale lines & stock deduction succeed
-            if (c2bTransaction != null) {
+            if (c2bTransaction != null && markC2BLinked) {
                 val linkResult = markC2BTransactionLinked(
                     transactionId = c2bTransaction.id,
                     saleId = null,
@@ -3356,7 +3363,8 @@ class SupabaseApiService @Inject constructor(
         paymentMethod: String,
         stationId: Int,
         attendantId: Int,
-        c2bTransaction: C2BTransactionResponse? = null
+        c2bTransaction: C2BTransactionResponse? = null,
+        markC2BLinked: Boolean = true
     ): Result<GasBatchSaleOutcome> = withContext(Dispatchers.IO) {
         try {
             if (lines.isEmpty()) {
@@ -3443,7 +3451,7 @@ class SupabaseApiService @Inject constructor(
                 updatedStocks[gasId] = newStock
             }
 
-            if (c2bTransaction != null) {
+            if (c2bTransaction != null && markC2BLinked) {
                 val linkResult = markC2BTransactionLinked(
                     transactionId = c2bTransaction.id,
                     saleId = null,

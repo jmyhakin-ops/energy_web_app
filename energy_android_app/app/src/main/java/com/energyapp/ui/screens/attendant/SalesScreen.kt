@@ -164,15 +164,15 @@ fun SalesScreen(
                     )
 
                     // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
-                    val splitTotalVal = uiState.amount.trim().toDoubleOrNull() ?: 0.0
-                    val splitCashVal = uiState.splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+                    val splitTotalVal = uiState.combinedGrandTotal
+                    val splitCashVal = uiState.splitCashVal
                     val awaitingMpesaAmt = if (
                         uiState.isSplitPaymentMode &&
                         splitTotalVal > 0.0 &&
                         splitCashVal > 0.0 &&
                         splitCashVal < splitTotalVal - 0.01
                     ) {
-                        kotlin.math.round((splitTotalVal - splitCashVal) * 100.0) / 100.0
+                        uiState.splitAwaitingMpesaVal
                     } else null
 
                     C2BTransactionGrid(
@@ -199,7 +199,28 @@ fun SalesScreen(
                         isSplitPaymentMode = uiState.isSplitPaymentMode,
                         onToggleSplitMode = viewModel::toggleSplitPaymentMode,
                         splitCashAmountText = uiState.splitCashAmountText,
-                        onSplitCashAmountChange = viewModel::onSplitCashAmountChange
+                        onSplitCashAmountChange = viewModel::onSplitCashAmountChange,
+                        combinedGrandTotal = uiState.combinedGrandTotal,
+                        hasCombinedItems = uiState.hasCombinedItems
+                    )
+
+                    // 3b. Combined Multi-Item Sale Provision (Fuel + Lubes + LPG Gases in ONE transaction)
+                    CombinedMultiItemBasketCard(
+                        fuelAmount = uiState.fuelAmountValue,
+                        fuelLabel = uiState.selectedPump?.let { "${it.pumpName} Nozzle ${uiState.selectedNozzle}" } ?: "Fuel",
+                        lubeItems = uiState.cartLubeItems,
+                        gasItems = uiState.cartGasItems,
+                        grandTotal = uiState.combinedGrandTotal,
+                        enabled = !uiState.isProcessing,
+                        onAddLube = { viewModel.toggleAddLubesDialog(true) },
+                        onAddGas = { viewModel.toggleAddGasesDialog(true) },
+                        onIncrementLube = viewModel::incrementCartLube,
+                        onDecrementLube = viewModel::decrementCartLube,
+                        onRemoveLube = viewModel::removeCartLube,
+                        onIncrementGas = viewModel::incrementCartGas,
+                        onDecrementGas = viewModel::decrementCartGas,
+                        onRemoveGas = viewModel::removeCartGas,
+                        onClearBasket = viewModel::clearCombinedBasket
                     )
 
                     // Validation Error Banner
@@ -233,9 +254,9 @@ fun SalesScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val btnTotalAmt = uiState.amount.trim().toDoubleOrNull() ?: 0.0
-                    val btnCashAmt = uiState.splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
-                    val btnAwaitMpesa = kotlin.math.round(maxOf(0.0, btnTotalAmt - btnCashAmt) * 100.0) / 100.0
+                    val btnTotalAmt = uiState.combinedGrandTotal
+                    val btnCashAmt = uiState.splitCashVal
+                    val btnAwaitMpesa = uiState.splitAwaitingMpesaVal
                     RecordSaleCapsuleButton(
                         text = when {
                             uiState.isProcessing -> "Saving..."
@@ -245,12 +266,14 @@ fun SalesScreen(
                                 else -> "Await Link (KES ${String.format(java.util.Locale.US, "%,.0f", btnAwaitMpesa)})"
                             }
                             uiState.selectedC2BTransaction != null -> "Link (${uiState.selectedC2BTransaction?.displayAmount})"
+                            uiState.hasCombinedItems -> "Record Combo (${String.format(java.util.Locale.US, "%,.0f", btnTotalAmt)})"
                             else -> "Record Sale"
                         },
                         isLoading = uiState.isProcessing,
                         enabled = !uiState.isProcessing,
                         onClick = {
-                            if (uiState.isSplitPaymentMode) {
+                            if (uiState.isSplitPaymentMode || uiState.hasCombinedItems) {
+                                viewModel.setPaymentMethod(PaymentMethod.CASH)
                                 viewModel.processPayment(print58mmAfter = false)
                             } else if (uiState.selectedC2BTransaction != null) {
                                 viewModel.linkC2BPayment(print58mmAfter = false)
@@ -297,7 +320,8 @@ fun SalesScreen(
                         isPrinting = uiState.isPrintingReceipt,
                         label = "58mm",
                         onClick = {
-                            if (uiState.isSplitPaymentMode) {
+                            if (uiState.isSplitPaymentMode || uiState.hasCombinedItems) {
+                                viewModel.setPaymentMethod(PaymentMethod.CASH)
                                 viewModel.processPayment(print58mmAfter = true)
                             } else if (uiState.selectedC2BTransaction != null) {
                                 viewModel.linkC2BPayment(print58mmAfter = true)
@@ -394,9 +418,42 @@ fun SalesScreen(
             amount = uiState.amount,
             onAmountChange = viewModel::onAmountChange,
             litersSold = uiState.litersSold,
+            combinedTotal = if (uiState.hasCombinedItems) uiState.combinedGrandTotal else null,
             onConfirm = { viewModel.processCreditPayment(print58mmAfter = false) },
             onConfirmAndPrint = { viewModel.processCreditPayment(print58mmAfter = true) },
             onDismiss = viewModel::toggleCreditDialog
+        )
+    }
+
+    if (uiState.showAddLubesDialog) {
+        CombinedLubePickerDialog(
+            lubricants = uiState.lubricants,
+            cartItems = uiState.cartLubeItems,
+            onAdd = viewModel::addOrIncrementCartLube,
+            onDecrement = viewModel::decrementCartLube,
+            onDismiss = { viewModel.toggleAddLubesDialog(false) }
+        )
+    }
+
+    if (uiState.showAddGasesDialog) {
+        CombinedGasPickerDialog(
+            gases = uiState.gases,
+            cartItems = uiState.cartGasItems,
+            onAdd = viewModel::addOrIncrementCartGas,
+            onDecrement = viewModel::decrementCartGas,
+            onDismiss = { viewModel.toggleAddGasesDialog(false) }
+        )
+    }
+
+    uiState.combinedPendingReconciliation?.let { pending ->
+        CombinedC2BSplitDialog(
+            pending = pending,
+            fuelAmount = uiState.fuelAmountValue,
+            lubesTotal = uiState.cartLubesTotal,
+            gasesTotal = uiState.cartGasesTotal,
+            isProcessing = uiState.isProcessing,
+            onConfirmSplit = viewModel::confirmCombinedPendingSplit,
+            onDismiss = viewModel::dismissCombinedPendingSplit
         )
     }
 
@@ -1096,7 +1153,9 @@ fun AmountLitersSection(
     isSplitPaymentMode: Boolean = false,
     onToggleSplitMode: (Boolean) -> Unit = {},
     splitCashAmountText: String = "",
-    onSplitCashAmountChange: (String) -> Unit = {}
+    onSplitCashAmountChange: (String) -> Unit = {},
+    combinedGrandTotal: Double = 0.0,
+    hasCombinedItems: Boolean = false
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1353,7 +1412,7 @@ fun AmountLitersSection(
 
         // Dual / Split Payment Panel: Enter Cash First -> Remaining Awaits M-Pesa C2B Link
         if (isSplitPaymentMode) {
-            val totalVal = amount.trim().toDoubleOrNull() ?: 0.0
+            val totalVal = if (hasCombinedItems || combinedGrandTotal > 0.0) combinedGrandTotal else (amount.trim().toDoubleOrNull() ?: 0.0)
             val cashVal = splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
             val remainingMpesa = kotlin.math.round(maxOf(0.0, totalVal - cashVal) * 100.0) / 100.0
             val isSplitReadyForMpesa = totalVal > 0.0 && cashVal > 0.0 && cashVal < totalVal - 0.01
@@ -3006,15 +3065,17 @@ fun CreditSaleDialog(
     amount: String,
     onAmountChange: (String) -> Unit,
     litersSold: Double,
+    combinedTotal: Double? = null,
     onConfirm: () -> Unit,
     onConfirmAndPrint: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val effectiveAmountVal = combinedTotal ?: (amount.toDoubleOrNull() ?: 0.0)
 
     AuroraModalShell(
         title = "Customer Credit Sale",
-        subtitle = "Record fuel issued on customer credit",
+        subtitle = if (combinedTotal != null) "Record Fuel + Lubes + Gas on credit" else "Record fuel issued on customer credit",
         icon = Icons.Rounded.Groups,
         onDismiss = onDismiss,
         headerColors = listOf(AuroraNavyDark, AuroraIndigo, AuroraBlue),
@@ -3031,19 +3092,19 @@ fun CreditSaleDialog(
                 text = "Save Credit",
                 onClick = onConfirm,
                 icon = Icons.Rounded.CheckCircle,
-                enabled = customerName.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0,
+                enabled = customerName.isNotBlank() && effectiveAmountVal > 0.0,
                 gradientColors = listOf(AuroraNavy, AuroraBlue),
                 modifier = Modifier.weight(1.25f)
             )
             Surface(
                 onClick = {
-                    if (customerName.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0) {
+                    if (customerName.isNotBlank() && effectiveAmountVal > 0.0) {
                         onConfirmAndPrint()
                     }
                 },
                 modifier = Modifier.size(46.dp),
                 shape = CircleShape,
-                color = if (customerName.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0) Color(0xFF0F766E) else Color(0xFFCBD5E1),
+                color = if (customerName.isNotBlank() && effectiveAmountVal > 0.0) Color(0xFF0F766E) else Color(0xFFCBD5E1),
                 shadowElevation = 4.dp
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -3072,7 +3133,7 @@ fun CreditSaleDialog(
                     value = amount,
                     onValueChange = onAmountChange,
                     modifier = Modifier.weight(1f),
-                    label = { Text("Credit Amount (KES) *", fontSize = 11.sp) },
+                    label = { Text(if (combinedTotal != null) "Fuel Part (KES)" else "Credit Amount (KES) *", fontSize = 11.sp) },
                     placeholder = { Text("e.g. 2000", fontSize = 13.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -3085,9 +3146,10 @@ fun CreditSaleDialog(
                     )
                 )
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("Volume", fontSize = 10.5.sp, color = TextSecondary)
+                    Text(if (combinedTotal != null) "Combo Total" else "Volume", fontSize = 10.5.sp, color = TextSecondary)
                     Text(
-                        "${String.format("%.2f", litersSold)} L",
+                        if (combinedTotal != null) "KES ${String.format("%,.0f", combinedTotal)}"
+                        else "${String.format("%.2f", litersSold)} L",
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = AuroraNavy
@@ -3429,4 +3491,578 @@ fun ReconcileDialog(
             }
         }
     }
+
+// ==================== COMBINED MULTI-ITEM BASKET (FUEL + LUBES + GASES) ====================
+
+@Composable
+fun CombinedMultiItemBasketCard(
+    fuelAmount: Double,
+    fuelLabel: String,
+    lubeItems: List<LubricantCartItem>,
+    gasItems: List<GasCartItem>,
+    grandTotal: Double,
+    enabled: Boolean,
+    onAddLube: () -> Unit,
+    onAddGas: () -> Unit,
+    onIncrementLube: (Int) -> Unit,
+    onDecrementLube: (Int) -> Unit,
+    onRemoveLube: (Int) -> Unit,
+    onIncrementGas: (Int) -> Unit,
+    onDecrementGas: (Int) -> Unit,
+    onRemoveGas: (Int) -> Unit,
+    onClearBasket: () -> Unit
+) {
+    val hasAddons = lubeItems.isNotEmpty() || gasItems.isNotEmpty()
+    val addonCount = lubeItems.sumOf { it.quantity } + gasItems.sumOf { it.quantity }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, if (hasAddons) Color(0xFF10B981) else Color(0xFFBFDBFE)),
+        shadowElevation = if (hasAddons) 2.dp else 1.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ShoppingBasket,
+                        contentDescription = null,
+                        tint = if (hasAddons) Color(0xFF059669) else Color(0xFF0A224E),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (hasAddons) "Multi-Item Sale ($addonCount add-on)" else "Add Lubes / Gas to Sale",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0A224E),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFEFF6FF),
+                        border = BorderStroke(1.dp, Color(0xFF93C5FD)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = enabled, onClick = onAddLube)
+                    ) {
+                        Text(
+                            text = "+ Lubes",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF1D4ED8),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFECFDF5),
+                        border = BorderStroke(1.dp, Color(0xFF86EFAC)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = enabled, onClick = onAddGas)
+                    ) {
+                        Text(
+                            text = "+ Gas",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF047857),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (hasAddons) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Clear Add-ons",
+                            tint = Color(0xFFDC2626),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable(enabled = enabled, onClick = onClearBasket)
+                        )
+                    }
+                }
+            }
+
+            if (hasAddons) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (fuelAmount > 0.0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "⛽ Fuel · $fuelLabel",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF0A224E)
+                            )
+                            Text(
+                                text = "KES ${String.format(java.util.Locale.US, "%,.0f", fuelAmount)}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF0A224E)
+                            )
+                        }
+                    }
+
+                    lubeItems.forEach { item ->
+                        CombinedBasketLineRow(
+                            badge = "🛢️ Lube",
+                            name = item.lubricant.lubricantName,
+                            unitPrice = item.lubricant.sellingPrice,
+                            qty = item.quantity,
+                            maxStock = item.lubricant.stockQuantity,
+                            lineTotal = item.lineTotal,
+                            enabled = enabled,
+                            onInc = { onIncrementLube(item.lubricant.lubricantId) },
+                            onDec = { onDecrementLube(item.lubricant.lubricantId) },
+                            onRemove = { onRemoveLube(item.lubricant.lubricantId) }
+                        )
+                    }
+
+                    gasItems.forEach { item ->
+                        CombinedBasketLineRow(
+                            badge = "🔥 Gas",
+                            name = item.gas.gasName,
+                            unitPrice = item.gas.sellingPrice,
+                            qty = item.quantity,
+                            maxStock = item.gas.stockQuantity,
+                            lineTotal = item.lineTotal,
+                            enabled = enabled,
+                            onInc = { onIncrementGas(item.gas.gasId) },
+                            onDec = { onDecrementGas(item.gas.gasId) },
+                            onRemove = { onRemoveGas(item.gas.gasId) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0A224E), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "COMBINED TOTAL (M-Pesa / Split / Cash / Credit)",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFBFDBFE)
+                        )
+                        Text(
+                            text = "KES ${String.format(java.util.Locale.US, "%,.0f", grandTotal)}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CombinedBasketLineRow(
+    badge: String,
+    name: String,
+    unitPrice: Double,
+    qty: Int,
+    maxStock: Int,
+    lineTotal: Double,
+    enabled: Boolean,
+    onInc: () -> Unit,
+    onDec: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+            Text(
+                text = "$badge · $name",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF0F172A),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "KES ${String.format(java.util.Locale.US, "%,.0f", unitPrice)} × $qty = KES ${String.format(java.util.Locale.US, "%,.0f", lineTotal)}",
+                fontSize = 9.5.sp,
+                color = Color(0xFF475569)
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(0.8.dp, Color(0xFFCBD5E1), CircleShape)
+                    .clickable(enabled = enabled, onClick = onDec),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("−", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF0A224E))
+            }
+            Text(
+                text = "$qty",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF0A224E),
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(0.8.dp, Color(0xFF93C5FD), CircleShape)
+                    .clickable(enabled = enabled && qty < maxStock, onClick = onInc),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("+", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF1D4ED8))
+            }
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Remove",
+                tint = AuroraRose,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable(enabled = enabled, onClick = onRemove)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CombinedLubePickerDialog(
+    lubricants: List<com.energyapp.data.remote.LubricantResponse>,
+    cartItems: List<LubricantCartItem>,
+    onAdd: (com.energyapp.data.remote.LubricantResponse) -> Unit,
+    onDecrement: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val qtyMap = remember(cartItems) { cartItems.associate { it.lubricant.lubricantId to it.quantity } }
+    val filtered = remember(lubricants, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) lubricants
+        else lubricants.filter {
+            it.lubricantName.lowercase().contains(q) ||
+                it.lubricantCode.lowercase().contains(q) ||
+                (it.brand ?: "").lowercase().contains(q)
+        }
+    }
+    AuroraModalShell(
+        title = "Add Lubricants to Sale",
+        subtitle = "Tap + to mix lubes with Fuel & Gas (${cartItems.sumOf { it.quantity }} added)",
+        icon = Icons.Rounded.OilBarrel,
+        onDismiss = onDismiss,
+        headerColors = listOf(AuroraNavyDark, AuroraNavy, AuroraBlue),
+        footer = {
+            AuroraPillButton(
+                text = "Done (${cartItems.sumOf { it.quantity }} Lubes)",
+                onClick = onDismiss,
+                gradientColors = listOf(AuroraNavy, AuroraBlue),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search lubricant name or code...", fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (filtered.isEmpty()) {
+                Text("No lubricants found.", fontSize = 12.sp, color = TextSecondary)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    filtered.forEach { lub ->
+                        val qInCart = qtyMap[lub.lubricantId] ?: 0
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (qInCart > 0) Color(0xFFECFDF5) else Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, if (qInCart > 0) Color(0xFF10B981) else Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = lub.stockQuantity > 0) { onAdd(lub) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(lub.lubricantName, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A224E))
+                                    Text(
+                                        "KES ${String.format(java.util.Locale.US, "%,.0f", lub.sellingPrice)} · Stock: ${lub.stockQuantity}",
+                                        fontSize = 10.5.sp,
+                                        color = if (lub.stockQuantity > 0) Color(0xFF047857) else Color(0xFFDC2626),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (qInCart > 0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            "−",
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color(0xFFDC2626),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .clickable { onDecrement(lub.lubricantId) }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                        Text("$qInCart", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF047857))
+                                        Text(
+                                            "+",
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color(0xFF1D4ED8),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .clickable(enabled = qInCart < lub.stockQuantity) { onAdd(lub) }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = if (lub.stockQuantity > 0) "+ Add" else "Out",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (lub.stockQuantity > 0) Color(0xFF1D4ED8) else Color(0xFF94A3B8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CombinedGasPickerDialog(
+    gases: List<com.energyapp.data.remote.GasResponse>,
+    cartItems: List<GasCartItem>,
+    onAdd: (com.energyapp.data.remote.GasResponse) -> Unit,
+    onDecrement: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val qtyMap = remember(cartItems) { cartItems.associate { it.gas.gasId to it.quantity } }
+    val filtered = remember(gases, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) gases
+        else gases.filter {
+            it.gasName.lowercase().contains(q) ||
+                it.gasCode.lowercase().contains(q) ||
+                (it.brand ?: "").lowercase().contains(q)
+        }
+    }
+    AuroraModalShell(
+        title = "Add LPG Gas to Sale",
+        subtitle = "Tap + to mix cylinders with Fuel & Lubes (${cartItems.sumOf { it.quantity }} added)",
+        icon = Icons.Rounded.PropaneTank,
+        onDismiss = onDismiss,
+        headerColors = listOf(AuroraNavyDark, AuroraNavy, Color(0xFF059669)),
+        footer = {
+            AuroraPillButton(
+                text = "Done (${cartItems.sumOf { it.quantity }} Gas)",
+                onClick = onDismiss,
+                gradientColors = listOf(Color(0xFF059669), Color(0xFF16A34A)),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search 6kg / 13kg gas or brand...", fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (filtered.isEmpty()) {
+                Text("No gas cylinders found.", fontSize = 12.sp, color = TextSecondary)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    filtered.forEach { gas ->
+                        val qInCart = qtyMap[gas.gasId] ?: 0
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (qInCart > 0) Color(0xFFECFDF5) else Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, if (qInCart > 0) Color(0xFF10B981) else Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = gas.stockQuantity > 0) { onAdd(gas) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(gas.gasName, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A224E))
+                                    Text(
+                                        "KES ${String.format(java.util.Locale.US, "%,.0f", gas.sellingPrice)} · Stock: ${gas.stockQuantity}",
+                                        fontSize = 10.5.sp,
+                                        color = if (gas.stockQuantity > 0) Color(0xFF047857) else Color(0xFFDC2626),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (qInCart > 0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            "−",
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color(0xFFDC2626),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .clickable { onDecrement(gas.gasId) }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                        Text("$qInCart", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF047857))
+                                        Text(
+                                            "+",
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color(0xFF059669),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .clickable(enabled = qInCart < gas.stockQuantity) { onAdd(gas) }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = if (gas.stockQuantity > 0) "+ Add" else "Out",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (gas.stockQuantity > 0) Color(0xFF047857) else Color(0xFF94A3B8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CombinedC2BSplitDialog(
+    pending: CombinedPendingC2BReconciliation,
+    fuelAmount: Double,
+    lubesTotal: Double,
+    gasesTotal: Double,
+    isProcessing: Boolean,
+    onConfirmSplit: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isSplit = pending.isUnderpayment
+    val diffAbs = kotlin.math.abs(pending.differenceAmount)
+    AuroraModalShell(
+        title = if (isSplit) "Dual Payment: M-Pesa + Cash" else "M-Pesa Exceeds Combo Total",
+        subtitle = "M-Pesa ${pending.transaction.mpesaReceipt}",
+        icon = Icons.Rounded.CallSplit,
+        onDismiss = onDismiss,
+        headerColors = if (isSplit) listOf(AuroraNavyDark, AuroraNavy, Color(0xFF059669)) else listOf(AuroraNavyDark, Color(0xFFB91C1C), Color(0xFFDC2626)),
+        footer = {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isSplit) {
+                    AuroraPillButton(
+                        text = "Confirm Split (+ KES ${String.format(java.util.Locale.US, "%,.0f", diffAbs)} Cash)",
+                        onClick = onConfirmSplit,
+                        enabled = !isProcessing,
+                        gradientColors = listOf(Color(0xFF059669), Color(0xFF16A34A)),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isProcessing,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isSplit) "Cancel — Use Cash-First Mode" else "Close & Adjust Basket / Fuel",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF334155)
+                    )
+                }
+            }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (fuelAmount > 0.0) Text("• Fuel: KES ${String.format(java.util.Locale.US, "%,.0f", fuelAmount)}", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            if (lubesTotal > 0.0) Text("• Lubes: KES ${String.format(java.util.Locale.US, "%,.0f", lubesTotal)}", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            if (gasesTotal > 0.0) Text("• Gases: KES ${String.format(java.util.Locale.US, "%,.0f", gasesTotal)}", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            HorizontalDivider()
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Combined Basket Total", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("KES ${String.format(java.util.Locale.US, "%,.0f", pending.grandTotal)}", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF0A224E))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("M-Pesa C2B Payment", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("KES ${String.format(java.util.Locale.US, "%,.0f", pending.mpesaAmount)}", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color(0xFF16A34A))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (isSplit) "Remaining Cash Balance Due" else "Excess M-Pesa", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = if (isSplit) Color(0xFFB45309) else Color(0xFFDC2626))
+                Text("KES ${String.format(java.util.Locale.US, "%,.0f", diffAbs)}", fontSize = 13.5.sp, fontWeight = FontWeight.Black, color = if (isSplit) Color(0xFFB45309) else Color(0xFFDC2626))
+            }
+        }
+    }
+}
 
