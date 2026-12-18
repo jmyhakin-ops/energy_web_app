@@ -52,42 +52,43 @@ fun Print58mmCompanionButton(
 
     Box(
         modifier = modifier
-            .height(52.dp)
+            .height(48.dp)
             .shadow(
-                elevation = if (enabled) 8.dp else 0.dp,
-                shape = RoundedCornerShape(26.dp),
+                elevation = if (enabled) 6.dp else 0.dp,
+                shape = RoundedCornerShape(24.dp),
                 ambientColor = Color(0x400D9488),
                 spotColor = Color(0x400D9488)
             )
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(activeBrush)
             .clickable(enabled = enabled && !isPrinting, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 11.dp),
         contentAlignment = Alignment.Center
     ) {
         if (isPrinting) {
             CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
                 color = Color.White,
                 strokeWidth = 2.2.dp
             )
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Print,
                     contentDescription = "Save & Print 58mm Receipt",
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 Text(
                     text = label,
                     color = Color.White,
-                    fontSize = 13.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

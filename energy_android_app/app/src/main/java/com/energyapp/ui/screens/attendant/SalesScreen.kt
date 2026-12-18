@@ -163,7 +163,7 @@ fun SalesScreen(
                         onNozzleSelect = { viewModel.selectNozzle(it) }
                     )
 
-                    // 2. Live M-Pesa Till Header Strip + Direct LINK & 58mm Print Cards
+                    // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = uiState.selectedC2BTransaction,
@@ -174,7 +174,7 @@ fun SalesScreen(
                         onLinkPayment = { viewModel.linkC2BPayment(print58mmAfter = false) },
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
-                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) }
+                        onLinkAndPrintPayment = null
                     )
 
                     // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets + Cash Denominations (+5..+200)
@@ -214,13 +214,13 @@ fun SalesScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RecordSaleCapsuleButton(
                         text = when {
-                            uiState.isProcessing -> "Processing Sale..."
-                            uiState.selectedC2BTransaction != null -> "Link M-Pesa (${uiState.selectedC2BTransaction?.displayAmount})"
+                            uiState.isProcessing -> "Saving..."
+                            uiState.selectedC2BTransaction != null -> "Link (${uiState.selectedC2BTransaction?.displayAmount})"
                             else -> "Record Sale"
                         },
                         isLoading = uiState.isProcessing,
@@ -235,6 +235,37 @@ fun SalesScreen(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    // Credit Sale (Customers Icon Only — zero text to keep bar compact)
+                    Surface(
+                        onClick = {
+                            if (!uiState.isProcessing) {
+                                viewModel.setPaymentMethod(PaymentMethod.CREDIT)
+                                viewModel.toggleCreditDialog()
+                            }
+                        },
+                        modifier = Modifier.size(46.dp),
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        shadowElevation = 5.dp
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0A224E), Color(0xFF1E40AF))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = "Record Credit Sale",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                     Print58mmCompanionButton(
                         enabled = !uiState.isProcessing,
                         isPrinting = uiState.isPrintingReceipt,
@@ -250,7 +281,7 @@ fun SalesScreen(
                     )
                     Surface(
                         onClick = viewModel::openPrinterPicker,
-                        modifier = Modifier.size(52.dp),
+                        modifier = Modifier.size(46.dp),
                         shape = CircleShape,
                         color = if (!uiState.savedPrinterName.isNullOrBlank()) Color(0xFFECFDF5) else Color.White,
                         border = BorderStroke(
@@ -264,7 +295,7 @@ fun SalesScreen(
                                 imageVector = Icons.Rounded.Bluetooth,
                                 contentDescription = "P58E Printer Settings",
                                 tint = if (!uiState.savedPrinterName.isNullOrBlank()) Color(0xFF047857) else Color(0xFF1D4ED8),
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -323,6 +354,21 @@ fun SalesScreen(
                 { viewModel.reprintLastReceipt58mm() }
             } else null,
             isPrintingReceipt = uiState.isPrintingReceipt
+        )
+    }
+
+    if (uiState.showCreditDialog) {
+        CreditSaleDialog(
+            customerName = uiState.creditCustomerName,
+            onCustomerNameChange = viewModel::onCreditCustomerNameChange,
+            creditCustomers = uiState.creditCustomers,
+            onSelectCustomer = viewModel::selectCreditCustomer,
+            amount = uiState.amount,
+            onAmountChange = viewModel::onAmountChange,
+            litersSold = uiState.litersSold,
+            onConfirm = { viewModel.processCreditPayment(print58mmAfter = false) },
+            onConfirmAndPrint = { viewModel.processCreditPayment(print58mmAfter = true) },
+            onDismiss = viewModel::toggleCreditDialog
         )
     }
 
@@ -441,7 +487,7 @@ fun LightHeader(
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
         ) {
-            // Top bar: Back button left + Centered Green-Bordered Attendant Pill
+            // Top bar: Back button left + Centered Attendant Name (no border line)
             Box(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -465,35 +511,18 @@ fun LightHeader(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.White,
-                    border = BorderStroke(1.2.dp, Color(0xFF4ADE80)),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = Color(0xFF15803D),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = userName.ifBlank { "ATTENDANT" }.uppercase(java.util.Locale.US),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF15803D),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            letterSpacing = 0.4.sp
-                        )
-                    }
-                }
+                Text(
+                    text = userName.ifBlank { "ATTENDANT" }.uppercase(java.util.Locale.US),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF15803D),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    letterSpacing = 0.5.sp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 36.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -705,11 +734,11 @@ fun RecordSaleCapsuleButton(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .shadow(8.dp, RoundedCornerShape(28.dp), spotColor = Color(0xFF071B45).copy(alpha = 0.35f))
-            .clip(RoundedCornerShape(28.dp))
+            .height(48.dp)
+            .shadow(6.dp, RoundedCornerShape(24.dp), spotColor = Color(0xFF071B45).copy(alpha = 0.35f))
+            .clip(RoundedCornerShape(24.dp))
             .clickable(enabled = enabled) { onClick() },
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(24.dp),
         color = Color.Transparent
     ) {
         Box(
@@ -766,30 +795,30 @@ fun RecordSaleCapsuleButton(
             }
 
             Row(
-                modifier = Modifier.padding(horizontal = 18.dp),
+                modifier = Modifier.padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
                         color = Color.White,
                         strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 } else {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 Text(
                     text = text,
-                    fontSize = if (text.length > 22) 14.5.sp else 17.5.sp,
+                    fontSize = if (text.length > 16) 12.5.sp else 14.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
-                    letterSpacing = 0.2.sp,
+                    letterSpacing = 0.1.sp,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
@@ -1641,11 +1670,24 @@ fun SuccessDialog(
     isPrintingReceipt: Boolean = false
 ) {
     val isMpesa = paymentMethod == PaymentMethod.MPESA
-    val themeGrad = if (isMpesa) listOf(AuroraNavyDark, Color(0xFF047857), AuroraMint) else listOf(AuroraNavyDark, AuroraAmber, AuroraAmberBright)
+    val isCredit = paymentMethod == PaymentMethod.CREDIT
+    val themeGrad = when {
+        isMpesa -> listOf(AuroraNavyDark, Color(0xFF047857), AuroraMint)
+        isCredit -> listOf(AuroraNavyDark, AuroraIndigo, AuroraBlue)
+        else -> listOf(AuroraNavyDark, AuroraAmber, AuroraAmberBright)
+    }
     AuroraModalShell(
-        title = if (isMpesa) "Payment Linked & Confirmed" else "Cash Sale Recorded",
+        title = when {
+            isMpesa -> "Payment Linked & Confirmed"
+            isCredit -> "Credit Sale Recorded"
+            else -> "Cash Sale Recorded"
+        },
         subtitle = "Receipt issued cleanly",
-        icon = if (isMpesa) Icons.Rounded.CheckCircle else Icons.Rounded.Payments,
+        icon = when {
+            isMpesa -> Icons.Rounded.CheckCircle
+            isCredit -> Icons.Rounded.Groups
+            else -> Icons.Rounded.Payments
+        },
         onDismiss = onDismiss,
         headerColors = themeGrad,
         badgeText = receiptNumber,
@@ -1839,22 +1881,22 @@ fun FuelTypePumpSwitcher(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = Color.White,
         border = BorderStroke(1.dp, if (isPumpLocked) Color(0xFF86EFAC) else Color(0xFFD0E2FA)),
-        shadowElevation = 2.dp
+        shadowElevation = 1.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Slim Pump selector (with compact dropdown when attendant has >1 pump)
+            // Left: Ultra-slim 1-line Pump selector (no price shown to save vertical space)
             Box(modifier = Modifier.weight(1f)) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(9.dp),
                     color = if (canSwitchPumps) Color(0xFFF0F7FF) else Color(0xFFF8FAFC),
                     border = BorderStroke(
                         0.9.dp,
@@ -1866,7 +1908,7 @@ fun FuelTypePumpSwitcher(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(9.dp))
                         .clickable {
                             when {
                                 pumps.isEmpty() -> onRefreshPumps()
@@ -1875,49 +1917,37 @@ fun FuelTypePumpSwitcher(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.LocalGasStation,
                             contentDescription = null,
-                            tint = Color(0xFFDC2626),
-                            modifier = Modifier.size(17.dp)
+                            tint = if (isPumpLocked) Color(0xFF059669) else Color(0xFF0A224E),
+                            modifier = Modifier.size(16.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            val titleLine = when {
-                                pumps.isNotEmpty() -> {
-                                    val base = "${selectedPump?.pumpName ?: "Pump"} Nozzle $selectedNozzle"
-                                    when {
-                                        canSwitchPumps -> "$base ▾"
-                                        isPumpLocked -> "$base 🔒"
-                                        else -> base
-                                    }
+                        val titleLine = when {
+                            pumps.isNotEmpty() -> {
+                                val base = "${selectedPump?.pumpName ?: "Pump"} Nozzle $selectedNozzle"
+                                when {
+                                    canSwitchPumps -> "$base ▾"
+                                    isPumpLocked -> "$base 🔒"
+                                    else -> base
                                 }
-                                isLoading -> "Loading pumps..."
-                                else -> "Refresh Pumps ↻"
                             }
-                            Text(
-                                text = titleLine,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF0A224E),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (selectedPump != null) {
-                                val tankTxt = tankStock?.let { " • ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
-                                Text(
-                                    text = "${selectedPump.fuelTypeName} • ${formatExactPriceKes(selectedPump.pricePerLiter)}/L$tankTxt",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF1D4ED8),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            isLoading -> "Loading pumps..."
+                            else -> "Refresh Pumps ↻"
                         }
+                        Text(
+                            text = titleLine,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF0A224E),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
 
@@ -1935,23 +1965,18 @@ fun FuelTypePumpSwitcher(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            text = if (isSelected) "✅" else "⛽",
-                                            fontSize = 13.sp
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalGasStation,
+                                            contentDescription = null,
+                                            tint = if (isSelected) Color(0xFF059669) else Color(0xFF0A224E),
+                                            modifier = Modifier.size(16.dp)
                                         )
-                                        Column {
-                                            Text(
-                                                text = "${pump.pumpName} (Nozzle A & B)",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                color = if (isSelected) Color(0xFF047857) else Color(0xFF0A224E)
-                                            )
-                                            Text(
-                                                text = "${pump.fuelTypeName} • ${formatExactPriceKes(pump.pricePerLiter)}/L",
-                                                fontSize = 10.5.sp,
-                                                color = TextSecondary
-                                            )
-                                        }
+                                        Text(
+                                            text = "${pump.pumpName} (Nozzle A & B)",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (isSelected) Color(0xFF059669) else Color(0xFF0A224E)
+                                        )
                                     }
                                 },
                                 onClick = {
@@ -1964,34 +1989,34 @@ fun FuelTypePumpSwitcher(
                 }
             }
 
-            // Right: Direct 1-tap [A] and [B] Nozzle Selector (always in the same slim row — NO dropdown)
+            // Right: Direct 1-tap [A] and [B] Nozzle Selector (slim 1-line row — NO dropdown)
             if (pumps.isNotEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(9.dp),
                     color = Color(0xFFF1F5F9),
                     border = BorderStroke(1.dp, Color(0xFFCBD5E1))
                 ) {
                     Row(
                         modifier = Modifier.padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         listOf("A", "B").forEach { code ->
                             val isNozzleActive = selectedNozzle.equals(code, ignoreCase = true)
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(7.dp),
                                 color = if (isNozzleActive) Color(0xFF059669) else Color.Transparent,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(7.dp))
                                     .clickable { onNozzleSelect(code) }
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = code,
-                                        fontSize = 12.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Black,
                                         color = if (isNozzleActive) Color.White else Color(0xFF334155)
                                     )
@@ -2775,63 +2800,93 @@ fun CreditSaleDialog(
     creditCustomers: List<com.energyapp.data.remote.CreditCustomerResponse>,
     onSelectCustomer: (com.energyapp.data.remote.CreditCustomerResponse) -> Unit,
     amount: String,
+    onAmountChange: (String) -> Unit,
     litersSold: Double,
     onConfirm: () -> Unit,
+    onConfirmAndPrint: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
     AuroraModalShell(
-        title = "Fleet / Credit Sale",
-        subtitle = "Select corporate account holder",
-        icon = Icons.Rounded.CreditCard,
+        title = "Customer Credit Sale",
+        subtitle = "Record fuel issued on customer credit",
+        icon = Icons.Rounded.Groups,
         onDismiss = onDismiss,
         headerColors = listOf(AuroraNavyDark, AuroraIndigo, AuroraBlue),
         footer = {
             OutlinedButton(
                 onClick = onDismiss,
-                modifier = Modifier.weight(1f).height(48.dp),
+                modifier = Modifier.weight(0.85f).height(46.dp),
                 shape = RoundedCornerShape(14.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, AuroraBorder)
             ) {
-                Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
             AuroraPillButton(
-                text = "Confirm Credit",
+                text = "Save Credit",
                 onClick = onConfirm,
                 icon = Icons.Rounded.CheckCircle,
-                enabled = customerName.isNotBlank(),
+                enabled = customerName.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0,
                 gradientColors = listOf(AuroraNavy, AuroraBlue),
-                modifier = Modifier.weight(1.3f)
+                modifier = Modifier.weight(1.25f)
             )
+            Surface(
+                onClick = {
+                    if (customerName.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0) {
+                        onConfirmAndPrint()
+                    }
+                },
+                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                color = if (customerName.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0) Color(0xFF0F766E) else Color(0xFFCBD5E1),
+                shadowElevation = 4.dp
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Print,
+                        contentDescription = "Save Credit & Print 58mm",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
     ) {
-        // Sale Summary Pearl Box
+        // Editable Amount & Live Calculated Volume Card
         AuroraGlassCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 16.dp,
             containerColor = AuroraSoftBlue
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("Amount", fontSize = 11.sp, color = TextSecondary)
-                    Text(
-                        "KES ${amount.ifEmpty { "0" }}",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AuroraNavy
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = onAmountChange,
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Credit Amount (KES) *", fontSize = 11.sp) },
+                    placeholder = { Text("e.g. 2000", fontSize = 13.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AuroraBlue,
+                        unfocusedBorderColor = AuroraBorderBlue,
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White
                     )
-                }
+                )
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("Volume", fontSize = 11.sp, color = TextSecondary)
+                    Text("Volume", fontSize = 10.5.sp, color = TextSecondary)
                     Text(
                         "${String.format("%.2f", litersSold)} L",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AuroraBlue
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AuroraNavy
                     )
                 }
             }
