@@ -113,11 +113,12 @@ fun SalesScreen(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             topBar = {
+                val activePumpNozzleLabel = uiState.selectedPump?.let { "${it.pumpName} Nozzle ${uiState.selectedNozzle}" } ?: ""
                 LightHeader(
                     receiptNumber = uiState.receiptNumber,
                     userName = uiState.loggedInUserName,
                     shiftName = uiState.currentShiftName,
-                    pumpName = uiState.selectedPump?.pumpName ?: "",
+                    pumpName = activePumpNozzleLabel,
                     stationName = uiState.assignedStationName,
                     onNavigateBack = onNavigateBack,
                     onNavigateToLubes = onNavigateToLubes
@@ -147,17 +148,19 @@ fun SalesScreen(
                         )
                     }
 
-                    // 1. Compact Pump / Rate Strip (Locked to Attendant's Assigned Pump when assigned)
+                    // 1. Slim One-Line Pump Dropdown (>1 pump) + Direct Nozzle [A] [B] Toggle Bar
                     val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
                     FuelTypePumpSwitcher(
                         pumps = uiState.pumps,
                         selectedPump = uiState.selectedPump,
+                        selectedNozzle = uiState.selectedNozzle,
                         tankStock = activeTank,
                         isLoading = uiState.isLoadingPumps,
                         isPumpLocked = uiState.isPumpLocked,
                         expandSignal = pumpExpandTrigger,
                         onRefreshPumps = { viewModel.loadPumps() },
-                        onPumpSelect = { viewModel.selectPump(it) }
+                        onPumpSelect = { viewModel.selectPump(it) },
+                        onNozzleSelect = { viewModel.selectNozzle(it) }
                     )
 
                     // 2. Live M-Pesa Till Header Strip + Direct LINK & 58mm Print Cards
@@ -1811,199 +1814,188 @@ fun PaymentSuccessDialog(
 fun FuelTypePumpSwitcher(
     pumps: List<Pump>,
     selectedPump: Pump?,
+    selectedNozzle: String = "A",
     tankStock: StartShiftBaseline? = null,
     isLoading: Boolean = false,
     isPumpLocked: Boolean = false,
     expandSignal: Int = 0,
     onRefreshPumps: () -> Unit = {},
-    onPumpSelect: (Pump) -> Unit
+    onPumpSelect: (Pump) -> Unit,
+    onNozzleSelect: (String) -> Unit = {}
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var pumpDropdownExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(isPumpLocked) {
-        if (isPumpLocked) expanded = false
+        if (isPumpLocked) pumpDropdownExpanded = false
     }
 
     LaunchedEffect(expandSignal) {
         if (expandSignal > 0 && pumps.size > 1 && !isPumpLocked) {
-            expanded = true
+            pumpDropdownExpanded = true
         }
     }
 
+    val canSwitchPumps = pumps.size > 1 && !isPumpLocked
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = Color.White,
         border = BorderStroke(1.dp, if (isPumpLocked) Color(0xFF86EFAC) else Color(0xFFD0E2FA)),
         shadowElevation = 2.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !isPumpLocked) {
-                        if (pumps.isNotEmpty() && !isPumpLocked) expanded = !expanded
-                        else if (pumps.isEmpty()) onRefreshPumps()
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LocalGasStation,
-                        contentDescription = null,
-                        tint = Color(0xFFDC2626),
-                        modifier = Modifier.size(19.dp)
-                    )
-                    val tankLabel = tankStock?.let { " • Tank ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
-                    val headerText = when {
-                        pumps.isNotEmpty() -> "${selectedPump?.pumpName ?: "Pump"} • ${selectedPump?.fuelTypeName ?: "Fuel"}$tankLabel"
-                        isLoading -> "Loading forecourt pumps..."
-                        else -> "Station Dispensers • Ready"
-                    }
-                    Text(
-                        text = headerText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0A224E),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left: Slim Pump selector (with compact dropdown when attendant has >1 pump)
+            Box(modifier = Modifier.weight(1f)) {
                 Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (isPumpLocked) Color(0xFFECFDF5) else Color(0xFFDCEBFF),
-                    border = BorderStroke(1.dp, if (isPumpLocked) Color(0xFF86EFAC) else Color(0xFF93C5FD))
-                ) {
-                    Text(
-                        text = when {
-                            pumps.isEmpty() -> if (isLoading) "Syncing..." else "Refresh ↻"
-                            isPumpLocked -> "Assigned 🔒"
-                            expanded -> "Hide ▲"
-                            else -> "Pump / Rate ▾"
-                        },
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isPumpLocked) Color(0xFF15803D) else Color(0xFF1D4ED8),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
-                    )
-                }
-            }
-
-            // Expanded Pump & Rate Panel (shown ONLY when clicked; auto-hides on selection)
-            if (expanded) {
-                Box(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (canSwitchPumps) Color(0xFFF0F7FF) else Color(0xFFF8FAFC),
+                    border = BorderStroke(
+                        0.9.dp,
+                        when {
+                            isPumpLocked -> Color(0xFF86EFAC)
+                            canSwitchPumps -> Color(0xFF93C5FD)
+                            else -> Color(0xFFE2E8F0)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(0.5.dp)
-                        .background(Color(0xFFDBEAFE))
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            when {
+                                pumps.isEmpty() -> onRefreshPumps()
+                                canSwitchPumps -> pumpDropdownExpanded = !pumpDropdownExpanded
+                            }
+                        }
                 ) {
-                    // Full detail banner shown inside drawer
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFF5F9FF))
-                            .border(0.6.dp, Color(0xFFBFDBFE), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalGasStation,
+                            contentDescription = null,
+                            tint = Color(0xFFDC2626),
+                            modifier = Modifier.size(17.dp)
+                        )
                         Column(modifier = Modifier.weight(1f)) {
+                            val titleLine = when {
+                                pumps.isNotEmpty() -> {
+                                    val base = "${selectedPump?.pumpName ?: "Pump"} Nozzle $selectedNozzle"
+                                    when {
+                                        canSwitchPumps -> "$base ▾"
+                                        isPumpLocked -> "$base 🔒"
+                                        else -> base
+                                    }
+                                }
+                                isLoading -> "Loading pumps..."
+                                else -> "Refresh Pumps ↻"
+                            }
                             Text(
-                                selectedPump?.fuelTypeName ?: "Select Fuel",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AuroraNavy
-                            )
-                            Text(
-                                "${selectedPump?.pumpName ?: "—"} • ${formatExactPriceKes(selectedPump?.pricePerLiter ?: 0.0)}/L",
+                                text = titleLine,
                                 fontSize = 11.5.sp,
-                                color = AuroraEmerald,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF0A224E),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (tankStock != null) {
+                            if (selectedPump != null) {
+                                val tankTxt = tankStock?.let { " • ${String.format("%,.0f", it.autoOpeningDipLiters)} L" } ?: ""
                                 Text(
-                                    text = "Tank Stock: ${String.format("%,.1f", tankStock.autoOpeningDipLiters)} L${tankStock.latestRefillCode?.let { " • Source $it" } ?: ""}",
-                                    fontSize = 10.5.sp,
-                                    color = AuroraBlue,
-                                    fontWeight = FontWeight.Medium
+                                    text = "${selectedPump.fuelTypeName} • ${formatExactPriceKes(selectedPump.pricePerLiter)}/L$tankTxt",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1D4ED8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        Text(
-                            text = "ACTIVE",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black,
-                            color = AuroraBlue
-                        )
                     }
+                }
 
-                    pumps.forEach { pump ->
-                        val isSelected = pump.pumpId == selectedPump?.pumpId
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(
-                                    if (isSelected) AuroraSoftEmerald
-                                    else Color(0xFFF8FBFF)
-                                )
-                                .border(
-                                    0.7.dp,
-                                    if (isSelected) AuroraEmerald else Color(0xFFE2E8F0),
-                                    RoundedCornerShape(9.dp)
-                                )
-                                .clickable {
+                if (canSwitchPumps) {
+                    DropdownMenu(
+                        expanded = pumpDropdownExpanded,
+                        onDismissRequest = { pumpDropdownExpanded = false },
+                        modifier = Modifier.background(Color.White)
+                    ) {
+                        pumps.forEach { pump ->
+                            val isSelected = pump.pumpId == selectedPump?.pumpId
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isSelected) "✅" else "⛽",
+                                            fontSize = 13.sp
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "${pump.pumpName} (Nozzle A & B)",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                color = if (isSelected) Color(0xFF047857) else Color(0xFF0A224E)
+                                            )
+                                            Text(
+                                                text = "${pump.fuelTypeName} • ${formatExactPriceKes(pump.pricePerLiter)}/L",
+                                                fontSize = 10.5.sp,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
                                     onPumpSelect(pump)
-                                    expanded = false
+                                    pumpDropdownExpanded = false
                                 }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right: Direct 1-tap [A] and [B] Nozzle Selector (always in the same slim row — NO dropdown)
+            if (pumps.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF1F5F9),
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("A", "B").forEach { code ->
+                            val isNozzleActive = selectedNozzle.equals(code, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isNozzleActive) Color(0xFF059669) else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onNozzleSelect(code) }
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        if (isSelected) "✅" else "⛽",
-                                        fontSize = 14.sp
+                                        text = code,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (isNozzleActive) Color.White else Color(0xFF334155)
                                     )
-                                    Column {
-                                        Text(
-                                            pump.fuelTypeName,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) AuroraEmerald else AuroraNavy
-                                        )
-                                        Text(
-                                            pump.pumpName,
-                                            fontSize = 10.5.sp,
-                                            color = TextSecondary
-                                        )
-                                    }
                                 }
-                                Text(
-                                    "${formatExactPriceKes(pump.pricePerLiter)}/L",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) AuroraEmerald else TextSecondary
-                                )
                             }
                         }
                     }

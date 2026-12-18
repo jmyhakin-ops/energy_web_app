@@ -90,6 +90,7 @@ enum class PendingStatus {
 data class SalesUiState(
     val pumps: List<Pump> = emptyList(),
     val selectedPump: Pump? = null,
+    val selectedNozzle: String = "A",
     val isLoadingPumps: Boolean = true,
     val fuelTypes: List<FuelTypeResponse> = emptyList(),
     val receiptNumber: String = "",
@@ -478,7 +479,17 @@ class SalesViewModel @Inject constructor(
         // Recalculate liters with new price
         calculateLiters(_uiState.value.amount)
         refreshTankStockForPump(pump, _uiState.value.assignedStationId)
-        Log.d(TAG, "Pump selected: ${pump.pumpName}, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
+        Log.d(TAG, "Pump selected: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
+    }
+
+    fun selectNozzle(nozzle: String) {
+        val clean = if (nozzle.trim().equals("B", ignoreCase = true)) "B" else "A"
+        _uiState.value = _uiState.value.copy(
+            selectedNozzle = clean,
+            error = null
+        )
+        val pName = _uiState.value.selectedPump?.pumpName ?: "Pump"
+        Log.d(TAG, "🔫 Nozzle selected: $pName Nozzle $clean")
     }
 
     private fun refreshTankStockForPump(pump: Pump, stationId: Int) {
@@ -718,7 +729,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     Log.d(TAG, "✅ Credit sale recorded successfully: $usedReceipt for $creditCustomer")
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
-                        successMessage = "🏢 Credit Sale Recorded!\nCustomer: $creditCustomer\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L$debtSummaryLine",
+                        successMessage = "🏢 Credit Sale Recorded!\nCustomer: $creditCustomer\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L$debtSummaryLine",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
                         lastPrintableReceipt = receiptPayload
@@ -909,7 +920,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     Log.d(TAG, "✅ Cash sale recorded successfully: $usedReceipt")
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
-                        successMessage = "💵 Cash Payment Recorded!\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L",
+                        successMessage = "💵 Cash Payment Recorded!\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
                         lastPrintableReceipt = receiptPayload
@@ -971,7 +982,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                 Log.d(TAG, "💰 Amount: KES $amount")
                 Log.d(TAG, "⛽ Pump: ${pump.pumpName} (ID: ${pump.pumpId})")
 
-                val shortAccountReference = "P${pump.pumpId}".take(4)
+                val activeNozzle = _uiState.value.selectedNozzle
+                val shortAccountReference = "P${pump.pumpId}$activeNozzle".take(4)
 
                 // Call STK Push - Optimized request
                 Log.d(TAG, "📡 Calling STK Push API...")
@@ -981,7 +993,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                             amount = amount,
                             phone = formattedPhone,
                             account = shortAccountReference,
-                            description = "Fuel - Pump ${pump.pumpName}",
+                            description = "Fuel - ${pump.pumpName} Nozzle $activeNozzle",
                             userId = userId.toString(),
                             pumpId = pump.pumpId.toString(),
                             shiftId = shiftId.toString(),
@@ -1923,7 +1935,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     C2BNotificationTracker.clearPendingOpenPos(appContext)
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
-                        successMessage = "M-Pesa Payment Linked!\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.0f", c2bTransaction.amount)}\nM-Pesa: ${c2bTransaction.mpesaReceipt}",
+                        successMessage = "M-Pesa Payment Linked!\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.0f", c2bTransaction.amount)}\nM-Pesa: ${c2bTransaction.mpesaReceipt}",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
                         selectedC2BTransaction = null,
@@ -2256,7 +2268,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             stationPhone = station?.stationPhone?.trim().orEmpty(),
             mpesaTill = state.assignedMpesaTill.ifBlank { state.assignedMpesaShortcode },
             attendantName = state.loggedInUserName.ifBlank { "Attendant #$userId" },
-            pumpOrCounterLabel = "${pump.pumpName} ($fuelTitle)",
+            pumpOrCounterLabel = "${pump.pumpName} Nozzle ${state.selectedNozzle} ($fuelTitle)",
             paymentMethodLabel = paymentMethodLabel,
             isCreditSale = isCreditSale,
             isMpesaSale = isMpesaSale,

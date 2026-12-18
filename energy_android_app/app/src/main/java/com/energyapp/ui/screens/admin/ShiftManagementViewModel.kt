@@ -219,7 +219,13 @@ class ShiftManagementViewModel @Inject constructor(
             var n2: Double? = null
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val num = obj.optInt("nozzleNumber", i + 1)
+                val label = obj.optString("nozzleLabel", "").trim().uppercase()
+                val num = when {
+                    obj.has("nozzleNumber") -> obj.optInt("nozzleNumber", i + 1)
+                    label.endsWith("NOZZLE A") || label == "A" -> 1
+                    label.endsWith("NOZZLE B") || label == "B" -> 2
+                    else -> i + 1
+                }
                 var valFound: Double? = null
                 for (k in preferredKeys) {
                     if (obj.has(k) && !obj.isNull(k)) {
@@ -432,7 +438,8 @@ class ShiftManagementViewModel @Inject constructor(
                 val nozzlesJson = org.json.JSONArray().apply {
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 1)
-                        put("nozzleLabel", "Nozzle 1")
+                        put("nozzleCode", "A")
+                        put("nozzleLabel", "${pump.pumpName} Nozzle A")
                         put("pricePerLiter", exactRate)
                         put("autoMeter", autoN1)
                         put("physicalMeter", physN1)
@@ -440,7 +447,8 @@ class ShiftManagementViewModel @Inject constructor(
                     })
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 2)
-                        put("nozzleLabel", "Nozzle 2")
+                        put("nozzleCode", "B")
+                        put("nozzleLabel", "${pump.pumpName} Nozzle B")
                         put("pricePerLiter", exactRate)
                         put("autoMeter", autoN2)
                         put("physicalMeter", physN2)
@@ -502,7 +510,7 @@ class ShiftManagementViewModel @Inject constructor(
                     }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        successMessage = "Shift opened successfully for ${pump.pumpName}",
+                        successMessage = "Shift opened for ${pump.pumpName} (Nozzle A & Nozzle B)",
                          selectedPump = null,
                          selectedShift = null,
                          openingMeterReading = "",
@@ -591,10 +599,12 @@ class ShiftManagementViewModel @Inject constructor(
                 val stopN2 = state.closingNozzle2Reading.toDoubleOrNull() ?: 0.0
                 val n1Sold = maxOf(0.0, stopN1 - openN1)
                 val n2Sold = maxOf(0.0, stopN2 - openN2)
+                val pLabel = pump?.pumpName ?: "Pump ${shift?.pumpId ?: ""}"
                 val closeNozzlesJson = org.json.JSONArray().apply {
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 1)
-                        put("nozzleLabel", "Nozzle 1")
+                        put("nozzleCode", "A")
+                        put("nozzleLabel", "$pLabel Nozzle A")
                         put("startMeter", openN1)
                         put("stopMeter", stopN1)
                         put("soldLiters", n1Sold)
@@ -603,7 +613,8 @@ class ShiftManagementViewModel @Inject constructor(
                     })
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 2)
-                        put("nozzleLabel", "Nozzle 2")
+                        put("nozzleCode", "B")
+                        put("nozzleLabel", "$pLabel Nozzle B")
                         put("startMeter", openN2)
                         put("stopMeter", stopN2)
                         put("soldLiters", n2Sold)
@@ -663,10 +674,10 @@ class ShiftManagementViewModel @Inject constructor(
                 val result = apiService.closeShift(pumpShiftId, request)
 
                 if (result.isSuccess) {
+                    val dipNoteLabel = pump?.pumpName ?: "Pump ${shift?.pumpId ?: ""}"
                     if (closingDipVal != null && closingDipVal > 0.0) {
                         val sId = shift?.stationId ?: (pump?.stationId?.takeIf { it > 0 } ?: 1)
                         val fId = pump?.fuelTypeId ?: 1
-                        val pLabel = pump?.pumpName ?: "Pump ${shift?.pumpId ?: ""}"
                         try {
                             apiService.saveDipReading(
                                 DipReadingRequest(
@@ -675,7 +686,7 @@ class ShiftManagementViewModel @Inject constructor(
                                     readingLiters = closingDipVal,
                                     readingType = "shift_close",
                                     recordedBy = userId,
-                                    notes = "Admin shift close $pLabel: Physical $closingDipVal L vs Expected $expectedCloseDip L (Var ${if (tankVariance >= 0) "+" else ""}${String.format(Locale.US, "%.2f", tankVariance)} L)"
+                                    notes = "Admin shift close $dipNoteLabel: Physical $closingDipVal L vs Expected $expectedCloseDip L (Var ${if (tankVariance >= 0) "+" else ""}${String.format(Locale.US, "%.2f", tankVariance)} L)"
                                 )
                             )
                         } catch (_: Exception) { /* non-critical */ }
@@ -694,7 +705,7 @@ class ShiftManagementViewModel @Inject constructor(
                     }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        successMessage = "Shift closed & reconciled${pump?.let { " for ${it.pumpName}" } ?: ""}",
+                        successMessage = "Shift closed & reconciled${pump?.let { " for ${it.pumpName} (Nozzle A & B)" } ?: ""}",
                         activeClosePump = null,
                         activeCloseShift = null,
                          closeBaseline = null,

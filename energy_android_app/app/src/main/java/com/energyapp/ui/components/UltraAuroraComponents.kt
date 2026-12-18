@@ -1769,6 +1769,18 @@ fun SuperPumpOrbTile(
                     textAlign = TextAlign.Center
                 )
 
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSelected) Color(0xFFBFDBFE) else Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
                 // Micro status pill
                 Surface(
                     shape = RoundedCornerShape(50),

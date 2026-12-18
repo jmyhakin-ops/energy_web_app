@@ -540,7 +540,13 @@ class AttendantDashboardViewModel @Inject constructor(
             var n2: Double? = null
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val num = obj.optInt("nozzleNumber", i + 1)
+                val label = obj.optString("nozzleLabel", "").trim().uppercase()
+                val num = when {
+                    obj.has("nozzleNumber") -> obj.optInt("nozzleNumber", i + 1)
+                    label.endsWith("NOZZLE A") || label == "A" -> 1
+                    label.endsWith("NOZZLE B") || label == "B" -> 2
+                    else -> i + 1
+                }
                 var valFound: Double? = null
                 for (k in preferredKeys) {
                     if (obj.has(k) && !obj.isNull(k)) {
@@ -789,10 +795,12 @@ class AttendantDashboardViewModel @Inject constructor(
                 val autoN2 = b?.autoOpeningNozzle2 ?: 0.0
                 val physN1 = state.openingNozzle1Reading.toDoubleOrNull() ?: reading
                 val physN2 = state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val pumpName = state.pumps.find { it.pumpId == state.selectedPumpId }?.pumpName ?: "Pump ${state.selectedPumpId}"
                 val nozzlesJson = org.json.JSONArray().apply {
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 1)
-                        put("nozzleLabel", "Nozzle 1")
+                        put("nozzleCode", "A")
+                        put("nozzleLabel", "$pumpName Nozzle A")
                         put("pricePerLiter", exactRate)
                         put("autoMeter", autoN1)
                         put("physicalMeter", physN1)
@@ -800,7 +808,8 @@ class AttendantDashboardViewModel @Inject constructor(
                     })
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 2)
-                        put("nozzleLabel", "Nozzle 2")
+                        put("nozzleCode", "B")
+                        put("nozzleLabel", "$pumpName Nozzle B")
                         put("pricePerLiter", exactRate)
                         put("autoMeter", autoN2)
                         put("physicalMeter", physN2)
@@ -961,7 +970,8 @@ class AttendantDashboardViewModel @Inject constructor(
                 val closeNozzlesJson = org.json.JSONArray().apply {
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 1)
-                        put("nozzleLabel", "Nozzle 1")
+                        put("nozzleCode", "A")
+                        put("nozzleLabel", "$pumpName Nozzle A")
                         put("startMeter", openN1)
                         put("stopMeter", stopN1)
                         put("soldLiters", n1Sold)
@@ -970,7 +980,8 @@ class AttendantDashboardViewModel @Inject constructor(
                     })
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 2)
-                        put("nozzleLabel", "Nozzle 2")
+                        put("nozzleCode", "B")
+                        put("nozzleLabel", "$pumpName Nozzle B")
                         put("startMeter", openN2)
                         put("stopMeter", stopN2)
                         put("soldLiters", n2Sold)

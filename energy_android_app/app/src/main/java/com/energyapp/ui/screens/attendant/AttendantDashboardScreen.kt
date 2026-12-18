@@ -706,7 +706,7 @@ private fun AlphaPlusStationTelemetryStrip(
                                         .background(Color(0xFF16A34A), CircleShape)
                                 )
                                 Text(
-                                    text = "$pumpName • ${String.format("%,.0f", shift.openingReading)} L",
+                                    text = "$pumpName A&B • ${String.format("%,.0f", shift.openingReading)} L",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF0A224E),
@@ -1411,6 +1411,7 @@ fun ExecutiveStartShiftScreenContent(
                                 row.forEachIndexed { colIdx, pump ->
                                     SuperPumpOrbTile(
                                         pumpName = pump.pumpName,
+                                        subtitle = "Nozzle A & B",
                                         index = rowIdx * 3 + colIdx,
                                         isSelected = selectedPumpId == pump.pumpId,
                                         onClick = { onPumpSelected(pump.pumpId) },
@@ -1590,9 +1591,10 @@ fun ExecutiveStartShiftScreenContent(
                                     color = meterDiffColor
                                 )
                             }
+                            val startPumpLabel = selectedPump?.pumpName ?: "Pump"
                             if (baseline != null) {
                                 Text(
-                                    text = "Auto Close Reading: ${String.format("%,.2f", autoMeter)} L • N1 ${String.format("%,.2f", baseline.autoOpeningNozzle1)} + N2 ${String.format("%,.2f", baseline.autoOpeningNozzle2)} (${baseline.meterSourceLabel})",
+                                    text = "Auto Close Reading: ${String.format("%,.2f", autoMeter)} L • $startPumpLabel A ${String.format("%,.2f", baseline.autoOpeningNozzle1)} + B ${String.format("%,.2f", baseline.autoOpeningNozzle2)} (${baseline.meterSourceLabel})",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextSecondary
@@ -1604,8 +1606,8 @@ fun ExecutiveStartShiftScreenContent(
                                         value = openingNozzle1Reading,
                                         onValueChange = onNozzle1ReadingChanged,
                                         modifier = Modifier.weight(1f),
-                                        label = { Text("Nozzle 1 Start (L) *", fontSize = 11.sp) },
-                                        placeholder = { Text("0.00", fontSize = 12.sp) },
+                                        label = { Text("$startPumpLabel Nozzle A *", fontSize = 10.5.sp, maxLines = 1) },
+                                        placeholder = { Text("Nozzle A Start (L)", fontSize = 11.sp) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,
@@ -1620,8 +1622,8 @@ fun ExecutiveStartShiftScreenContent(
                                         value = openingNozzle2Reading,
                                         onValueChange = onNozzle2ReadingChanged,
                                         modifier = Modifier.weight(1f),
-                                        label = { Text("Nozzle 2 Start (L)", fontSize = 11.sp) },
-                                        placeholder = { Text("0.00", fontSize = 12.sp) },
+                                        label = { Text("$startPumpLabel Nozzle B", fontSize = 10.5.sp, maxLines = 1) },
+                                        placeholder = { Text("Nozzle B Start (L)", fontSize = 11.sp) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,
@@ -1634,7 +1636,7 @@ fun ExecutiveStartShiftScreenContent(
                                     )
                                 }
                                 Text(
-                                    text = "Combined Pump Meter Total (N1 + N2): ${openingReading.ifBlank { "0.00" }} L",
+                                    text = "Combined $startPumpLabel (Nozzle A + B): ${openingReading.ifBlank { "0.00" }} L",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = AuroraNavy
@@ -2109,7 +2111,7 @@ fun ExecutiveCloseShiftScreenContent(
                                 value = closingNozzle1Reading,
                                 onValueChange = onClosingNozzle1Changed,
                                 modifier = Modifier.weight(1f),
-                                label = { Text("Nozzle 1 Close (${String.format("%.1f", n1Sold)} L)", fontSize = 10.5.sp) },
+                                label = { Text("$pumpName Nozzle A (${String.format("%.1f", n1Sold)} L)", fontSize = 10.sp, maxLines = 1) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true
@@ -2118,7 +2120,7 @@ fun ExecutiveCloseShiftScreenContent(
                                 value = closingNozzle2Reading,
                                 onValueChange = onClosingNozzle2Changed,
                                 modifier = Modifier.weight(1f),
-                                label = { Text("Nozzle 2 Close (${String.format("%.1f", n2Sold)} L)", fontSize = 10.5.sp) },
+                                label = { Text("$pumpName Nozzle B (${String.format("%.1f", n2Sold)} L)", fontSize = 10.sp, maxLines = 1) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true
@@ -2128,7 +2130,7 @@ fun ExecutiveCloseShiftScreenContent(
                             value = closingSalesReading,
                             onValueChange = onClosingSalesReadingChanged,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Display Sales (KES) • Combined Close: ${closingReading.ifBlank { "0.00" }} L", fontSize = 11.sp) },
+                            label = { Text("Display Sales (KES) • $pumpName A+B Close: ${closingReading.ifBlank { "0.00" }} L", fontSize = 10.5.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = RoundedCornerShape(12.dp),
                             singleLine = true

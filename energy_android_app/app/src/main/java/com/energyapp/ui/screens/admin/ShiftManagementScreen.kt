@@ -187,6 +187,7 @@ fun ShiftManagementScreen(
                                             row.forEachIndexed { colIdx, pump ->
                                                 SuperPumpOrbTile(
                                                     pumpName = pump.pumpName,
+                                                    subtitle = "Nozzle A & B",
                                                     index = rowIdx * 3 + colIdx,
                                                     isSelected = uiState.selectedPump == pump,
                                                     isBusy = pump.isShiftOpen,
@@ -286,6 +287,7 @@ fun ShiftManagementScreen(
                                     }
                                 }
 
+                                val startPumpName = uiState.selectedPump?.pumpName ?: "Pump"
                                 if (b != null) {
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
@@ -300,7 +302,7 @@ fun ShiftManagementScreen(
                                                 color = Color.White
                                             )
                                             Text(
-                                                text = "Auto Meter: ${String.format("%,.2f", autoMeter)} L (N1 ${String.format("%,.1f", b.autoOpeningNozzle1)} + N2 ${String.format("%,.1f", b.autoOpeningNozzle2)}) • Rate: ${formatExactPriceKes(b.exactFuelPrice)}/L${b.latestRefillCode?.let { " • Refill $it" } ?: ""}",
+                                                text = "Auto Meter: ${String.format("%,.2f", autoMeter)} L ($startPumpName A ${String.format("%,.1f", b.autoOpeningNozzle1)} + B ${String.format("%,.1f", b.autoOpeningNozzle2)}) • Rate: ${formatExactPriceKes(b.exactFuelPrice)}/L${b.latestRefillCode?.let { " • Refill $it" } ?: ""}",
                                                 fontSize = 10.5.sp,
                                                 color = Color(0xFFA7F3D0)
                                             )
@@ -313,7 +315,7 @@ fun ShiftManagementScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Physical Dual-Nozzle Meters (Combined ${uiState.openingMeterReading.ifBlank { "0" }} L)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    Text("$startPumpName Nozzle A & B (Total ${uiState.openingMeterReading.ifBlank { "0" }} L)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                                     if (b != null) {
                                         Text(
                                             text = "Diff: ${if (meterDiff >= 0) "+" else ""}${String.format("%.2f", meterDiff)} L",
@@ -329,8 +331,8 @@ fun ShiftManagementScreen(
                                         value = uiState.openingNozzle1Reading,
                                         onValueChange = viewModel::onOpeningNozzle1ReadingChange,
                                         modifier = Modifier.weight(1f),
-                                        label = { Text("Nozzle 1 Start (L)", fontSize = 10.5.sp) },
-                                        placeholder = { Text("Nozzle 1 (L)", fontSize = 11.sp, color = TextSecondary) },
+                                        label = { Text("$startPumpName Nozzle A", fontSize = 10.sp, maxLines = 1) },
+                                        placeholder = { Text("Nozzle A Start (L)", fontSize = 11.sp, color = TextSecondary) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
                                         shape = RoundedCornerShape(12.dp),
@@ -348,8 +350,8 @@ fun ShiftManagementScreen(
                                         value = uiState.openingNozzle2Reading,
                                         onValueChange = viewModel::onOpeningNozzle2ReadingChange,
                                         modifier = Modifier.weight(1f),
-                                        label = { Text("Nozzle 2 Start (L)", fontSize = 10.5.sp) },
-                                        placeholder = { Text("Nozzle 2 (L)", fontSize = 11.sp, color = TextSecondary) },
+                                        label = { Text("$startPumpName Nozzle B", fontSize = 10.sp, maxLines = 1) },
+                                        placeholder = { Text("Nozzle B Start (L)", fontSize = 11.sp, color = TextSecondary) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
                                         shape = RoundedCornerShape(12.dp),
@@ -763,7 +765,7 @@ private fun AdminCloseShiftPanel(
         val n1Sold = maxOf(0.0, (uiState.closingNozzle1Reading.toDoubleOrNull() ?: openN1) - openN1)
         val n2Sold = maxOf(0.0, (uiState.closingNozzle2Reading.toDoubleOrNull() ?: openN2) - openN2)
         ShiftCloseDiffHeader(
-            label = "Dual-Nozzle Close Meters (Sold ${String.format("%,.2f", meterSold)} L)",
+            label = "${pump.pumpName} Nozzle A & B Close (Sold ${String.format("%,.2f", meterSold)} L)",
             diffLabel = "Meter Diff: ${if (meterDiffFromAuto >= 0) "+" else ""}${String.format("%.2f", meterDiffFromAuto)} L • vs POS: ${if (meterVsPos >= 0) "+" else ""}${String.format("%.2f", meterVsPos)} L",
             isHealthy = kotlin.math.abs(meterDiffFromAuto) < 0.01 && kotlin.math.abs(meterVsPos) < 0.5
         )
@@ -772,8 +774,8 @@ private fun AdminCloseShiftPanel(
                 value = uiState.closingNozzle1Reading,
                 onValueChange = viewModel::onClosingNozzle1ReadingChange,
                 modifier = Modifier.weight(1f),
-                label = { Text("Nozzle 1 (${String.format("%.1f", n1Sold)} L)", fontSize = 10.5.sp) },
-                placeholder = { Text("Nozzle 1 Close", fontSize = 11.sp, color = TextSecondary) },
+                label = { Text("${pump.pumpName} Nozzle A (${String.format("%.1f", n1Sold)} L)", fontSize = 10.sp, maxLines = 1) },
+                placeholder = { Text("Nozzle A Close", fontSize = 11.sp, color = TextSecondary) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -784,8 +786,8 @@ private fun AdminCloseShiftPanel(
                 value = uiState.closingNozzle2Reading,
                 onValueChange = viewModel::onClosingNozzle2ReadingChange,
                 modifier = Modifier.weight(1f),
-                label = { Text("Nozzle 2 (${String.format("%.1f", n2Sold)} L)", fontSize = 10.5.sp) },
-                placeholder = { Text("Nozzle 2 Close", fontSize = 11.sp, color = TextSecondary) },
+                label = { Text("${pump.pumpName} Nozzle B (${String.format("%.1f", n2Sold)} L)", fontSize = 10.sp, maxLines = 1) },
+                placeholder = { Text("Nozzle B Close", fontSize = 11.sp, color = TextSecondary) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -794,7 +796,7 @@ private fun AdminCloseShiftPanel(
             )
         }
         Text(
-            text = "Combined Close Meter (N1 + N2): ${uiState.closingMeterReading.ifBlank { "0" }} L",
+            text = "Combined Close Meter (${pump.pumpName} A + B): ${uiState.closingMeterReading.ifBlank { "0" }} L",
             fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = TextSecondary

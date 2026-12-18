@@ -136,10 +136,10 @@ fun PumpManagementScreen(
         )
     }
 
-    // Edit Dialog
+    // Edit / Rename Dialog
     if (uiState.showEditDialog && uiState.editingPump != null) {
         AddEditPumpDialog(
-            title = "Edit Pump",
+            title = "Rename / Edit Pump",
             initialName = uiState.editingPump!!.pumpName,
             initialType = uiState.editingPump!!.pumpType ?: "Petrol",
             existingPumps = uiState.pumps,
@@ -222,6 +222,7 @@ fun PumpCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -242,20 +243,20 @@ fun PumpCard(
                         modifier = Modifier.size(24.dp)
                     )
                 }
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = pump.pumpName,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
                         color = if (pump.isActive) OnSurface else TextSecondary
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = pump.pumpType ?: "Fuel Pump",
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             color = TextSecondary
                         )
                         Box(
@@ -269,22 +270,26 @@ fun PumpCard(
                         ) {
                             Text(
                                 text = if (pump.isActive) "Active" else "Inactive",
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 color = if (pump.isActive) Success else Error
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(GradientPurple.copy(alpha = 0.12f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "2 Nozzles",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = GradientPurple
-                            )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("${pump.pumpName} Nozzle A", "${pump.pumpName} Nozzle B").forEach { nLabel ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(GradientPurple.copy(alpha = 0.11f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = nLabel,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GradientPurple
+                                )
+                            }
                         }
                     }
                 }
@@ -344,6 +349,23 @@ private fun nextPumpNameForType(
     return "$cleanType $next"
 }
 
+private fun nextGenericPumpName(
+    existingPumps: List<PumpResponse>,
+    excludePumpId: Int? = null
+): String {
+    val others = existingPumps.filter { it.pumpId != excludePumpId }
+    val regex = Regex("""^Pump\s+(\d+)$""", RegexOption.IGNORE_CASE)
+    val used = others.map { it.pumpName.trim().lowercase() }.toSet()
+    val maxNum = others.maxOfOrNull { p ->
+        regex.find(p.pumpName.trim())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    } ?: 0
+    var next = maxOf(others.size, maxNum) + 1
+    while ("pump $next" in used) {
+        next++
+    }
+    return "Pump $next"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddEditPumpDialog(
@@ -361,12 +383,15 @@ fun AddEditPumpDialog(
     var hasCustomName by remember { mutableStateOf(initialName.isNotBlank()) }
     var name by remember {
         mutableStateOf(
-            initialName.ifBlank { nextPumpNameForType(existingPumps, initialType, editingPumpId) }
+            initialName.ifBlank { nextGenericPumpName(existingPumps, editingPumpId) }
         )
     }
     var expanded by remember { mutableStateOf(false) }
     val pumpTypes = listOf("Petrol", "Diesel", "Kerosene", "Super", "Premium", "LPG")
-    val suggestedName = remember(existingPumps, type, editingPumpId) {
+    val suggestedPumpName = remember(existingPumps, editingPumpId) {
+        nextGenericPumpName(existingPumps, editingPumpId)
+    }
+    val suggestedTypeName = remember(existingPumps, type, editingPumpId) {
         nextPumpNameForType(existingPumps, type, editingPumpId)
     }
     val sameTypeCount = remember(existingPumps, type, editingPumpId) {
@@ -425,8 +450,8 @@ fun AddEditPumpDialog(
                         hasCustomName = true
                         name = it
                     },
-                    label = { Text("Pump Name (Per Fuel Type)") },
-                    placeholder = { Text("e.g., $suggestedName") },
+                    label = { Text("Pump Name (e.g., Pump 1, Pump 2)") },
+                    placeholder = { Text("e.g., $suggestedPumpName") },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -437,26 +462,59 @@ fun AddEditPumpDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "$type pumps: $sameTypeCount existing",
-                        fontSize = 11.sp,
-                        color = TextSecondary
-                    )
                     TextButton(
                         onClick = {
                             hasCustomName = false
-                            name = suggestedName
+                            name = suggestedPumpName
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "Auto: $suggestedName",
-                            fontSize = 12.sp,
+                            text = "Use: $suggestedPumpName",
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = LightPrimary
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            hasCustomName = true
+                            name = suggestedTypeName
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Use: $suggestedTypeName",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = GradientPurple
+                        )
+                    }
+                }
+
+                val previewLabel = name.trim().ifBlank { suggestedPumpName }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(GradientPurple.copy(alpha = 0.08f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Assigned Forecourt Nozzles ($type · $sameTypeCount existing):",
+                            fontSize = 10.5.sp,
+                            color = TextSecondary,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "• $previewLabel Nozzle A   • $previewLabel Nozzle B",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = GradientPurple
                         )
                     }
                 }
