@@ -67,7 +67,7 @@ import {
   type NozzleClosingReading,
   type NonFuelLineItem,
 } from "@/lib/shift-intelligence"
-import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import { formatPumpNozzleName, getNozzlesForPump } from "@/lib/pump-nozzles"
 import {
   UndergroundTank,
   loadUndergroundTanks,
@@ -525,7 +525,7 @@ export function StartShiftModal({
         const nozzlesAudit: NozzleOpeningReading[] = [
           {
             nozzleNumber: 1,
-            nozzleLabel: nozzlesCfg[0]?.nozzleLabel || "Nozzle 1",
+            nozzleLabel: formatPumpNozzleName(pump.pump_name, 1, nozzlesCfg[0]?.nozzleLabel),
             fuelTypeId: nozzlesCfg[0]?.fuelTypeId ?? pump.fuel_type_id ?? null,
             fuelName: nozzlesCfg[0]?.fuelName || pump.fuel_type?.fuel_name || "Fuel",
             pricePerLiter: Number(nozzlesCfg[0]?.pricePerLiter || exactRate),
@@ -535,7 +535,7 @@ export function StartShiftModal({
           },
           {
             nozzleNumber: 2,
-            nozzleLabel: nozzlesCfg[1]?.nozzleLabel || "Nozzle 2",
+            nozzleLabel: formatPumpNozzleName(pump.pump_name, 2, nozzlesCfg[1]?.nozzleLabel),
             fuelTypeId: nozzlesCfg[1]?.fuelTypeId ?? pump.fuel_type_id ?? null,
             fuelName: nozzlesCfg[1]?.fuelName || pump.fuel_type?.fuel_name || "Fuel",
             pricePerLiter: Number(nozzlesCfg[1]?.pricePerLiter || exactRate),
@@ -924,11 +924,11 @@ export function StartShiftModal({
                     </div>
                   </div>
 
-                  {/* Dual Nozzles: Nozzle 1 & Nozzle 2 */}
+                  {/* Dual Nozzles: Nozzle A & Nozzle B */}
                   <div className="p-3 rounded-xl bg-[#f8fbff] border border-blue-100 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
-                        <Gauge className="w-3.5 h-3.5 text-blue-600" /> Dual-Nozzle Start Meters (Auto vs Manual)
+                        <Gauge className="w-3.5 h-3.5 text-blue-600" /> {pump.pump_name} Dual-Nozzle Start Meters (Nozzle A &amp; B)
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono ${
@@ -945,7 +945,7 @@ export function StartShiftModal({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       <div className="p-2.5 rounded-xl bg-white border border-blue-200/80 space-y-1.5">
                         <div className="flex items-center justify-between text-[10.5px]">
-                          <span className="font-black text-blue-800">• {nozzlesCfg[0]?.nozzleLabel || "Nozzle 1"}</span>
+                          <span className="font-black text-blue-800">• {formatPumpNozzleName(pump.pump_name, 1, nozzlesCfg[0]?.nozzleLabel)}</span>
                           <span className="font-mono font-bold text-slate-600">
                             Auto {b.autoOpeningNozzle1.toLocaleString()} · Diff {diffN1 >= 0 ? "+" : ""}
                             {diffN1.toFixed(2)}
@@ -961,13 +961,13 @@ export function StartShiftModal({
                             }
                           }}
                           className="w-full px-3 py-1.5 bg-[#f8faff] border-2 border-blue-200 focus:border-blue-500 rounded-lg text-sm font-black font-mono text-slate-900 outline-none"
-                          placeholder="Nozzle 1 START meter"
+                          placeholder={`${pump.pump_name} Nozzle A START meter`}
                         />
                       </div>
 
                       <div className="p-2.5 rounded-xl bg-white border border-indigo-200/80 space-y-1.5">
                         <div className="flex items-center justify-between text-[10.5px]">
-                          <span className="font-black text-indigo-800">• {nozzlesCfg[1]?.nozzleLabel || "Nozzle 2"}</span>
+                          <span className="font-black text-indigo-800">• {formatPumpNozzleName(pump.pump_name, 2, nozzlesCfg[1]?.nozzleLabel)}</span>
                           <span className="font-mono font-bold text-slate-600">
                             Auto {b.autoOpeningNozzle2.toLocaleString()} · Diff {diffN2 >= 0 ? "+" : ""}
                             {diffN2.toFixed(2)}
@@ -983,7 +983,7 @@ export function StartShiftModal({
                             }
                           }}
                           className="w-full px-3 py-1.5 bg-[#f8faff] border-2 border-indigo-200 focus:border-indigo-500 rounded-lg text-sm font-black font-mono text-slate-900 outline-none"
-                          placeholder="Nozzle 2 START meter (0 if unused)"
+                          placeholder={`${pump.pump_name} Nozzle B START meter (0 if unused)`}
                         />
                       </div>
                     </div>
@@ -1967,7 +1967,7 @@ export function EndShiftModal({
       if (nz.stopMeter < nz.startMeter) {
         toast.error(
           "Invalid Meter Reading",
-          `${nz.pumpName} (${nz.nozzleLabel || `Nozzle ${nz.nozzleNumber || 1}`}): Stop (${nz.stopMeter}) cannot be less than Start (${nz.startMeter})`
+          `${formatPumpNozzleName(nz.pumpName, nz.nozzleNumber || 1, nz.nozzleLabel)}: Stop (${nz.stopMeter}) cannot be less than Start (${nz.startMeter})`
         )
         return
       }
@@ -2007,7 +2007,7 @@ export function EndShiftModal({
         const closingNozzles: NozzleClosingReading[] = [
           {
             nozzleNumber: 1,
-            nozzleLabel: n1Lines[0]?.nozzleLabel || "Nozzle 1",
+            nozzleLabel: formatPumpNozzleName(sh.pump?.pump_name || "Pump", 1, n1Lines[0]?.nozzleLabel),
             fuelName: n1Lines[0]?.fuelName || sh.pump?.fuel_type?.fuel_name || "Fuel",
             startMeter: n1Start,
             stopMeter: n1Stop,
@@ -2017,7 +2017,7 @@ export function EndShiftModal({
           },
           {
             nozzleNumber: 2,
-            nozzleLabel: n2Lines[0]?.nozzleLabel || "Nozzle 2",
+            nozzleLabel: formatPumpNozzleName(sh.pump?.pump_name || "Pump", 2, n2Lines[0]?.nozzleLabel),
             fuelName: n2Lines[0]?.fuelName || sh.pump?.fuel_type?.fuel_name || "Fuel",
             startMeter: n2Start,
             stopMeter: n2Stop,
@@ -2321,7 +2321,7 @@ export function EndShiftModal({
                             <tr key={rowKey} className="hover:bg-blue-50/30">
                               <td className="py-2 px-3">
                                 <p className="font-black text-slate-800">
-                                  {nz.pumpName} · <span className="text-blue-700">{nz.nozzleLabel || `Nozzle ${nz.nozzleNumber || lineIdx + 1}`}</span>
+                                  <span className="text-blue-700">{formatPumpNozzleName(nz.pumpName, nz.nozzleNumber || (lineIdx % 2 === 0 ? 1 : 2), nz.nozzleLabel)}</span>
                                 </p>
                                 {nz.nozzleNumber === 1 && !draftRow?.isSplit && (
                                   <p className="text-[10px] text-slate-400 font-mono">
@@ -2893,8 +2893,8 @@ export function ShiftDetailsModal({
               <div className="space-y-1">
                 {shiftSummary.nozzles.map((nz, idx) => (
                   <div key={nz.lineKey || idx} className="px-2.5 py-1.5 bg-white rounded-xl border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="font-sans font-bold text-slate-800">
-                      {nz.pumpName} · <span className="text-blue-700">{nz.nozzleLabel || `Nozzle ${nz.nozzleNumber || idx + 1}`}</span>
+                    <span className="font-sans font-bold text-blue-700">
+                      {formatPumpNozzleName(nz.pumpName, nz.nozzleNumber || (idx % 2 === 0 ? 1 : 2), nz.nozzleLabel)}
                     </span>
                     <span className="text-slate-600">
                       {nz.startMeter} → <strong>{nz.stopMeter}</strong> ({nz.totalLiters.toFixed(2)} L @ {nz.pricePerLiter}) = <strong className="text-emerald-700">{formatCurrency(nz.totalAmount)}</strong>

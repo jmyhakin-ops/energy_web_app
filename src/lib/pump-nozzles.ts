@@ -29,9 +29,40 @@ function readAllStoredConfigs(): Record<string, PumpNozzleConfig[]> {
   }
 }
 
+export function getNozzleLetter(nozzleNumber: number): "A" | "B" {
+  return Number(nozzleNumber) === 2 ? "B" : "A"
+}
+
+export function normalizeNozzleLabel(
+  rawLabel: string | null | undefined,
+  nozzleNumber: 1 | 2
+): string {
+  const clean = rawLabel?.trim() || ""
+  const letter = getNozzleLetter(nozzleNumber)
+  if (!clean || /^nozzle\s*[12]$/i.test(clean)) {
+    return `Nozzle ${letter}`
+  }
+  return clean
+}
+
+export function formatPumpNozzleName(
+  pumpName: string | null | undefined,
+  nozzleNumber: number,
+  nozzleLabel?: string | null
+): string {
+  const letter = getNozzleLetter(nozzleNumber)
+  const cleanPump = pumpName?.trim() || ""
+  const cleanLabel = normalizeNozzleLabel(nozzleLabel, letter === "B" ? 2 : 1)
+  if (!cleanPump) return cleanLabel
+  if (cleanLabel.toLowerCase().includes(cleanPump.toLowerCase())) {
+    return cleanLabel
+  }
+  return `${cleanPump} ${cleanLabel}`
+}
+
 /**
- * Every forecourt pump dispenser physically has 2 nozzles (Nozzle 1 & Nozzle 2).
- * Returns custom nozzle labels/grades if configured for this pump, or clean 2-nozzle defaults.
+ * Every forecourt pump dispenser physically has 2 nozzles (Nozzle A & Nozzle B).
+ * Returns custom nozzle labels/grades if configured for this pump, or clean A/B defaults.
  */
 export function getNozzlesForPump(
   pumpId: number,
@@ -55,7 +86,7 @@ export function getNozzlesForPump(
   return [
     {
       nozzleNumber: 1,
-      nozzleLabel: n1Saved?.nozzleLabel?.trim() || "Nozzle 1",
+      nozzleLabel: normalizeNozzleLabel(n1Saved?.nozzleLabel, 1),
       fuelTypeId: n1Saved?.fuelTypeId ?? fallbackFuelId,
       fuelName: n1Saved?.fuelName || fallbackFuelName,
       pricePerLiter: n1Saved?.pricePerLiter ?? fallbackPrice,
@@ -63,7 +94,7 @@ export function getNozzlesForPump(
     },
     {
       nozzleNumber: 2,
-      nozzleLabel: n2Saved?.nozzleLabel?.trim() || "Nozzle 2",
+      nozzleLabel: normalizeNozzleLabel(n2Saved?.nozzleLabel, 2),
       fuelTypeId: n2Saved?.fuelTypeId ?? fallbackFuelId,
       fuelName: n2Saved?.fuelName || fallbackFuelName,
       pricePerLiter: n2Saved?.pricePerLiter ?? fallbackPrice,
@@ -78,7 +109,7 @@ export function saveNozzlesForPump(pumpId: number, nozzles: PumpNozzleConfig[]):
     const all = readAllStoredConfigs()
     all[String(pumpId)] = nozzles.slice(0, 2).map((n, idx) => ({
       nozzleNumber: idx === 0 ? 1 : 2,
-      nozzleLabel: n.nozzleLabel?.trim() || (idx === 0 ? "Nozzle 1" : "Nozzle 2"),
+      nozzleLabel: normalizeNozzleLabel(n.nozzleLabel, idx === 0 ? 1 : 2),
       fuelTypeId: n.fuelTypeId ?? null,
       fuelName: n.fuelName ?? null,
       pricePerLiter: n.pricePerLiter ?? null,

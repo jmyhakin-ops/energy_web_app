@@ -29,7 +29,7 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatDateTime, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
-import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import { getNozzleLetter, getNozzlesForPump } from "@/lib/pump-nozzles"
 import {
   UndergroundTank,
   TankStockSnapshot,
@@ -320,7 +320,7 @@ function TankFormModal({
                           key={nz.nozzleNumber}
                           className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-600"
                         >
-                          N{nz.nozzleNumber}: {nz.nozzleLabel}
+                          Nozzle {getNozzleLetter(nz.nozzleNumber)}: {nz.nozzleLabel}
                         </span>
                       ))}
                     </div>
@@ -867,7 +867,7 @@ export default function UndergroundTanksPage() {
                                   <Fuel className="w-3.5 h-3.5 text-blue-600" /> {pump.pump_name}
                                 </p>
                                 <p className="text-[10px] text-slate-500 font-semibold mt-0.5">
-                                  {nozzles.map((n) => `N${n.nozzleNumber}: ${n.nozzleLabel}`).join(" • ")}
+                                  {nozzles.map((n) => `Nozzle ${getNozzleLetter(n.nozzleNumber)}: ${n.nozzleLabel}`).join(" • ")}
                                 </p>
                               </div>
                             )

@@ -11,7 +11,7 @@ import {
   type NozzleSummaryLine,
   type NonFuelLineItem,
 } from "@/lib/shift-intelligence"
-import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import { formatPumpNozzleName, getNozzlesForPump } from "@/lib/pump-nozzles"
 import type { SupabaseClient } from "@supabase/supabase-js"
 
 export interface PrintableShiftSaleItem {
@@ -259,7 +259,7 @@ function resolveSummaryRecord(data: PrintableCloseShiftReportData): AttendantShi
       {
         pumpShiftId: data.pumpShiftId,
         pumpId: 0,
-        pumpName: data.pumpName || "NOZZLE 1",
+        pumpName: data.pumpName || "Pump 1",
         fuelName: data.fuelName || "FUEL",
         fuelColor: data.fuelColor,
         startMeter: data.openingMeter,
@@ -358,8 +358,9 @@ function renderProductsSection(summary: AttendantShiftSummaryRecord): string {
     const nozzleRows = nozzles
       .map((nz) => {
         idxCounter += 1
-        const pumpPart = nz.pumpName?.trim() || `Pump`
-        const label = `NOZZLE ${idxCounter} (${pumpPart}${nz.nozzleLabel && nz.nozzleLabel !== `Nozzle ${nz.nozzleNumber}` ? ` · ${nz.nozzleLabel}` : ""})`
+        const inferredNum = nz.nozzleNumber || (idxCounter % 2 === 0 ? 2 : 1)
+        const pumpPart = nz.pumpName?.trim() || "Pump"
+        const label = formatPumpNozzleName(pumpPart, inferredNum, nz.nozzleLabel)
         return `<div class="nozzle-row">
           <div class="nz-name">• <strong>${escapeHtml(label)}</strong></div>
           <div class="nz-field"><span>STOP:</span> <strong>${escapeHtml(fmtPlainNum(nz.stopMeter, 3))}</strong></div>

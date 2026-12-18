@@ -40,7 +40,7 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatExactPrice, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
-import { getNozzlesForPump, saveNozzlesForPump, type PumpNozzleConfig } from "@/lib/pump-nozzles"
+import { formatPumpNozzleName, getNozzleLetter, getNozzlesForPump, saveNozzlesForPump, type PumpNozzleConfig } from "@/lib/pump-nozzles"
 
 // ==================== DOMAIN INTERFACES ====================
 
@@ -573,21 +573,21 @@ function PumpFormModal({
             )}
           </div>
 
-          {/* Dual Nozzles Setup (Each Pump Has 2 Nozzles: Nozzle 1 & Nozzle 2) */}
+          {/* Dual Nozzles Setup (Each Pump Has 2 Nozzles: Nozzle A & Nozzle B) */}
           <div className="p-3.5 rounded-2xl bg-[#f8fbff] border border-blue-200/80 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                <Gauge className="w-3.5 h-3.5 text-blue-600" /> Dual Dispenser Nozzles (2 Nozzles)
+                <Gauge className="w-3.5 h-3.5 text-blue-600" /> Dual Dispenser Nozzles (Nozzle A &amp; Nozzle B)
               </span>
               <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-bold">
-                Start &amp; Close Split Enabled
+                Start &amp; Close A/B Split Enabled
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {nozzlesConfig.map((nz, idx) => (
                 <div key={nz.nozzleNumber} className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-1.5">
                   <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
-                    <span>NOZZLE #{nz.nozzleNumber}</span>
+                    <span>{formatPumpNozzleName(formData.pump_name, nz.nozzleNumber, `Nozzle ${getNozzleLetter(nz.nozzleNumber)}`)}</span>
                     <span className="text-blue-700">{nz.fuelName || currentFuelLabel}</span>
                   </div>
                   <input
@@ -601,7 +601,7 @@ function PumpFormModal({
                         return copy
                       })
                     }}
-                    placeholder={`Nozzle ${nz.nozzleNumber}`}
+                    placeholder={`Nozzle ${getNozzleLetter(nz.nozzleNumber)}`}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-[#f8faff] text-xs font-bold text-slate-800 focus:border-blue-500 outline-none"
                   />
                   <select
@@ -846,7 +846,7 @@ function UltraPumpCard({
               <p className="text-xs text-slate-500 flex items-center gap-1 truncate mt-0.5">
                 <Building2 className="w-3 h-3 text-blue-500 shrink-0" />
                 {pump.station?.station_name || "Unassigned"}{" "}
-                {pump.station?.station_code ? `(${pump.station.station_code})` : ""} · 2 Nozzles
+                {pump.station?.station_code ? `(${pump.station.station_code})` : ""} · {pump.pump_name} Nozzle A &amp; B
               </p>
             </div>
           </div>

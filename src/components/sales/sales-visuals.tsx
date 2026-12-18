@@ -27,7 +27,7 @@ import {
   printCreditThermalReceipt,
 } from "@/lib/credit-receipt-print"
 import { computeInclusiveVat, isVatEnabledForCategory, loadTaxConfig } from "@/lib/tax-settings"
-import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import { formatPumpNozzleName, getNozzleLetter, getNozzlesForPump } from "@/lib/pump-nozzles"
 import { loadUndergroundTanks, resolveTankForPump, type UndergroundTank } from "@/lib/underground-tanks"
 import {
   PAYMENT_BADGE_MAP,
@@ -822,7 +822,7 @@ export function UltraAddSaleModal({
                         : "bg-white text-slate-600 border-slate-200 hover:border-blue-300"
                     }`}
                   >
-                    N{nz.nozzleNumber}: {nz.nozzleLabel}
+                    {formatPumpNozzleName(selectedPumpObj?.pump_name, nz.nozzleNumber, `Nozzle ${getNozzleLetter(nz.nozzleNumber)}`)}
                   </button>
                 ))}
               </div>

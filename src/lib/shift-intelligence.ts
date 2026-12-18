@@ -591,8 +591,8 @@ export function allocateAmountAcrossShares(total: number, weights: number[]): nu
 }
 
 /**
- * Resolve Nozzle 1 & Nozzle 2 opening meters for an active/closed pump_shift row cleanly
- * (with seamless backwards compatibility for legacy single-meter shifts).
+ * Resolve Nozzle A (#1) & Nozzle B (#2) opening meters for an active/closed pump_shift row cleanly
+ * (with seamless backwards compatibility for legacy single-meter and Nozzle 1/2 shifts).
  */
 export function resolvePumpDualNozzles(params: {
   pumpShiftId: number
@@ -616,10 +616,18 @@ export function resolvePumpDualNozzles(params: {
   const n1Start = openN1 ? Number(openN1.physicalMeter || 0) : Number(params.openingReading || 0)
   const n2Start = openN2 ? Number(openN2.physicalMeter || 0) : 0
 
+  const normLabel = (lbl: string | undefined, fallback: string) => {
+    const clean = lbl?.trim() || ""
+    if (!clean) return fallback
+    if (/^nozzle\s*1$/i.test(clean)) return "Nozzle A"
+    if (/^nozzle\s*2$/i.test(clean)) return "Nozzle B"
+    return clean
+  }
+
   return [
     {
       nozzleNumber: 1,
-      nozzleLabel: openN1?.nozzleLabel || params.configuredLabels?.[0] || "Nozzle 1",
+      nozzleLabel: normLabel(openN1?.nozzleLabel, params.configuredLabels?.[0] || "Nozzle A"),
       fuelName: openN1?.fuelName || params.configuredFuelNames?.[0] || fallbackFuel,
       pricePerLiter: Number(openN1?.pricePerLiter || params.configuredPrices?.[0] || fallbackPrice),
       autoMeter: openN1 ? Number(openN1.autoMeter || 0) : n1Start,
@@ -628,7 +636,7 @@ export function resolvePumpDualNozzles(params: {
     },
     {
       nozzleNumber: 2,
-      nozzleLabel: openN2?.nozzleLabel || params.configuredLabels?.[1] || "Nozzle 2",
+      nozzleLabel: normLabel(openN2?.nozzleLabel, params.configuredLabels?.[1] || "Nozzle B"),
       fuelName: openN2?.fuelName || params.configuredFuelNames?.[1] || fallbackFuel,
       pricePerLiter: Number(openN2?.pricePerLiter || params.configuredPrices?.[1] || fallbackPrice),
       autoMeter: openN2 ? Number(openN2.autoMeter || 0) : n2Start,

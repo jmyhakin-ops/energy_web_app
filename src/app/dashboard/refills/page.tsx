@@ -51,7 +51,7 @@ import {
   appendTankTagToNotes,
   stripTankTagFromNotes,
 } from "@/lib/underground-tanks"
-import { getNozzlesForPump } from "@/lib/pump-nozzles"
+import { getNozzleLetter, getNozzlesForPump } from "@/lib/pump-nozzles"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
@@ -382,7 +382,7 @@ function AddRefillModal({
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-emerald-200 text-[10.5px] font-bold text-slate-800"
                       >
                         <GitBranch className="w-3 h-3 text-blue-600" />
-                        {p.pump_name} ({nz.map((n) => `N${n.nozzleNumber}`).join(" & ")})
+                        {p.pump_name} ({nz.map((n) => `Nozzle ${getNozzleLetter(n.nozzleNumber)}`).join(" & ")})
                       </span>
                     )
                   })}
