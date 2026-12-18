@@ -114,6 +114,7 @@ fun GasSalesScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // 1. Live M-Pesa Till Bar & 1-Tap C2B LINK + 58mm Print Cards
+                    val awaitingSplitGases = if (uiState.isSplitCashReady) uiState.splitMpesaRemainingVal else null
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = c2bSelected,
@@ -124,7 +125,8 @@ fun GasSalesScreen(
                         onLinkPayment = { viewModel.linkC2BPaymentToCart(print58mmAfter = false) },
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
-                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) }
+                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) },
+                        awaitingMatchAmount = awaitingSplitGases
                     )
 
                     // 2. Compact LPG Gases Catalog Header Banner + History & Search
@@ -199,78 +201,27 @@ fun GasSalesScreen(
                         onRemove = viewModel::removeCartItem,
                         onClear = viewModel::clearCart
                     )
+
+                    if (uiState.isSplitMode) {
+                        CartSplitCashFirstCard(
+                            cartTotal = uiState.cartTotalAmount,
+                            cashText = uiState.splitCashAmountText,
+                            onCashTextChange = viewModel::onSplitCashAmountChange,
+                            enabled = !uiState.isProcessing
+                        )
+                    }
                 }
 
-                // 5. Slim M-Pesa C2B (Default) | Cash Sale Mode Toggle + Pinned Glossy Navy Capsule CTA
+                // 5. Slim M-Pesa C2B (Default) | Cash Sale | Split Mode Toggle + Pinned Glossy Navy Capsule CTA
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val c2bActive = !uiState.isCashMode
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (c2bActive) Color(0xFFECFDF5) else Color.White,
-                        border = BorderStroke(1.dp, if (c2bActive) Color(0xFF16A34A) else Color(0xFFCBD5E1)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !uiState.isProcessing) { viewModel.setPaymentMode(false) }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Link,
-                                contentDescription = null,
-                                tint = if (c2bActive) Color(0xFF15803D) else Color(0xFF64748B),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "M-Pesa C2B (Default)",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (c2bActive) Color(0xFF15803D) else Color(0xFF475569)
-                            )
-                        }
-                    }
-
-                    val cashActive = uiState.isCashMode
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (cashActive) Color(0xFFFFFBEB) else Color.White,
-                        border = BorderStroke(1.dp, if (cashActive) Color(0xFFD97706) else Color(0xFFCBD5E1)),
-                        modifier = Modifier
-                            .weight(0.75f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !uiState.isProcessing) { viewModel.setPaymentMode(true) }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Payments,
-                                contentDescription = null,
-                                tint = if (cashActive) Color(0xFFB45309) else Color(0xFF64748B),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Cash Sale",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (cashActive) Color(0xFFB45309) else Color(0xFF475569)
-                            )
-                        }
-                    }
-                }
+                CartDualPaymentModeRow(
+                    isCashMode = uiState.isCashMode,
+                    isSplitMode = uiState.isSplitMode,
+                    enabled = !uiState.isProcessing,
+                    onSelectC2B = { viewModel.setPaymentMode(false) },
+                    onSelectCash = { viewModel.setPaymentMode(true) },
+                    onSelectSplit = { viewModel.setSplitMode(true) }
+                )
 
                 PrinterStatusBanner(
                     message = uiState.printer.statusMessage,
@@ -290,6 +241,11 @@ fun GasSalesScreen(
                         text = when {
                             uiState.isProcessing -> "Saving Gas Cart..."
                             !hasCart -> "Tap Gas Cylinders Above to Add"
+                            uiState.isSplitMode -> if (uiState.isSplitCashReady) {
+                                "Await Link (KES ${String.format(Locale.US, "%,.0f", uiState.splitMpesaRemainingVal)})"
+                            } else {
+                                "Enter Cash First"
+                            }
                             c2bSelected != null ->
                                 "Link C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
                             uiState.isCashMode ->
@@ -300,7 +256,9 @@ fun GasSalesScreen(
                         isLoading = uiState.isProcessing,
                         enabled = !uiState.isProcessing && hasCart,
                         onClick = {
-                            if (c2bSelected != null) {
+                            if (uiState.isSplitMode) {
+                                viewModel.linkC2BPaymentToCart(print58mmAfter = false)
+                            } else if (c2bSelected != null) {
                                 viewModel.linkC2BPaymentToCart(print58mmAfter = false)
                             } else {
                                 viewModel.recordCashCartSale(print58mmAfter = false)
@@ -313,7 +271,9 @@ fun GasSalesScreen(
                         isPrinting = uiState.printer.isPrintingReceipt,
                         label = "58mm",
                         onClick = {
-                            if (c2bSelected != null) {
+                            if (uiState.isSplitMode) {
+                                viewModel.linkC2BPaymentToCart(print58mmAfter = true)
+                            } else if (c2bSelected != null) {
                                 viewModel.linkC2BPaymentToCart(print58mmAfter = true)
                             } else {
                                 viewModel.recordCashCartSale(print58mmAfter = true)

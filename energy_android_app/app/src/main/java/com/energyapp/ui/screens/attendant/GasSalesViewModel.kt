@@ -58,6 +58,8 @@ data class GasSalesUiState(
     val cartItems: List<GasCartItem> = emptyList(),
     val lastSelectedGasId: Int? = null,
     val isCashMode: Boolean = false, // M-Pesa C2B is strictly default
+    val isSplitMode: Boolean = false, // Cash First + Remaining M-Pesa C2B Awaiting Link
+    val splitCashAmountText: String = "",
     val showHistoryDialog: Boolean = false,
     val searchQuery: String = "",
     val recentSales: List<GasSaleResponse> = emptyList(),
@@ -85,6 +87,9 @@ data class GasSalesUiState(
 ) {
     val cartTotalAmount: Double get() = cartItems.sumOf { it.lineTotal }
     val cartTotalUnits: Int get() = cartItems.sumOf { it.quantity }
+    val splitCashAmountVal: Double get() = splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+    val splitMpesaRemainingVal: Double get() = if (isSplitMode) round(maxOf(0.0, cartTotalAmount - splitCashAmountVal) * 100.0) / 100.0 else 0.0
+    val isSplitCashReady: Boolean get() = isSplitMode && cartItems.isNotEmpty() && splitCashAmountVal > 0.0 && splitCashAmountVal < cartTotalAmount - 0.01
 }
 
 @HiltViewModel
@@ -277,7 +282,25 @@ class GasSalesViewModel @Inject constructor(
     }
 
     fun setPaymentMode(cashMode: Boolean) {
-        _uiState.update { it.copy(isCashMode = cashMode, error = null) }
+        _uiState.update { it.copy(isCashMode = cashMode, isSplitMode = false, error = null) }
+    }
+
+    fun setSplitMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isSplitMode = enabled,
+                isCashMode = false,
+                splitCashAmountText = if (enabled) it.splitCashAmountText else "",
+                selectedC2BTransaction = null,
+                pendingC2BReconciliation = null,
+                error = null
+            )
+        }
+    }
+
+    fun onSplitCashAmountChange(cashStr: String) {
+        val cleaned = cashStr.filter { it.isDigit() || it == '.' }
+        _uiState.update { it.copy(splitCashAmountText = cleaned, error = null) }
     }
 
     fun setShowHistoryDialog(show: Boolean) {
@@ -370,7 +393,22 @@ class GasSalesViewModel @Inject constructor(
     }
 
     fun linkC2BPaymentToCart(print58mmAfter: Boolean = false) {
-        val c2b = _uiState.value.selectedC2BTransaction ?: run {
+        val state = _uiState.value
+        val c2b = state.selectedC2BTransaction ?: run {
+            if (state.isSplitMode) {
+                if (state.cartItems.isEmpty()) {
+                    _uiState.update { it.copy(error = "Add LPG gas items to the Cart first") }
+                } else if (!state.isSplitCashReady) {
+                    _uiState.update {
+                        it.copy(error = "Enter Cash Received First (less than Cart Total KES ${String.format(Locale.US, "%,.0f", state.cartTotalAmount)}) before linking remaining M-Pesa.")
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(error = "Awaiting M-Pesa C2B link for remaining KES ${String.format(Locale.US, "%,.0f", state.splitMpesaRemainingVal)} — tap LINK on that M-Pesa payment above before saving.")
+                    }
+                }
+                return
+            }
             _uiState.update {
                 it.copy(error = "M-Pesa C2B is default: tap LINK on an M-Pesa Till payment above to pay, or switch toggle to Cash Sale")
             }
@@ -385,6 +423,38 @@ class GasSalesViewModel @Inject constructor(
             _uiState.update {
                 it.copy(error = "Tap one or more LPG Gas cards below to add them to the Cart before linking M-Pesa")
             }
+            return
+        }
+        if (state.isSplitMode) {
+            val cartTotal = state.cartTotalAmount
+            val cashVal = state.splitCashAmountVal
+            if (cashVal <= 0.0 || cashVal >= cartTotal - 0.01) {
+                _uiState.update {
+                    it.copy(error = "Enter partial Cash received first (less than Cart KES ${String.format(Locale.US, "%,.0f", cartTotal)}) before linking remaining M-Pesa.")
+                }
+                return
+            }
+            val expectedMpesa = state.splitMpesaRemainingVal
+            if (abs(c2b.amount - expectedMpesa) > 1.0) {
+                _uiState.update {
+                    it.copy(error = "Split Mismatch: Cash is KES ${String.format(Locale.US, "%,.0f", cashVal)}, so remaining M-Pesa awaiting link is KES ${String.format(Locale.US, "%,.0f", expectedMpesa)} — tapped M-Pesa payment is KES ${String.format(Locale.US, "%,.0f", c2b.amount)}.")
+                }
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    selectedC2BTransaction = c2b,
+                    pendingC2BReconciliation = null,
+                    pendingPrintAfterReconcile = false,
+                    error = null
+                )
+            }
+            submitCartSale(
+                paymentMethod = "mpesa",
+                c2b = c2b,
+                includeCashSplitBalance = true,
+                print58mmAfter = print58mmAfter
+            )
             return
         }
         val cartTotal = state.cartTotalAmount
@@ -447,6 +517,10 @@ class GasSalesViewModel @Inject constructor(
 
     fun recordCashCartSale(print58mmAfter: Boolean = false) {
         val state = _uiState.value
+        if (state.isSplitMode) {
+            linkC2BPaymentToCart(print58mmAfter)
+            return
+        }
         if (!state.isCashMode) {
             _uiState.update {
                 it.copy(error = "M-Pesa C2B is default: tap LINK on an M-Pesa Till payment above, or switch toggle to Cash Sale")
@@ -629,6 +703,8 @@ class GasSalesViewModel @Inject constructor(
                         pendingC2BReconciliation = null,
                         pendingPrintAfterReconcile = false,
                         isCashMode = false,
+                        isSplitMode = false,
+                        splitCashAmountText = "",
                         successMessage = msg,
                         lastMpesaReceipt = c2b?.mpesaReceipt,
                         lastSaleRef = saleRef,

@@ -150,6 +150,9 @@ data class SalesUiState(
     // Lock attendant to their assigned pump in Record Sale
     val isPumpLocked: Boolean = false,
     val isAssignedPumpFiltered: Boolean = false,
+    // Dual / Split Payment Mode (Cash First + Remaining M-Pesa C2B Awaiting Link)
+    val isSplitPaymentMode: Boolean = false,
+    val splitCashAmountText: String = "",
     // P58E 58mm Bluetooth Thermal Printer State
     val isPrintingReceipt: Boolean = false,
     val lastPrintableReceipt: ThermalReceiptData? = null,
@@ -522,6 +525,25 @@ fun switchToFuelType(fuelTypeId: Int) {
         calculateLiters(amount)
     }
 
+    fun toggleSplitPaymentMode(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(
+            isSplitPaymentMode = enabled,
+            splitCashAmountText = if (enabled) _uiState.value.splitCashAmountText else "",
+            selectedC2BTransaction = if (enabled) null else _uiState.value.selectedC2BTransaction,
+            validationError = null,
+            error = null
+        )
+    }
+
+    fun onSplitCashAmountChange(cashStr: String) {
+        val cleaned = cashStr.filter { it.isDigit() || it == '.' }
+        _uiState.value = _uiState.value.copy(
+            splitCashAmountText = cleaned,
+            validationError = null,
+            error = null
+        )
+    }
+
     /**
      * Add a Kenyan Shilling denomination (500, 1000, 2000, 3000, 5000, 5, 10, 20, 50, 100, 200) onto the current amount.
      */
@@ -769,6 +791,8 @@ fun switchToFuelType(fuelTypeId: Int) {
             checkoutRequestId = null,
             selectedPump = currentState.pumps.firstOrNull(),
             selectedC2BTransaction = null,
+            isSplitPaymentMode = false,
+            splitCashAmountText = "",
             paymentMethod = PaymentMethod.MPESA,
             pollingAttempt = 0
         )
@@ -804,11 +828,52 @@ fun switchToFuelType(fuelTypeId: Int) {
      * Process payment - M-Pesa STK Push or Cash
      */
     fun processPayment(print58mmAfter: Boolean = false) {
-        val paymentMethod = _uiState.value.paymentMethod
+        val state = _uiState.value
+        if (state.isSplitPaymentMode) {
+            val splitErr = validateSplitCashInputs(state)
+            if (splitErr != null) {
+                _uiState.value = state.copy(validationError = splitErr, error = null)
+                return
+            }
+            val totalAmt = state.amount.trim().toDoubleOrNull() ?: 0.0
+            val cashAmt = state.splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+            val remMpesa = kotlin.math.round((totalAmt - cashAmt) * 100.0) / 100.0
+            val selectedC2b = state.selectedC2BTransaction
+            if (selectedC2b == null) {
+                _uiState.value = state.copy(
+                    validationError = "Awaiting M-Pesa C2B link for remaining KES ${String.format(java.util.Locale.US, "%,.0f", remMpesa)}. Tap LINK on the M-Pesa payment above before saving."
+                )
+                return
+            }
+            if (kotlin.math.abs(selectedC2b.amount - remMpesa) > 1.0) {
+                _uiState.value = state.copy(
+                    validationError = "Remaining M-Pesa is KES ${String.format(java.util.Locale.US, "%,.0f", remMpesa)}, but selected payment is KES ${String.format(java.util.Locale.US, "%,.0f", selectedC2b.amount)}."
+                )
+                return
+            }
+            processSplitCashAndC2BPayment(selectedC2b, cashAmt, totalAmt, print58mmAfter)
+            return
+        }
+        val paymentMethod = state.paymentMethod
         if (paymentMethod == PaymentMethod.MPESA) {
             initiateMpesaPayment()
         } else {
             processCashPayment(print58mmAfter = print58mmAfter)
+        }
+    }
+
+    private fun validateSplitCashInputs(state: SalesUiState): String? {
+        val pump = state.selectedPump
+        val totalAmt = state.amount.trim().toDoubleOrNull()
+        val cashAmt = state.splitCashAmountText.trim().toDoubleOrNull()
+        return when {
+            pump == null -> "Please select a dispenser pump above"
+            pump.currentShiftId == null -> "No active shift for selected pump"
+            totalAmt == null || totalAmt <= 0.0 -> "Enter Total Sale Amount first (e.g. 1000)"
+            totalAmt > 150000.0 -> "Total Sale Amount cannot exceed KES 150,000"
+            cashAmt == null || cashAmt <= 0.0 -> "Enter Cash Paid First (e.g. 200) so remaining balance awaits M-Pesa linking"
+            cashAmt >= totalAmt - 0.01 -> "Cash Paid (KES ${String.format(java.util.Locale.US, "%,.0f", cashAmt)}) must be less than Total Sale (KES ${String.format(java.util.Locale.US, "%,.0f", totalAmt)}) to split with M-Pesa"
+            else -> null
         }
     }
 
@@ -1804,6 +1869,12 @@ fun switchToFuelType(fuelTypeId: Int) {
             return
         }
 
+        val state = _uiState.value
+        if (state.isSplitPaymentMode) {
+            handleSplitC2BSelection(transaction, print58mmAfter = false)
+            return
+        }
+
         // Set the transaction and auto-populate amount
         _uiState.value = _uiState.value.copy(
             selectedC2BTransaction = transaction,
@@ -1819,12 +1890,189 @@ fun switchToFuelType(fuelTypeId: Int) {
      * Save / link C2B payment AND immediately print 58mm thermal receipt on P58E.
      */
     fun selectAndPrintC2BTransaction(transaction: com.energyapp.data.remote.C2BTransactionResponse) {
+        val state = _uiState.value
+        if (state.isSplitPaymentMode) {
+            handleSplitC2BSelection(transaction, print58mmAfter = true)
+            return
+        }
+
         _uiState.value = _uiState.value.copy(
             selectedC2BTransaction = transaction,
             amount = transaction.amount.toString()
         )
         calculateLiters(transaction.amount.toString())
         linkC2BPayment(print58mmAfter = true)
+    }
+
+    private fun handleSplitC2BSelection(
+        transaction: com.energyapp.data.remote.C2BTransactionResponse,
+        print58mmAfter: Boolean
+    ) {
+        val state = _uiState.value
+        val splitErr = validateSplitCashInputs(state)
+        if (splitErr != null) {
+            _uiState.value = state.copy(validationError = splitErr, error = splitErr)
+            return
+        }
+        val totalAmt = state.amount.trim().toDoubleOrNull() ?: return
+        val cashAmt = state.splitCashAmountText.trim().toDoubleOrNull() ?: return
+        val remainingMpesa = kotlin.math.round((totalAmt - cashAmt) * 100.0) / 100.0
+
+        if (kotlin.math.abs(transaction.amount - remainingMpesa) > 1.0) {
+            val msg = "Split Mismatch: Cash is KES ${String.format(java.util.Locale.US, "%,.0f", cashAmt)}, so remaining M-Pesa awaiting link is KES ${String.format(java.util.Locale.US, "%,.0f", remainingMpesa)} — tapped M-Pesa payment is KES ${String.format(java.util.Locale.US, "%,.0f", transaction.amount)}."
+            _uiState.value = state.copy(validationError = msg, error = msg)
+            return
+        }
+        _uiState.value = state.copy(selectedC2BTransaction = transaction, validationError = null, error = null)
+        processSplitCashAndC2BPayment(transaction, cashAmt, totalAmt, print58mmAfter)
+    }
+
+    /**
+     * Atomically save Split Payment: partial Cash leg + remaining M-Pesa C2B leg linked with its M-Pesa code.
+     */
+    private fun processSplitCashAndC2BPayment(
+        c2bTransaction: com.energyapp.data.remote.C2BTransactionResponse,
+        cashAmount: Double,
+        totalAmount: Double,
+        print58mmAfter: Boolean
+    ) {
+        val pump = _uiState.value.selectedPump ?: return
+        val shiftId = pump.currentShiftId ?: return
+        val pricePerLiter = _uiState.value.pricePerLiter
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, error = null, validationError = null)
+            try {
+                val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
+                val freshCountResult = supabaseApiService.getLatestSalesCount()
+                val freshCount = freshCountResult.getOrNull() ?: _uiState.value.salesCount
+                _uiState.value = _uiState.value.copy(salesCount = freshCount)
+                generateReceiptNumber(freshCount)
+                val baseReceipt = _uiState.value.receiptNumber
+
+                val totalLiters = if (pricePerLiter > 0.0) totalAmount / pricePerLiter else 0.0
+                val cashLiters = if (pricePerLiter > 0.0) kotlin.math.round((cashAmount / pricePerLiter) * 10000.0) / 10000.0 else 0.0
+                val mpesaLiters = maxOf(0.0, totalLiters - cashLiters)
+
+                // 1. Save Cash portion (e.g., KES 200)
+                var cashReceiptNo = "${baseReceipt}C"
+                fun buildCashLeg(rcp: String) = com.energyapp.data.remote.models.CreateSaleRequest(
+                    saleIdNo = rcp,
+                    pumpShiftId = shiftId,
+                    pumpId = pump.pumpId,
+                    attendantId = userId,
+                    amount = cashAmount,
+                    customerMobileNo = "SPLIT ${c2bTransaction.mpesaReceipt}",
+                    transactionStatus = "CASH",
+                    stationId = _uiState.value.assignedStationId,
+                    fuelTypeId = pump.fuelTypeId,
+                    litersSold = cashLiters,
+                    pricePerLiter = pricePerLiter,
+                    totalAmount = cashAmount,
+                    paymentMethod = "cash",
+                    saleTime = currentTime
+                )
+                var cashRes = supabaseApiService.createSale(buildCashLeg(cashReceiptNo))
+                if (cashRes.isFailure) {
+                    val err = cashRes.exceptionOrNull()?.message ?: ""
+                    if (err.contains("409") || err.contains("duplicate") || err.contains("23505")) {
+                        val suffix = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
+                        cashReceiptNo = "RCP-SC$suffix"
+                        cashRes = supabaseApiService.createSale(buildCashLeg(cashReceiptNo))
+                    }
+                }
+                if (cashRes.isFailure) {
+                    throw Exception(cashRes.exceptionOrNull()?.message ?: "Failed to save Cash split portion")
+                }
+
+                // 2. Save Remaining M-Pesa C2B portion (e.g., KES 800) & link C2B transaction code
+                var mpesaReceiptIdNo = "${baseReceipt}M"
+                fun buildMpesaLeg(rcp: String) = com.energyapp.data.remote.models.CreateSaleRequest(
+                    saleIdNo = rcp,
+                    pumpShiftId = shiftId,
+                    pumpId = pump.pumpId,
+                    attendantId = userId,
+                    amount = c2bTransaction.amount,
+                    customerMobileNo = c2bTransaction.maskedPhone,
+                    transactionStatus = "M-PESA",
+                    stationId = _uiState.value.assignedStationId,
+                    fuelTypeId = pump.fuelTypeId,
+                    litersSold = mpesaLiters,
+                    pricePerLiter = pricePerLiter,
+                    totalAmount = c2bTransaction.amount,
+                    paymentMethod = "mpesa",
+                    saleTime = currentTime,
+                    mpesaReceiptNumber = c2bTransaction.mpesaReceipt
+                )
+                var mpesaRes = supabaseApiService.createSaleWithC2BPayment(
+                    request = buildMpesaLeg(mpesaReceiptIdNo),
+                    c2bTransaction = c2bTransaction,
+                    linkedBy = userId
+                )
+                if (mpesaRes.isFailure) {
+                    val err = mpesaRes.exceptionOrNull()?.message ?: ""
+                    if (err.contains("409") || err.contains("duplicate") || err.contains("23505")) {
+                        val suffix = ((System.currentTimeMillis() + 7L) % 1_000_000L).toString().padStart(6, '0')
+                        mpesaReceiptIdNo = "RCP-SM$suffix"
+                        mpesaRes = supabaseApiService.createSaleWithC2BPayment(
+                            request = buildMpesaLeg(mpesaReceiptIdNo),
+                            c2bTransaction = c2bTransaction,
+                            linkedBy = userId
+                        )
+                    }
+                }
+                if (mpesaRes.isFailure) {
+                    throw Exception(mpesaRes.exceptionOrNull()?.message ?: "Cash KES $cashAmount saved, but M-Pesa split link failed")
+                }
+
+                PosSoundPlayer.playPaymentLinkedSuccessChime()
+                val newSalesCount = _uiState.value.salesCount + 2
+                val c2bCustomer = c2bTransaction.customerName?.takeIf { it.isNotBlank() } ?: c2bTransaction.maskedPhone
+                val receiptPayload = buildFuelReceipt(
+                    receiptNo = baseReceipt,
+                    pump = pump,
+                    amount = totalAmount,
+                    litersSold = totalLiters,
+                    pricePerLiter = pricePerLiter,
+                    paymentMethodLabel = "CASH + M-PESA",
+                    isMpesaSale = true,
+                    mpesaReceiptCode = c2bTransaction.mpesaReceipt,
+                    customerName = c2bCustomer,
+                    cashSupplementAmount = cashAmount,
+                    mpesaPaidAmount = c2bTransaction.amount
+                )
+
+                val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
+                C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
+                C2BNotificationTracker.clearPendingOpenPos(appContext)
+
+                _uiState.value = _uiState.value.copy(
+                    isProcessing = false,
+                    successMessage = "Split Cash + M-Pesa Saved!\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nTotal Sale: KES ${String.format(java.util.Locale.US, "%,.0f", totalAmount)} (${String.format("%.2f", totalLiters)} L)\nCash Paid: KES ${String.format(java.util.Locale.US, "%,.0f", cashAmount)}\nM-Pesa Linked: KES ${String.format(java.util.Locale.US, "%,.0f", c2bTransaction.amount)} (${c2bTransaction.mpesaReceipt})",
+                    mpesaReceipt = c2bTransaction.mpesaReceipt,
+                    paymentMethod = PaymentMethod.MPESA,
+                    salesCount = newSalesCount,
+                    selectedC2BTransaction = null,
+                    c2bTransactions = remaining,
+                    isSplitPaymentMode = false,
+                    splitCashAmountText = "",
+                    lastPrintableReceipt = receiptPayload
+                )
+                generateReceiptNumber(newSalesCount)
+                refreshTankStockForPump(pump, _uiState.value.assignedStationId)
+                loadC2BTransactions()
+                if (print58mmAfter) {
+                    trigger58mmPrint(receiptPayload)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ Split Cash+M-Pesa error: ${e.message}")
+                _uiState.value = _uiState.value.copy(
+                    isProcessing = false,
+                    error = "Split save failed: ${e.message}"
+                )
+            }
+        }
     }
 
     /**
@@ -2253,7 +2501,9 @@ fun switchToFuelType(fuelTypeId: Int) {
         customerName: String = "Walk-in Customer",
         creditPaidAmount: Double = 0.0,
         todayDebtAmount: Double = 0.0,
-        totalOutstandingDebt: Double? = null
+        totalOutstandingDebt: Double? = null,
+        cashSupplementAmount: Double = 0.0,
+        mpesaPaidAmount: Double = 0.0
     ): ThermalReceiptData {
         val state = _uiState.value
         val station = cachedStations.firstOrNull { it.stationId == state.assignedStationId }
@@ -2283,6 +2533,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                 )
             ),
             totalAmount = amount,
+            cashSupplementAmount = cashSupplementAmount,
+            mpesaPaidAmount = mpesaPaidAmount,
             creditPaidAmount = creditPaidAmount,
             todayDebtAmount = todayDebtAmount,
             totalOutstandingDebt = totalOutstandingDebt,

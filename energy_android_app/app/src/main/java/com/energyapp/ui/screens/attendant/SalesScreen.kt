@@ -164,6 +164,17 @@ fun SalesScreen(
                     )
 
                     // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
+                    val splitTotalVal = uiState.amount.trim().toDoubleOrNull() ?: 0.0
+                    val splitCashVal = uiState.splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+                    val awaitingMpesaAmt = if (
+                        uiState.isSplitPaymentMode &&
+                        splitTotalVal > 0.0 &&
+                        splitCashVal > 0.0 &&
+                        splitCashVal < splitTotalVal - 0.01
+                    ) {
+                        kotlin.math.round((splitTotalVal - splitCashVal) * 100.0) / 100.0
+                    } else null
+
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = uiState.selectedC2BTransaction,
@@ -174,16 +185,21 @@ fun SalesScreen(
                         onLinkPayment = { viewModel.linkC2BPayment(print58mmAfter = false) },
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
-                        onLinkAndPrintPayment = null
+                        onLinkAndPrintPayment = null,
+                        awaitingMatchAmount = awaitingMpesaAmt
                     )
 
-                    // 3. Amount (KES) & Volume (Litres) Dual Card + 500..5k Presets + Cash Denominations (+5..+200)
+                    // 3. Amount (KES) & Volume (Litres) Dual Card + Denominations + Split (Cash + M-Pesa C2B)
                     AmountLitersSection(
                         amount = uiState.amount,
                         onAmountChange = viewModel::onAmountChange,
                         litersSold = uiState.litersSold,
                         enabled = !uiState.isProcessing,
-                        onAddDenomination = viewModel::addCashDenomination
+                        onAddDenomination = viewModel::addCashDenomination,
+                        isSplitPaymentMode = uiState.isSplitPaymentMode,
+                        onToggleSplitMode = viewModel::toggleSplitPaymentMode,
+                        splitCashAmountText = uiState.splitCashAmountText,
+                        onSplitCashAmountChange = viewModel::onSplitCashAmountChange
                     )
 
                     // Validation Error Banner
@@ -217,16 +233,26 @@ fun SalesScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val btnTotalAmt = uiState.amount.trim().toDoubleOrNull() ?: 0.0
+                    val btnCashAmt = uiState.splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+                    val btnAwaitMpesa = kotlin.math.round(maxOf(0.0, btnTotalAmt - btnCashAmt) * 100.0) / 100.0
                     RecordSaleCapsuleButton(
                         text = when {
                             uiState.isProcessing -> "Saving..."
+                            uiState.isSplitPaymentMode -> when {
+                                btnTotalAmt <= 0.0 -> "Enter Total First"
+                                btnCashAmt <= 0.0 || btnCashAmt >= btnTotalAmt -> "Enter Cash First"
+                                else -> "Await Link (KES ${String.format(java.util.Locale.US, "%,.0f", btnAwaitMpesa)})"
+                            }
                             uiState.selectedC2BTransaction != null -> "Link (${uiState.selectedC2BTransaction?.displayAmount})"
                             else -> "Record Sale"
                         },
                         isLoading = uiState.isProcessing,
                         enabled = !uiState.isProcessing,
                         onClick = {
-                            if (uiState.selectedC2BTransaction != null) {
+                            if (uiState.isSplitPaymentMode) {
+                                viewModel.processPayment(print58mmAfter = false)
+                            } else if (uiState.selectedC2BTransaction != null) {
                                 viewModel.linkC2BPayment(print58mmAfter = false)
                             } else {
                                 viewModel.setPaymentMethod(PaymentMethod.CASH)
@@ -271,7 +297,9 @@ fun SalesScreen(
                         isPrinting = uiState.isPrintingReceipt,
                         label = "58mm",
                         onClick = {
-                            if (uiState.selectedC2BTransaction != null) {
+                            if (uiState.isSplitPaymentMode) {
+                                viewModel.processPayment(print58mmAfter = true)
+                            } else if (uiState.selectedC2BTransaction != null) {
                                 viewModel.linkC2BPayment(print58mmAfter = true)
                             } else {
                                 viewModel.setPaymentMethod(PaymentMethod.CASH)
@@ -1064,7 +1092,11 @@ fun AmountLitersSection(
     onAmountChange: (String) -> Unit,
     litersSold: Double,
     enabled: Boolean,
-    onAddDenomination: (Int) -> Unit = {}
+    onAddDenomination: (Int) -> Unit = {},
+    isSplitPaymentMode: Boolean = false,
+    onToggleSplitMode: (Boolean) -> Unit = {},
+    splitCashAmountText: String = "",
+    onSplitCashAmountChange: (String) -> Unit = {}
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1211,13 +1243,50 @@ fun AmountLitersSection(
             }
         }
 
-        // Additive Cash & Note Denominations (+500..+5k & +5..+200 — tap any combination to sum)
-        Text(
-            text = "Tap any note or coin below to add to Amount (C resets)",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color(0xFF1D4ED8)
-        )
+        // Additive Cash & Note Denominations + Compact Split (Cash + M-Pesa C2B) Toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Tap any note or coin to add (C resets)",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF1D4ED8),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (isSplitPaymentMode) Color(0xFF0A224E) else Color(0xFFECFDF5),
+                border = BorderStroke(1.dp, if (isSplitPaymentMode) Color(0xFF0A224E) else Color(0xFF10B981)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(enabled = enabled) { onToggleSplitMode(!isSplitPaymentMode) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CallSplit,
+                        contentDescription = null,
+                        tint = if (isSplitPaymentMode) Color(0xFF6EE7B7) else Color(0xFF047857),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (isSplitPaymentMode) "Split ON ✓" else "Split Cash+M-Pesa",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isSplitPaymentMode) Color.White else Color(0xFF047857),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -1278,6 +1347,123 @@ fun AmountLitersSection(
                             textAlign = TextAlign.Center
                         )
                     }
+                }
+            }
+        }
+
+        // Dual / Split Payment Panel: Enter Cash First -> Remaining Awaits M-Pesa C2B Link
+        if (isSplitPaymentMode) {
+            val totalVal = amount.trim().toDoubleOrNull() ?: 0.0
+            val cashVal = splitCashAmountText.trim().toDoubleOrNull() ?: 0.0
+            val remainingMpesa = kotlin.math.round(maxOf(0.0, totalVal - cashVal) * 100.0) / 100.0
+            val isSplitReadyForMpesa = totalVal > 0.0 && cashVal > 0.0 && cashVal < totalVal - 0.01
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFF0FDF4),
+                border = BorderStroke(1.2.dp, if (isSplitReadyForMpesa) Color(0xFF16A34A) else Color(0xFFF59E0B)),
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CallSplit,
+                                contentDescription = null,
+                                tint = Color(0xFF0A224E),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Split Payment (Cash + M-Pesa C2B)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF0A224E)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isSplitReadyForMpesa) Color(0xFFDCFCE7) else Color(0xFFFEF3C7)
+                        ) {
+                            Text(
+                                text = if (isSplitReadyForMpesa) "AWAITING KES ${String.format(java.util.Locale.US, "%,.0f", remainingMpesa)}"
+                                else "ENTER CASH FIRST",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isSplitReadyForMpesa) Color(0xFF15803D) else Color(0xFFB45309),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = splitCashAmountText,
+                            onValueChange = onSplitCashAmountChange,
+                            enabled = enabled,
+                            modifier = Modifier.weight(1.1f),
+                            label = { Text("1. Cash Received (KES) *", fontSize = 10.sp) },
+                            placeholder = { Text("e.g. 200", fontSize = 12.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF059669),
+                                unfocusedBorderColor = Color(0xFF86EFAC),
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White
+                            )
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.White,
+                            border = BorderStroke(1.dp, if (isSplitReadyForMpesa) Color(0xFF16A34A) else Color(0xFFCBD5E1)),
+                            modifier = Modifier.weight(0.9f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "2. Awaiting M-Pesa",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF475569)
+                                )
+                                Text(
+                                    text = "KES ${String.format(java.util.Locale.US, "%,.0f", remainingMpesa)}",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (isSplitReadyForMpesa) Color(0xFF15803D) else Color(0xFFB45309)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = when {
+                            totalVal <= 0.0 -> "Step 1: Enter Total Sale Amount above (e.g. 1000)."
+                            cashVal <= 0.0 || cashVal >= totalVal -> "Step 2: Enter partial Cash received (e.g. 200) — must be less than Total (${String.format(java.util.Locale.US, "%,.0f", totalVal)})."
+                            else -> "Ready: Cash KES ${String.format(java.util.Locale.US, "%,.0f", cashVal)} entered. Now tap LINK on the KES ${String.format(java.util.Locale.US, "%,.0f", remainingMpesa)} M-Pesa Till payment above to save both legs."
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSplitReadyForMpesa) Color(0xFF166534) else Color(0xFF92400E)
+                    )
                 }
             }
         }
@@ -2266,7 +2452,8 @@ fun C2BTransactionGrid(
     onLinkPayment: () -> Unit,
     isProcessing: Boolean,
     tillNumber: String = "",
-    onLinkAndPrintPayment: ((com.energyapp.data.remote.C2BTransactionResponse) -> Unit)? = null
+    onLinkAndPrintPayment: ((com.energyapp.data.remote.C2BTransactionResponse) -> Unit)? = null,
+    awaitingMatchAmount: Double? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
@@ -2358,10 +2545,14 @@ fun C2BTransactionGrid(
                                 )
                             }
                             Text(
-                                text = "Tap payment to link",
+                                text = if (awaitingMatchAmount != null && awaitingMatchAmount > 0.01) {
+                                    "Awaiting split M-Pesa: KES ${String.format(java.util.Locale.US, "%,.0f", awaitingMatchAmount)}"
+                                } else {
+                                    "Tap payment to link"
+                                },
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF16A34A),
+                                color = if (awaitingMatchAmount != null && awaitingMatchAmount > 0.01) Color(0xFFB45309) else Color(0xFF16A34A),
                                 maxLines = 1
                             )
                         }
@@ -2528,11 +2719,15 @@ fun C2BTransactionGrid(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 filteredTransactions.forEachIndexed { index, transaction ->
+                    val isSplitMatch = awaitingMatchAmount != null &&
+                        awaitingMatchAmount > 0.01 &&
+                        kotlin.math.abs(transaction.amount - awaitingMatchAmount) <= 1.0
                     C2BTransactionCard(
                         index = index + 1,
                         transaction = transaction,
                         isSelected = selectedTransaction?.id == transaction.id,
                         alternate = index % 2 == 1,
+                        isMatchHighlighted = isSplitMatch,
                         onClick = {
                             if (!isProcessing) {
                                 onTransactionSelect(transaction)
@@ -2559,6 +2754,7 @@ fun C2BTransactionCard(
     onClick: () -> Unit,
     index: Int = 1,
     alternate: Boolean = false,
+    isMatchHighlighted: Boolean = false,
     onPrintClick: (() -> Unit)? = null
 ) {
     Surface(
@@ -2567,12 +2763,20 @@ fun C2BTransactionCard(
             .clip(RoundedCornerShape(16.dp))
             .clickable { onClick() },
         shape = RoundedCornerShape(16.dp),
-        color = if (isSelected) Color(0xFFF0FDF4) else Color.White,
+        color = when {
+            isSelected -> Color(0xFFF0FDF4)
+            isMatchHighlighted -> Color(0xFFECFDF5)
+            else -> Color.White
+        },
         border = BorderStroke(
-            width = if (isSelected) 1.4.dp else 1.dp,
-            color = if (isSelected) Color(0xFF22C55E) else Color(0xFFCBD5E1)
+            width = if (isSelected || isMatchHighlighted) 1.5.dp else 1.dp,
+            color = when {
+                isSelected -> Color(0xFF22C55E)
+                isMatchHighlighted -> Color(0xFF10B981)
+                else -> Color(0xFFCBD5E1)
+            }
         ),
-        shadowElevation = if (isSelected) 3.dp else 2.dp
+        shadowElevation = if (isSelected || isMatchHighlighted) 3.dp else 2.dp
     ) {
         Column(
             modifier = Modifier

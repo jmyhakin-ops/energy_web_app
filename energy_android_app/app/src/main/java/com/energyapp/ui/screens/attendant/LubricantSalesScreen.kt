@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -29,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,6 +117,7 @@ fun LubricantSalesScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // 1. Live M-Pesa Till Bar & 1-Tap C2B LINK + 58mm Print Cards (links entire active Cart)
+                    val awaitingSplitLubes = if (uiState.isSplitCashReady) uiState.splitMpesaRemainingVal else null
                     C2BTransactionGrid(
                         transactions = uiState.c2bTransactions,
                         selectedTransaction = c2bSelected,
@@ -125,7 +128,8 @@ fun LubricantSalesScreen(
                         onLinkPayment = { viewModel.linkC2BPaymentToCart(print58mmAfter = false) },
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
-                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) }
+                        onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) },
+                        awaitingMatchAmount = awaitingSplitLubes
                     )
 
                     // 2. Compact Lubricants Catalog Header Banner + History & Search Actions
@@ -200,84 +204,27 @@ fun LubricantSalesScreen(
                         onRemove = viewModel::removeCartItem,
                         onClear = viewModel::clearCart
                     )
+
+                    if (uiState.isSplitMode) {
+                        CartSplitCashFirstCard(
+                            cartTotal = uiState.cartTotalAmount,
+                            cashText = uiState.splitCashAmountText,
+                            onCashTextChange = viewModel::onSplitCashAmountChange,
+                            enabled = !uiState.isProcessing
+                        )
+                    }
                 }
 
-                // 5. Slim M-Pesa C2B (Default) | Cash Sale Mode Toggle + Pinned Glossy Navy Capsule CTA
+                // 5. Slim M-Pesa C2B (Default) | Cash Sale | Split Mode Toggle + Pinned Glossy Navy Capsule CTA
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val c2bActive = !uiState.isCashMode
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (c2bActive) Color(0xFFECFDF5) else Color.White,
-                        border = BorderStroke(
-                            1.dp,
-                            if (c2bActive) Color(0xFF16A34A) else Color(0xFFCBD5E1)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !uiState.isProcessing) { viewModel.setPaymentMode(false) }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Link,
-                                contentDescription = null,
-                                tint = if (c2bActive) Color(0xFF15803D) else Color(0xFF64748B),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "M-Pesa C2B (Default)",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (c2bActive) Color(0xFF15803D) else Color(0xFF475569)
-                            )
-                        }
-                    }
-
-                    val cashActive = uiState.isCashMode
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (cashActive) Color(0xFFFFFBEB) else Color.White,
-                        border = BorderStroke(
-                            1.dp,
-                            if (cashActive) Color(0xFFD97706) else Color(0xFFCBD5E1)
-                        ),
-                        modifier = Modifier
-                            .weight(0.75f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !uiState.isProcessing) { viewModel.setPaymentMode(true) }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Payments,
-                                contentDescription = null,
-                                tint = if (cashActive) Color(0xFFB45309) else Color(0xFF64748B),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Cash Sale",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (cashActive) Color(0xFFB45309) else Color(0xFF475569)
-                            )
-                        }
-                    }
-                }
+                CartDualPaymentModeRow(
+                    isCashMode = uiState.isCashMode,
+                    isSplitMode = uiState.isSplitMode,
+                    enabled = !uiState.isProcessing,
+                    onSelectC2B = { viewModel.setPaymentMode(false) },
+                    onSelectCash = { viewModel.setPaymentMode(true) },
+                    onSelectSplit = { viewModel.setSplitMode(true) }
+                )
 
                 PrinterStatusBanner(
                     message = uiState.printer.statusMessage,
@@ -297,6 +244,11 @@ fun LubricantSalesScreen(
                         text = when {
                             uiState.isProcessing -> "Saving Lubricant Cart..."
                             !hasCart -> "Tap Lubricants Above to Add"
+                            uiState.isSplitMode -> if (uiState.isSplitCashReady) {
+                                "Await Link (KES ${String.format(Locale.US, "%,.0f", uiState.splitMpesaRemainingVal)})"
+                            } else {
+                                "Enter Cash First"
+                            }
                             c2bSelected != null ->
                                 "Link C2B (${uiState.cartTotalUnits}× • KES ${String.format(Locale.US, "%,.0f", displayTotal)})"
                             uiState.isCashMode ->
@@ -307,7 +259,9 @@ fun LubricantSalesScreen(
                         isLoading = uiState.isProcessing,
                         enabled = !uiState.isProcessing && hasCart,
                         onClick = {
-                            if (c2bSelected != null) {
+                            if (uiState.isSplitMode) {
+                                viewModel.linkC2BPaymentToCart(print58mmAfter = false)
+                            } else if (c2bSelected != null) {
                                 viewModel.linkC2BPaymentToCart(print58mmAfter = false)
                             } else {
                                 viewModel.recordCashCartSale(print58mmAfter = false)
@@ -320,7 +274,9 @@ fun LubricantSalesScreen(
                         isPrinting = uiState.printer.isPrintingReceipt,
                         label = "58mm",
                         onClick = {
-                            if (c2bSelected != null) {
+                            if (uiState.isSplitMode) {
+                                viewModel.linkC2BPaymentToCart(print58mmAfter = true)
+                            } else if (c2bSelected != null) {
                                 viewModel.linkC2BPaymentToCart(print58mmAfter = true)
                             } else {
                                 viewModel.recordCashCartSale(print58mmAfter = true)
@@ -1113,6 +1069,213 @@ private fun LubesC2BReconciliationDialog(
                     modifier = Modifier.padding(10.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun CartDualPaymentModeRow(
+    isCashMode: Boolean,
+    isSplitMode: Boolean,
+    enabled: Boolean,
+    onSelectC2B: () -> Unit,
+    onSelectCash: () -> Unit,
+    onSelectSplit: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val c2bActive = !isCashMode && !isSplitMode
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (c2bActive) Color(0xFFECFDF5) else Color.White,
+            border = BorderStroke(1.dp, if (c2bActive) Color(0xFF16A34A) else Color(0xFFCBD5E1)),
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = enabled, onClick = onSelectC2B)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Link,
+                    contentDescription = null,
+                    tint = if (c2bActive) Color(0xFF15803D) else Color(0xFF64748B),
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "M-Pesa C2B",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (c2bActive) Color(0xFF15803D) else Color(0xFF475569),
+                    maxLines = 1
+                )
+            }
+        }
+
+        val cashActive = isCashMode && !isSplitMode
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (cashActive) Color(0xFFFFFBEB) else Color.White,
+            border = BorderStroke(1.dp, if (cashActive) Color(0xFFD97706) else Color(0xFFCBD5E1)),
+            modifier = Modifier
+                .weight(0.85f)
+                .height(28.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = enabled, onClick = onSelectCash)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Payments,
+                    contentDescription = null,
+                    tint = if (cashActive) Color(0xFFB45309) else Color(0xFF64748B),
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "Cash Sale",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (cashActive) Color(0xFFB45309) else Color(0xFF475569),
+                    maxLines = 1
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (isSplitMode) Color(0xFF0A224E) else Color(0xFFEFF6FF),
+            border = BorderStroke(1.dp, if (isSplitMode) Color(0xFF0A224E) else Color(0xFF93C5FD)),
+            modifier = Modifier
+                .weight(1.1f)
+                .height(28.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = enabled, onClick = onSelectSplit)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    Icons.Rounded.CallSplit,
+                    contentDescription = null,
+                    tint = if (isSplitMode) Color(0xFF6EE7B7) else Color(0xFF1D4ED8),
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = if (isSplitMode) "Split ON" else "Split Cash+M-Pesa",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isSplitMode) Color.White else Color(0xFF1D4ED8),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CartSplitCashFirstCard(
+    cartTotal: Double,
+    cashText: String,
+    onCashTextChange: (String) -> Unit,
+    enabled: Boolean
+) {
+    val cashVal = cashText.trim().toDoubleOrNull() ?: 0.0
+    val remainingMpesa = kotlin.math.round(maxOf(0.0, cartTotal - cashVal) * 100.0) / 100.0
+    val isReady = cartTotal > 0.0 && cashVal > 0.0 && cashVal < cartTotal - 0.01
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFF0FDF4),
+        border = BorderStroke(1.2.dp, if (isReady) Color(0xFF16A34A) else Color(0xFFF59E0B)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Dual Payment: Enter Cash First → M-Pesa Links Balance",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF0A224E)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = cashText,
+                    onValueChange = onCashTextChange,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1.1f),
+                    label = { Text("1. Cash Paid (KES) *", fontSize = 10.sp) },
+                    placeholder = { Text("e.g. 200", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFF059669),
+                        unfocusedBorderColor = Color(0xFF86EFAC),
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White
+                    )
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, if (isReady) Color(0xFF16A34A) else Color(0xFFCBD5E1)),
+                    modifier = Modifier.weight(0.9f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            text = "2. Awaiting M-Pesa",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF475569)
+                        )
+                        Text(
+                            text = "KES ${String.format(Locale.US, "%,.0f", remainingMpesa)}",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Black,
+                            color = if (isReady) Color(0xFF15803D) else Color(0xFFB45309)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = when {
+                    cartTotal <= 0.0 -> "Add items to cart first."
+                    cashVal <= 0.0 || cashVal >= cartTotal -> "Enter partial Cash paid first (must be less than KES ${String.format(Locale.US, "%,.0f", cartTotal)})."
+                    else -> "Now tap LINK on the KES ${String.format(Locale.US, "%,.0f", remainingMpesa)} M-Pesa Till payment above to save both Cash & M-Pesa."
+                },
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isReady) Color(0xFF166534) else Color(0xFF92400E)
+            )
         }
     }
 }
