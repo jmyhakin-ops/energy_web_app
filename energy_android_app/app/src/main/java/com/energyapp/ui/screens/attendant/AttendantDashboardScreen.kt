@@ -64,6 +64,8 @@ fun AttendantDashboardScreen(
     onNavigateToGases: () -> Unit = {},
     onNavigateToShiftDetails: () -> Unit,
     onNavigateToCashDrops: () -> Unit = {},
+    onNavigateToReturnFuel: () -> Unit = {},
+    onNavigateToExpenses: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -345,7 +347,7 @@ fun AttendantDashboardScreen(
                                 Text(
                                     text = String.format(
                                         Locale.US,
-                                        "Dropped KES %,.0f • Left w/ You KES %,.0f",
+                                        "Dropped Safe KES %,.0f • Left w/ You KES %,.0f",
                                         uiState.totalCashDroppedToday,
                                         uiState.remainingCashWithAttendant
                                     ),
@@ -362,6 +364,51 @@ fun AttendantDashboardScreen(
                                 tint = Color(0xFF059669)
                             )
                         }
+                    }
+
+                    // Return Fuel (RTT: Pump Test & Excess Fueling) + Shift Petty Cash Expenses Cards
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AlphaPlusToolCard(
+                            title = "Return Fuel",
+                            subtitle = if (uiState.totalRttLitersToday > 0.0) {
+                                String.format(
+                                    Locale.US,
+                                    "%.1f L • KES %,.0f",
+                                    uiState.totalRttLitersToday,
+                                    uiState.totalRttAmountToday
+                                )
+                            } else {
+                                "Pump test & excess fuel"
+                            },
+                            badge = "RTT",
+                            icon = Icons.Rounded.Undo,
+                            accentColor = Color(0xFFEA580C),
+                            iconBg = Color(0xFFFFF7ED),
+                            onClick = onNavigateToReturnFuel,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AlphaPlusToolCard(
+                            title = "Shift Expenses",
+                            subtitle = if (uiState.totalExpensesToday > 0.0) {
+                                String.format(
+                                    Locale.US,
+                                    "%d bills • KES %,.0f",
+                                    uiState.expensesToday.size,
+                                    uiState.totalExpensesToday
+                                )
+                            } else {
+                                "Capture petty cash"
+                            },
+                            badge = "OPEX",
+                            icon = Icons.Rounded.Receipt,
+                            accentColor = Color(0xFFE11D48),
+                            iconBg = Color(0xFFFFF1F2),
+                            onClick = onNavigateToExpenses,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
                     // 4. Station & Audit Controls
@@ -1917,6 +1964,8 @@ fun ExecutiveCloseShiftScreenContent(
     mpesaSales: Double,
     creditSales: Double,
     cashSales: Double = 0.0,
+    closingRttLiters: String = "0",
+    onClosingRttLitersChanged: (String) -> Unit = {},
     isLoadingSales: Boolean,
     isLoading: Boolean,
     errorMessage: String? = null,
@@ -1949,7 +1998,10 @@ fun ExecutiveCloseShiftScreenContent(
 
     val openDip = activeShift.openingDipstickReading ?: 0.0
     val midRefills = closeBaseline?.midShiftRefillsLiters ?: 0.0
-    val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) maxOf(0.0, openDip + midRefills - totalLiters) else 0.0
+    val rttLitersVal = closingRttLiters.toDoubleOrNull() ?: (closeBaseline?.rttLiters ?: 0.0)
+    val rttAmountVal = rttLitersVal * exactPrice
+    val rttTankBackVal = closeBaseline?.rttReturnToTankLiters?.takeIf { it > 0.0 } ?: rttLitersVal
+    val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) maxOf(0.0, openDip + midRefills - totalLiters + rttTankBackVal) else 0.0
     val physCloseDip = closingDipReading.toDoubleOrNull() ?: 0.0
     val hasDipVar = physCloseDip > 0.0 && (openDip > 0.0 || midRefills > 0.0)
     val tankVariance = if (hasDipVar) physCloseDip - expectedCloseDip else 0.0
@@ -1960,9 +2012,10 @@ fun ExecutiveCloseShiftScreenContent(
 
     val posTotalSales = closeBaseline?.posTotalAmount ?: 0.0
     val declaredSalesVal = totalSalesAmount.toDoubleOrNull() ?: 0.0
-    val salesVsPosDiff = declaredSalesVal - posTotalSales
+    val netSalesAfterRtt = maxOf(0.0, declaredSalesVal - rttAmountVal)
+    val salesVsPosDiff = netSalesAfterRtt - posTotalSales
     val expensesVal = shiftExpenses.toDoubleOrNull() ?: 0.0
-    val expectedCashHandover = maxOf(0.0, declaredSalesVal - mpesaSales - creditSales - expensesVal)
+    val expectedCashHandover = maxOf(0.0, netSalesAfterRtt - mpesaSales - creditSales - expensesVal)
     val amountReceivedVal = amountReceived.toDoubleOrNull() ?: 0.0
     val cashVariance = amountReceivedVal - expectedCashHandover
 
@@ -2298,6 +2351,34 @@ fun ExecutiveCloseShiftScreenContent(
                             shape = RoundedCornerShape(12.dp),
                             singleLine = true
                         )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = closingRttLiters,
+                            onValueChange = onClosingRttLitersChanged,
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Return Fuel RTT (L)", fontSize = 10.5.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true
+                        )
+                        Surface(
+                            modifier = Modifier.weight(1.1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFFFF7ED),
+                            border = BorderStroke(1.dp, Color(0xFFFDBA74))
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text("RTT Deduct (−Sales)", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC2410C))
+                                Text(
+                                    text = "−${formatExactPriceKes(rttAmountVal)}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color(0xFF9A3412)
+                                )
+                            }
+                        }
                     }
 
                     Row(

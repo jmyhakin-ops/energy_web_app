@@ -84,21 +84,49 @@ data class AttendantDashboardUiState(
     val customOpeningMinute: Int = -1,
     val customClosingHour: Int = -1,
     val customClosingMinute: Int = -1,
-    // Individual Cash Drops (Attendant -> Office)
+    // Individual Cash Drops (Attendant -> Office Safe Custody)
     val cashDropsToday: List<CashDropResponse> = emptyList(),
     val totalCashDroppedToday: Double = 0.0,
     val showCashDropDialog: Boolean = false,
     val dropAmountInput: String = "",
     val dropReceivedByInput: String = "Station Office",
     val dropNotesInput: String = "",
-    val isSubmittingDrop: Boolean = false
+    val isSubmittingDrop: Boolean = false,
+    // Fuel Prices & Return Fuel to Tank (RTT / Pump Testing / Excess Fueling)
+    val fuelTypes: List<FuelTypeResponse> = emptyList(),
+    val fuelReturnsToday: List<FuelReturnResponse> = emptyList(),
+    val totalRttLitersToday: Double = 0.0,
+    val totalRttAmountToday: Double = 0.0,
+    val cashOffsetRttToday: Double = 0.0,
+    val rttPumpId: Int = 0,
+    val rttNozzleCode: String = "A",
+    val rttLitersInput: String = "",
+    val rttAmountInput: String = "",
+    val rttReason: String = "pump_testing",
+    val rttReturnedToTank: Boolean = true,
+    val rttDeductFromPosCash: Boolean = false,
+    val rttNotesInput: String = "",
+    val isSubmittingRtt: Boolean = false,
+    // Attendant Petty Cash / Shift Expenses
+    val expensesToday: List<ExpenseResponse> = emptyList(),
+    val totalExpensesToday: Double = 0.0,
+    val expenseCategory: String = "supplies",
+    val expenseDescriptionInput: String = "",
+    val expenseAmountInput: String = "",
+    val expenseVendorInput: String = "",
+    val expenseNotesInput: String = "",
+    val isSubmittingExpense: Boolean = false,
+    // Close shift RTT auto-deduction
+    val closingRttLiters: String = "0",
+    val closingRttReturnTankLiters: String = "0",
+    val closingRttPrice: Double = 0.0
 ) {
     /** Backward-compat: first active shift (for the ShiftStatusCard display) */
     val activeShift: PumpShiftResponse? get() = activeShifts.firstOrNull()
 
-    /** Remaining physical cash with the attendant after deducting office drops */
+    /** Remaining physical cash with the attendant after deducting office drops, shift cash expenses & any POS-rung RTT offsets */
     val remainingCashWithAttendant: Double
-        get() = maxOf(0.0, totalCashSales - totalCashDroppedToday)
+        get() = maxOf(0.0, totalCashSales - totalCashDroppedToday - totalExpensesToday - cashOffsetRttToday)
 
     /** Pumps that do NOT have an active (open) shift yet */
     val availablePumpsForNewShift: List<PumpResponse>
@@ -169,6 +197,8 @@ class AttendantDashboardViewModel @Inject constructor(
         loadActiveShifts()
         loadSalesData()
         loadCashDrops()
+        loadFuelReturns()
+        loadAttendantExpenses()
     }
 
     private fun loadCashDrops() {
@@ -267,7 +297,10 @@ class AttendantDashboardViewModel @Inject constructor(
                 val dropCode = "DRP-$nowFmt-$rand"
                 val cashSoldAtDrop = state.totalCashSales
                 val totalDroppedAfter = state.totalCashDroppedToday + dropAmount
-                val remainingAfter = maxOf(0.0, cashSoldAtDrop - totalDroppedAfter)
+                val remainingAfter = maxOf(
+                    0.0,
+                    cashSoldAtDrop - state.totalExpensesToday - state.cashOffsetRttToday - totalDroppedAfter
+                )
                 val shiftId = state.activeShifts.firstOrNull()?.pumpShiftId
                 val stationId = if (state.assignedStationId > 0) state.assignedStationId else state.activeShifts.firstOrNull()?.stationId
 
@@ -315,6 +348,339 @@ class AttendantDashboardViewModel @Inject constructor(
         }
     }
 
+    // ==================== RETURN FUEL TO TANK (RTT / PUMP TEST / EXCESS FUELING) ====================
+
+    private fun resolveFuelPriceForPump(pumpId: Int): Double {
+        val state = _uiState.value
+        val pump = state.pumps.find { it.pumpId == pumpId } ?: return 0.0
+        val activeShiftPrice = state.activeShifts.find { it.pumpId == pumpId }?.fuelPricePerLiter?.takeIf { it > 0.0 }
+        if (activeShiftPrice != null) return activeShiftPrice
+        return state.fuelTypes.find { it.fuelTypeId == pump.fuelTypeId }?.pricePerLiter ?: 0.0
+    }
+
+    private fun loadFuelReturns() {
+        val userId = currentUserId ?: return
+        viewModelScope.launch {
+            try {
+                val res = apiService.getFuelReturnsForAttendant(userId)
+                val allReturns = res.getOrNull() ?: emptyList()
+                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(Date())
+                val todayReturns = allReturns.filter { r ->
+                    val raw = r.returnTime ?: r.createdAt
+                    val key = toEatDateKey(raw)
+                    key == eatToday || raw?.take(10) == eatToday
+                }
+                _uiState.update {
+                    it.copy(
+                        fuelReturnsToday = todayReturns,
+                        totalRttLitersToday = todayReturns.sumOf { r -> r.litersReturned },
+                        totalRttAmountToday = todayReturns.sumOf { r -> r.amountValue },
+                        cashOffsetRttToday = todayReturns.filter { r -> r.deductFromPosCash }.sumOf { r -> r.amountValue }
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Fuel returns load skipped: ${e.message}")
+            }
+        }
+    }
+
+    fun selectRttPump(pumpId: Int) {
+        val price = resolveFuelPriceForPump(pumpId)
+        val liters = _uiState.value.rttLitersInput.toDoubleOrNull()
+        _uiState.update { cur ->
+            cur.copy(
+                rttPumpId = pumpId,
+                rttAmountInput = if (liters != null && liters > 0.0 && price > 0.0) {
+                    formatPlainDecimal(kotlin.math.round(liters * price * 100.0) / 100.0)
+                } else cur.rttAmountInput,
+                error = null
+            )
+        }
+    }
+
+    fun selectRttNozzle(nozzleCode: String) {
+        _uiState.update { it.copy(rttNozzleCode = nozzleCode) }
+    }
+
+    fun updateRttLitersInput(value: String) {
+        if (value.isNotEmpty() && !Regex("^\\d*\\.?\\d*$").matches(value)) return
+        val liters = value.toDoubleOrNull()
+        val price = resolveFuelPriceForPump(_uiState.value.rttPumpId)
+        _uiState.update { cur ->
+            cur.copy(
+                rttLitersInput = value,
+                rttAmountInput = if (liters != null && price > 0.0) {
+                    formatPlainDecimal(kotlin.math.round(liters * price * 100.0) / 100.0)
+                } else if (value.isEmpty()) "" else cur.rttAmountInput,
+                error = null
+            )
+        }
+    }
+
+    fun updateRttAmountInput(value: String) {
+        if (value.isNotEmpty() && !Regex("^\\d*\\.?\\d*$").matches(value)) return
+        val amount = value.toDoubleOrNull()
+        val price = resolveFuelPriceForPump(_uiState.value.rttPumpId)
+        _uiState.update { cur ->
+            cur.copy(
+                rttAmountInput = value,
+                rttLitersInput = if (amount != null && price > 0.0) {
+                    formatPlainDecimal(kotlin.math.round((amount / price) * 1000.0) / 1000.0)
+                } else if (value.isEmpty()) "" else cur.rttLitersInput,
+                error = null
+            )
+        }
+    }
+
+    fun selectRttReason(reason: String) {
+        _uiState.update { cur ->
+            val defaultBackToTank = reason in setOf("pump_testing", "nozzle_flush", "customer_cancelled")
+            cur.copy(
+                rttReason = reason,
+                rttReturnedToTank = if (reason == "pump_testing") true else defaultBackToTank
+            )
+        }
+    }
+
+    fun setRttReturnedToTank(returned: Boolean) {
+        _uiState.update { it.copy(rttReturnedToTank = returned) }
+    }
+
+    fun setRttDeductFromPosCash(deduct: Boolean) {
+        _uiState.update { it.copy(rttDeductFromPosCash = deduct) }
+    }
+
+    fun updateRttNotesInput(value: String) {
+        _uiState.update { it.copy(rttNotesInput = value) }
+    }
+
+    fun applyQuickRttLitersPreset(liters: Double) {
+        updateRttLitersInput(formatPlainDecimal(liters))
+    }
+
+    fun submitFuelReturn() {
+        val state = _uiState.value
+        val pumpId = state.rttPumpId.takeIf { it > 0 }
+            ?: state.activeShifts.firstOrNull()?.pumpId
+            ?: state.pumps.firstOrNull()?.pumpId
+            ?: 0
+        if (pumpId <= 0) {
+            _uiState.update { it.copy(error = "Select a pump before logging Return Fuel") }
+            return
+        }
+        val liters = state.rttLitersInput.toDoubleOrNull() ?: 0.0
+        if (liters <= 0.0) {
+            _uiState.update { it.copy(error = "Enter liters returned (> 0) or KES value") }
+            return
+        }
+        val price = resolveFuelPriceForPump(pumpId)
+        val amountVal = state.rttAmountInput.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: (kotlin.math.round(liters * price * 100.0) / 100.0)
+
+        viewModelScope.launch {
+            var userId = currentUserId
+            if (userId == null || userId <= 0) {
+                userId = preferencesManager.userId.firstOrNull()
+                if (userId != null && userId > 0) currentUserId = userId
+            }
+            if (userId == null || userId <= 0) {
+                _uiState.update { it.copy(error = "Session expired — please login again") }
+                return@launch
+            }
+            _uiState.update { it.copy(isSubmittingRtt = true, error = null) }
+            try {
+                val nowFmt = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                val rand = (1000..9999).random()
+                val returnCode = "RTT-$nowFmt-$rand"
+                val matchingShift = state.activeShifts.find { it.pumpId == pumpId } ?: state.activeShifts.firstOrNull()
+                val pump = state.pumps.find { it.pumpId == pumpId }
+                val stationId = if (state.assignedStationId > 0) state.assignedStationId else (pump?.stationId ?: matchingShift?.stationId)
+
+                val request = FuelReturnRequest(
+                    returnCode = returnCode,
+                    stationId = stationId,
+                    pumpId = pumpId,
+                    nozzleCode = state.rttNozzleCode,
+                    fuelTypeId = pump?.fuelTypeId,
+                    pumpShiftId = matchingShift?.pumpShiftId,
+                    attendantId = userId,
+                    litersReturned = kotlin.math.round(liters * 1000.0) / 1000.0,
+                    pricePerLiter = price,
+                    amountValue = kotlin.math.round(amountVal * 100.0) / 100.0,
+                    reason = state.rttReason,
+                    returnedToTank = state.rttReturnedToTank,
+                    deductFromPosCash = state.rttDeductFromPosCash,
+                    notes = state.rttNotesInput.trim().ifBlank { null },
+                    returnTime = dateFormatter.format(Date())
+                )
+                val res = apiService.recordFuelReturn(request)
+                if (res.isSuccess) {
+                    val pumpLabel = pump?.pumpName ?: "Pump #$pumpId"
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingRtt = false,
+                            rttLitersInput = "",
+                            rttAmountInput = "",
+                            rttNotesInput = "",
+                            successMessage = "✅ Return Fuel ($returnCode) saved: ${String.format(Locale.US, "%.2f", liters)} L on $pumpLabel Nozzle ${state.rttNozzleCode} (KES ${String.format(Locale.US, "%,.0f", amountVal)})"
+                        )
+                    }
+                    loadFuelReturns()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingRtt = false,
+                            error = res.exceptionOrNull()?.message ?: "Failed to save return fuel"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSubmittingRtt = false,
+                        error = e.message ?: "Error saving return fuel"
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== PUMP ATTENDANT SHIFT EXPENSES ====================
+
+    private fun loadAttendantExpenses() {
+        val userId = currentUserId ?: return
+        viewModelScope.launch {
+            try {
+                val res = apiService.getExpensesForAttendant(userId)
+                val allExp = res.getOrNull() ?: emptyList()
+                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(Date())
+                val todayExpenses = allExp.filter { ex ->
+                    !ex.status.equals("rejected", ignoreCase = true) && (
+                        ex.expenseDate.take(10) == eatToday ||
+                            toEatDateKey(ex.createdAt) == eatToday
+                        )
+                }
+                _uiState.update {
+                    it.copy(
+                        expensesToday = todayExpenses,
+                        totalExpensesToday = todayExpenses.sumOf { ex -> ex.amount }
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Attendant expenses load skipped: ${e.message}")
+            }
+        }
+    }
+
+    fun selectExpenseCategory(category: String) {
+        _uiState.update { it.copy(expenseCategory = category) }
+    }
+
+    fun updateExpenseDescriptionInput(value: String) {
+        _uiState.update { it.copy(expenseDescriptionInput = value) }
+    }
+
+    fun updateExpenseAmountInput(value: String) {
+        if (value.isEmpty() || Regex("^\\d*\\.?\\d*$").matches(value)) {
+            _uiState.update { it.copy(expenseAmountInput = value) }
+        }
+    }
+
+    fun updateExpenseVendorInput(value: String) {
+        _uiState.update { it.copy(expenseVendorInput = value) }
+    }
+
+    fun updateExpenseNotesInput(value: String) {
+        _uiState.update { it.copy(expenseNotesInput = value) }
+    }
+
+    fun submitAttendantExpense() {
+        val state = _uiState.value
+        val desc = state.expenseDescriptionInput.trim()
+        val amt = state.expenseAmountInput.toDoubleOrNull()
+        if (desc.isEmpty()) {
+            _uiState.update { it.copy(error = "Enter expense description (e.g. Generator fuel, Detergent, Airtime)") }
+            return
+        }
+        if (amt == null || amt <= 0.0) {
+            _uiState.update { it.copy(error = "Enter a valid expense amount greater than KES 0") }
+            return
+        }
+
+        viewModelScope.launch {
+            var userId = currentUserId
+            if (userId == null || userId <= 0) {
+                userId = preferencesManager.userId.firstOrNull()
+                if (userId != null && userId > 0) currentUserId = userId
+            }
+            if (userId == null || userId <= 0) {
+                _uiState.update { it.copy(error = "Session expired — please login again") }
+                return@launch
+            }
+            _uiState.update { it.copy(isSubmittingExpense = true, error = null) }
+            try {
+                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(Date())
+                val codeDate = SimpleDateFormat("yyyyMM", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                }.format(Date())
+                val expCode = "EXP-$codeDate-${(1000..9999).random()}"
+                val activeShiftId = state.activeShifts.firstOrNull()?.pumpShiftId
+                val stationId = if (state.assignedStationId > 0) state.assignedStationId else state.activeShifts.firstOrNull()?.stationId
+                val shiftNotePrefix = if (activeShiftId != null) "[SHIFT:#$activeShiftId] " else ""
+                val extraNote = state.expenseNotesInput.trim()
+                val fullNotes = "${shiftNotePrefix}Logged from Mobile Attendant POS${if (extraNote.isNotEmpty()) " • $extraNote" else ""}"
+
+                val payload = mutableMapOf<String, Any?>(
+                    "expense_code" to expCode,
+                    "category" to state.expenseCategory,
+                    "description" to desc,
+                    "amount" to kotlin.math.round(amt * 100.0) / 100.0,
+                    "station_id" to stationId,
+                    "vendor_name" to state.expenseVendorInput.trim().ifBlank { null },
+                    "expense_date" to eatToday,
+                    "status" to "pending",
+                    "created_by" to userId,
+                    "notes" to fullNotes
+                )
+
+                val res = apiService.createExpense(payload)
+                if (res.isSuccess) {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingExpense = false,
+                            expenseDescriptionInput = "",
+                            expenseAmountInput = "",
+                            expenseVendorInput = "",
+                            expenseNotesInput = "",
+                            successMessage = "✅ Shift Expense ($expCode) KES ${String.format(Locale.US, "%,.0f", amt)} saved & synced with Close Shift"
+                        )
+                    }
+                    loadAttendantExpenses()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingExpense = false,
+                            error = res.exceptionOrNull()?.message ?: "Failed to record expense"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSubmittingExpense = false,
+                        error = e.message ?: "Error saving shift expense"
+                    )
+                }
+            }
+        }
+    }
+
     // ==================== STATION & PUMPS ====================
 
     /**
@@ -345,15 +711,24 @@ class AttendantDashboardViewModel @Inject constructor(
                     pumpsResult.getOrNull() ?: emptyList()
                 }
 
-                // 3. Load shift types
+                // 3. Load shift types & fuel pricing tiers (for RTT conversion & shift rates)
                 val shiftsResult = apiService.getShifts()
+                val fuelTypesResult = apiService.getAllFuelTypes()
 
-                _uiState.update { it.copy(
-                    assignedStationId = stationId,
-                    assignedStationName = stationName,
-                    pumps = pumps,
-                    shifts = shiftsResult.getOrNull() ?: emptyList()
-                ) }
+                _uiState.update { cur ->
+                    val defaultRttPump = cur.rttPumpId.takeIf { id -> id > 0 && pumps.any { it.pumpId == id } }
+                        ?: cur.activeShifts.firstOrNull()?.pumpId
+                        ?: pumps.firstOrNull()?.pumpId
+                        ?: 0
+                    cur.copy(
+                        assignedStationId = stationId,
+                        assignedStationName = stationName,
+                        pumps = pumps,
+                        fuelTypes = fuelTypesResult.getOrNull() ?: cur.fuelTypes,
+                        rttPumpId = defaultRttPump,
+                        shifts = shiftsResult.getOrNull() ?: emptyList()
+                    )
+                }
 
                 Log.d(TAG, "✅ Loaded ${pumps.size} pumps for station $stationName")
             } catch (e: Exception) {
@@ -438,6 +813,9 @@ class AttendantDashboardViewModel @Inject constructor(
             totalSalesAmount = "",
             amountReceived = "",
             shiftExpenses = "",
+            closingRttLiters = "0",
+            closingRttReturnTankLiters = "0",
+            closingRttPrice = 0.0,
             customClosingHour = cal.get(java.util.Calendar.HOUR_OF_DAY),
             customClosingMinute = cal.get(java.util.Calendar.MINUTE)
         ) }
@@ -465,6 +843,9 @@ class AttendantDashboardViewModel @Inject constructor(
             totalSalesAmount = "",
             amountReceived = "",
             shiftExpenses = "",
+            closingRttLiters = "0",
+            closingRttReturnTankLiters = "0",
+            closingRttPrice = 0.0,
             customClosingHour = -1,
             customClosingMinute = -1
         ) }
@@ -658,29 +1039,47 @@ class AttendantDashboardViewModel @Inject constructor(
         _uiState.update { it.copy(shiftExpenses = value) }
     }
 
+    fun updateClosingRttLiters(value: String) {
+        if (value.isEmpty() || Regex("^\\d*\\.?\\d*$").matches(value)) {
+            _uiState.update { cur ->
+                val ltrs = value.toDoubleOrNull() ?: 0.0
+                val tankPrev = cur.closingRttReturnTankLiters.toDoubleOrNull() ?: 0.0
+                cur.copy(
+                    closingRttLiters = value,
+                    closingRttReturnTankLiters = if (tankPrev > ltrs || cur.closingRttReturnTankLiters == "0" || cur.closingRttReturnTankLiters.isEmpty()) value.ifBlank { "0" } else cur.closingRttReturnTankLiters
+                )
+            }
+        }
+    }
+
+    fun syncClosePhysicalToExpected() {
+        val shift = _uiState.value.selectedPumpShiftToClose ?: _uiState.value.activeShift ?: return
+        val b = _uiState.value.closeBaseline ?: return
+        val hasMeterMovement = b.posRecordedLiters > 0.0 || b.rttLiters > 0.0
+        val n1 = if (hasMeterMovement) b.autoClosingNozzle1 else b.openingNozzle1
+        val n2 = if (hasMeterMovement) b.autoClosingNozzle2 else b.openingNozzle2
+        _uiState.update {
+            it.copy(
+                closingNozzle1Reading = formatPlainDecimal(n1),
+                closingNozzle2Reading = formatPlainDecimal(n2),
+                closingReading = formatPlainDecimal(if (hasMeterMovement) b.autoClosingMeter else shift.openingReading),
+                closingDipReading = if (b.expectedClosingDipLiters > 0.0) formatPlainDecimal(b.expectedClosingDipLiters) else it.closingDipReading,
+                closingCashFloat = formatPlainDecimal(shift.openingCashFloat ?: 0.0),
+                closingRttLiters = formatPlainDecimal(b.rttLiters),
+                closingRttReturnTankLiters = formatPlainDecimal(b.rttReturnToTankLiters),
+                closingRttPrice = b.exactFuelPrice,
+                shiftExpenses = if (b.attendantExpensesTotal > 0.0) formatPlainDecimal(b.attendantExpensesTotal) else it.shiftExpenses,
+                totalSalesAmount = if (b.posTotalAmount > 0.0) formatPlainDecimal(b.posTotalAmount + b.rttAmount) else it.totalSalesAmount
+            )
+        }
+    }
+
     fun updateClosingCashFloat(value: String) {
         _uiState.update { it.copy(closingCashFloat = value) }
     }
 
     fun updateCloseAuditNote(value: String) {
         _uiState.update { it.copy(closeAuditNote = value) }
-    }
-
-    fun syncClosePhysicalToExpected() {
-        val shift = _uiState.value.selectedPumpShiftToClose ?: _uiState.value.activeShift ?: return
-        val b = _uiState.value.closeBaseline ?: return
-        val n1 = if (b.posRecordedLiters > 0.0) b.autoClosingNozzle1 else b.openingNozzle1
-        val n2 = if (b.posRecordedLiters > 0.0) b.autoClosingNozzle2 else b.openingNozzle2
-        _uiState.update {
-            it.copy(
-                closingNozzle1Reading = formatPlainDecimal(n1),
-                closingNozzle2Reading = formatPlainDecimal(n2),
-                closingReading = formatPlainDecimal(if (b.posRecordedLiters > 0.0) b.autoClosingMeter else shift.openingReading),
-                closingDipReading = if (b.expectedClosingDipLiters > 0.0) formatPlainDecimal(b.expectedClosingDipLiters) else it.closingDipReading,
-                closingCashFloat = formatPlainDecimal(shift.openingCashFloat ?: 0.0),
-                totalSalesAmount = if (b.posTotalAmount > 0.0) formatPlainDecimal(b.posTotalAmount) else it.totalSalesAmount
-            )
-        }
     }
 
     fun updateCustomOpeningTime(hour: Int, minute: Int) {
@@ -709,18 +1108,22 @@ class AttendantDashboardViewModel @Inject constructor(
                 val res = apiService.getCloseShiftBaseline(shift, pump?.fuelTypeId, _uiState.value.assignedStationId)
                 res.onSuccess { b ->
                     _uiState.update { state ->
-                        val suggestedMeter = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingMeter)
+                        val hasMeterMovement = b.posRecordedLiters > 0.0 || b.rttLiters > 0.0
+                        val suggestedMeter = if (hasMeterMovement) formatPlainDecimal(b.autoClosingMeter)
                         else state.closingReading.ifEmpty { formatPlainDecimal(shift.openingReading) }
-                        val suggestedN1 = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingNozzle1)
+                        val suggestedN1 = if (hasMeterMovement) formatPlainDecimal(b.autoClosingNozzle1)
                         else state.closingNozzle1Reading.ifEmpty { formatPlainDecimal(b.openingNozzle1) }
-                        val suggestedN2 = if (b.posRecordedLiters > 0.0) formatPlainDecimal(b.autoClosingNozzle2)
+                        val suggestedN2 = if (hasMeterMovement) formatPlainDecimal(b.autoClosingNozzle2)
                         else state.closingNozzle2Reading.ifEmpty { formatPlainDecimal(b.openingNozzle2) }
                         val suggestedDip = if (state.closingDipReading.isEmpty() && b.expectedClosingDipLiters > 0.0)
                             formatPlainDecimal(b.expectedClosingDipLiters)
                         else state.closingDipReading
-                        val suggestedTotal = if (state.totalSalesAmount.isEmpty() && b.posTotalAmount > 0.0)
-                            formatPlainDecimal(b.posTotalAmount)
+                        val suggestedTotal = if (state.totalSalesAmount.isEmpty() && (b.posTotalAmount > 0.0 || b.rttAmount > 0.0))
+                            formatPlainDecimal(b.posTotalAmount + b.rttAmount)
                         else state.totalSalesAmount
+                        val suggestedExpenses = if (state.shiftExpenses.isEmpty() && b.attendantExpensesTotal > 0.0)
+                            formatPlainDecimal(b.attendantExpensesTotal)
+                        else state.shiftExpenses
 
                         state.copy(
                             closeBaseline = b,
@@ -734,6 +1137,10 @@ class AttendantDashboardViewModel @Inject constructor(
                             closingReading = suggestedMeter,
                             closingDipReading = suggestedDip,
                             totalSalesAmount = suggestedTotal,
+                            shiftExpenses = suggestedExpenses,
+                            closingRttLiters = formatPlainDecimal(b.rttLiters),
+                            closingRttReturnTankLiters = formatPlainDecimal(b.rttReturnToTankLiters),
+                            closingRttPrice = b.exactFuelPrice,
                             isLoadingShiftSales = false
                         )
                     }
@@ -925,17 +1332,23 @@ class AttendantDashboardViewModel @Inject constructor(
         val totalLiters = closingReadingVal - shift.openingReading
         val amountReceivedVal = state.amountReceived.toDoubleOrNull() ?: 0.0
         val shiftExpensesVal = state.shiftExpenses.toDoubleOrNull() ?: 0.0
+        val rttLitersVal = state.closingRttLiters.toDoubleOrNull() ?: 0.0
+        val rttPriceVal = state.closingRttPrice.takeIf { it > 0.0 }
+            ?: (state.closeBaseline?.exactFuelPrice ?: (shift.fuelPricePerLiter ?: 0.0))
+        val rttAmountVal = rttLitersVal * rttPriceVal
+        val rttReturnTankVal = minOf(rttLitersVal, state.closingRttReturnTankLiters.toDoubleOrNull() ?: rttLitersVal)
 
-        // Total sales: use closing-sales-meter diff if both provided, else use auto-fetched total
+        // Total sales: use closing-sales-meter diff if both provided, else use auto-fetched total + RTT
         val closingSalesAmt = state.closingSalesReading.toDoubleOrNull()
         val openingSalesAmt = state.openingSalesReading.toDoubleOrNull() ?: 0.0
-        val totalSalesVal = if (closingSalesAmt != null && closingSalesAmt > 0) {
+        val grossSalesVal = if (closingSalesAmt != null && closingSalesAmt > 0) {
             maxOf(0.0, closingSalesAmt - openingSalesAmt)
         } else {
             // Fall back to auto-fetched total from DB (or manually entered)
             state.totalSalesAmount.toDoubleOrNull() ?: state.shiftTotalSales
         }
-        val cashSales = maxOf(0.0, totalSalesVal - state.shiftMpesaSales - state.shiftCreditSales - shiftExpensesVal)
+        val netExpectedSalesVal = maxOf(0.0, grossSalesVal - rttAmountVal)
+        val cashSales = maxOf(0.0, netExpectedSalesVal - state.shiftMpesaSales - state.shiftCreditSales - shiftExpensesVal)
 
         val pumpName = state.pumps.find { it.pumpId == shift.pumpId }?.pumpName ?: "Pump ${shift.pumpId}"
 
@@ -950,7 +1363,7 @@ class AttendantDashboardViewModel @Inject constructor(
                 val openDip = shift.openingDipstickReading ?: 0.0
                 val midRefills = b?.midShiftRefillsLiters ?: 0.0
                 val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) {
-                    maxOf(0.0, openDip + midRefills - totalLiters)
+                    maxOf(0.0, openDip + midRefills - totalLiters + rttReturnTankVal)
                 } else 0.0
                 val tankVariance = if (closingDipVal != null && (openDip > 0.0 || midRefills > 0.0)) {
                     closingDipVal - expectedCloseDip
@@ -992,18 +1405,21 @@ class AttendantDashboardViewModel @Inject constructor(
 
                 val closeAuditJson = org.json.JSONObject().apply {
                     put("version", 1)
-                    put("autoClosingMeter", b?.autoClosingMeter ?: (shift.openingReading + state.shiftLitersSold))
+                    put("autoClosingMeter", b?.autoClosingMeter ?: (shift.openingReading + state.shiftLitersSold + rttLitersVal))
                     put("physicalClosingMeter", closingReadingVal)
                     put("meterSoldLiters", totalLiters)
                     put("posRecordedLiters", b?.posRecordedLiters ?: state.shiftLitersSold)
-                    put("meterVsPosDiffLiters", totalLiters - (b?.posRecordedLiters ?: state.shiftLitersSold))
+                    put("rttLiters", rttLitersVal)
+                    put("rttReturnToTankLiters", rttReturnTankVal)
+                    put("rttAmount", rttAmountVal)
+                    put("meterVsPosDiffLiters", totalLiters - rttLitersVal - (b?.posRecordedLiters ?: state.shiftLitersSold))
                     put("expectedClosingDipLiters", expectedCloseDip)
                     put("physicalClosingDipLiters", closingDipVal ?: 0.0)
                     put("tankVarianceLiters", tankVariance)
                     put("midShiftRefillsLiters", midRefills)
                     put("posSalesCount", b?.posSalesCount ?: 0)
                     put("posTotalAmount", b?.posTotalAmount ?: state.shiftTotalSales)
-                    put("declaredTotalSales", totalSalesVal)
+                    put("declaredTotalSales", netExpectedSalesVal)
                     put("expectedCashSales", cashSales)
                     put("physicalCashCollected", amountReceivedVal)
                     put("cashVariance", cashVariance)
@@ -1014,10 +1430,16 @@ class AttendantDashboardViewModel @Inject constructor(
 
                 val preservedOpenAudit = Regex("\\[OPEN_AUDIT][\\s\\S]*?\\[/OPEN_AUDIT]")
                     .find(shift.handoverNotes ?: "")?.value
+                val preservedCashDrops = Regex("\\[CASH_DROPS][\\s\\S]*?\\[/CASH_DROPS]")
+                    .find(shift.handoverNotes ?: "")?.value
+                val preservedRttEvents = Regex("\\[RTT_EVENTS][\\s\\S]*?\\[/RTT_EVENTS]")
+                    .find(shift.handoverNotes ?: "")?.value
                 val noteRemark = state.closeAuditNote.trim()
                 val handoverMerged = listOfNotNull(
                     preservedOpenAudit,
                     "[CLOSE_AUDIT]${closeAuditJson}[/CLOSE_AUDIT]",
+                    preservedCashDrops,
+                    preservedRttEvents,
                     noteRemark.ifEmpty { null }
                 ).joinToString("\n")
 
@@ -1026,7 +1448,7 @@ class AttendantDashboardViewModel @Inject constructor(
                     closingTime = closeTimeStr,
                     amountReceived = amountReceivedVal,
                     totalLiters = totalLiters,
-                    totalSales = totalSalesVal,
+                    totalSales = netExpectedSalesVal,
                     cashSales = cashSales,
                     mpesaSales = state.shiftMpesaSales,
                     creditSales = state.shiftCreditSales,
@@ -1071,6 +1493,10 @@ class AttendantDashboardViewModel @Inject constructor(
                         closeBaseline = null,
                         totalSalesAmount = "",
                         amountReceived = "",
+                        shiftExpenses = "",
+                        closingRttLiters = "0",
+                        closingRttReturnTankLiters = "0",
+                        closingRttPrice = 0.0,
                         shiftMpesaSales = 0.0,
                         shiftCreditSales = 0.0,
                         shiftCashSales = 0.0,

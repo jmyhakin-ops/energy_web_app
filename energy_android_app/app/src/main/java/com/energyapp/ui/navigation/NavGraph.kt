@@ -189,6 +189,12 @@ fun NavGraph(
                 onNavigateToCashDrops = {
                     navController.navigate(Screen.CashDrops.route)
                 },
+                onNavigateToReturnFuel = {
+                    navController.navigate(Screen.ReturnFuel.route)
+                },
+                onNavigateToExpenses = {
+                    navController.navigate(Screen.AttendantExpenses.route)
+                },
                 onLogout = {
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
                         preferencesManager.clearUserSession()
@@ -226,6 +232,44 @@ fun NavGraph(
             }
 
             com.energyapp.ui.screens.attendant.CashDropsScreen(
+                fullName = fullName ?: "Attendant",
+                viewModel = viewModel,
+                onNavigateBack = { navController.popBackStack() },
+                onNavigateToReturnFuel = { navController.navigate(Screen.ReturnFuel.route) },
+                onNavigateToExpenses = { navController.navigate(Screen.AttendantExpenses.route) }
+            )
+        }
+
+        composable(Screen.ReturnFuel.route) {
+            val fullName by preferencesManager.fullName.collectAsState(initial = "Attendant")
+            val userId by preferencesManager.userId.collectAsState(initial = null)
+            val viewModel: com.energyapp.ui.screens.attendant.AttendantDashboardViewModel = hiltViewModel()
+
+            androidx.compose.runtime.LaunchedEffect(userId) {
+                if (userId != null) {
+                    viewModel.setUserId(userId!!)
+                }
+            }
+
+            com.energyapp.ui.screens.attendant.ReturnFuelScreen(
+                fullName = fullName ?: "Attendant",
+                viewModel = viewModel,
+                onNavigateBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Screen.AttendantExpenses.route) {
+            val fullName by preferencesManager.fullName.collectAsState(initial = "Attendant")
+            val userId by preferencesManager.userId.collectAsState(initial = null)
+            val viewModel: com.energyapp.ui.screens.attendant.AttendantDashboardViewModel = hiltViewModel()
+
+            androidx.compose.runtime.LaunchedEffect(userId) {
+                if (userId != null) {
+                    viewModel.setUserId(userId!!)
+                }
+            }
+
+            com.energyapp.ui.screens.attendant.AttendantExpensesScreen(
                 fullName = fullName ?: "Attendant",
                 viewModel = viewModel,
                 onNavigateBack = { navController.popBackStack() }

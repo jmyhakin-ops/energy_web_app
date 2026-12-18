@@ -14,8 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -36,7 +34,9 @@ import java.util.Locale
 fun CashDropsScreen(
     fullName: String,
     viewModel: AttendantDashboardViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToReturnFuel: () -> Unit = {},
+    onNavigateToExpenses: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var cashNowCoinsInput by remember { mutableStateOf("0") }
@@ -73,7 +73,7 @@ fun CashDropsScreen(
     val coinsVal = cashNowCoinsInput.toDoubleOrNull() ?: 0.0
     val notesVal = cashNowNotesInput.toDoubleOrNull() ?: 0.0
     val cashInHandNow = coinsVal + notesVal
-    val combinedCloseCashTotal = uiState.totalCashDroppedToday + cashInHandNow
+    val combinedCloseCashTotal = uiState.totalCashDroppedToday + uiState.totalExpensesToday + uiState.cashOffsetRttToday + cashInHandNow
     val varianceVsSales = combinedCloseCashTotal - uiState.totalCashSales
 
     AuroraScreenCanvas {
@@ -81,7 +81,7 @@ fun CashDropsScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 AuroraTopBanner(
-                    title = "Cash Drops & Close Cash Helper",
+                    title = "Cash Drops",
                     subtitle = "$fullName • Office Safe Handover",
                     onNavigateBack = onNavigateBack,
                     badgeText = "${uiState.cashDropsToday.size} DROPS",
@@ -101,11 +101,12 @@ fun CashDropsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Live Dark Royal Navy Drawer Balance Card
+                // 1. Live Dark Royal Navy Drawer Balance Card (Shift Safe Custody Only — Separate from Office Banking)
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = AuroraNavy,
@@ -113,7 +114,7 @@ fun CashDropsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(15.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
@@ -122,62 +123,158 @@ fun CashDropsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "TODAY'S CASH DRAWER POSITION",
+                                text = "SHIFT CASH SAFE CUSTODY",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Black,
-                                letterSpacing = 0.8.sp,
-                                color = Color(0xFF93C5FD)
+                                letterSpacing = 0.7.sp,
+                                color = Color(0xFF93C5FD),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = AuroraEmerald.copy(alpha = 0.22f)
                             ) {
                                 Text(
-                                    text = "${uiState.cashDropsToday.size} Drops Logged",
+                                    text = "${uiState.cashDropsToday.size} Safe Drops",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFA7F3D0),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Cash Sold", fontSize = 10.sp, color = Color(0xFFBFDBFE))
+                                Text("Cash Sales", fontSize = 10.sp, color = Color(0xFFBFDBFE))
                                 Text(
                                     text = String.format(Locale.US, "KES %,.0f", uiState.totalCashSales),
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Dropped Office", fontSize = 10.sp, color = Color(0xFFA7F3D0))
+                                Text("Dropped Safe", fontSize = 10.sp, color = Color(0xFFA7F3D0))
                                 Text(
                                     text = String.format(Locale.US, "KES %,.0f", uiState.totalCashDroppedToday),
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color(0xFF6EE7B7)
+                                    color = Color(0xFF6EE7B7),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Remaining w/ You", fontSize = 10.sp, color = Color(0xFFFDE68A))
+                                Text("Left w/ You", fontSize = 10.sp, color = Color(0xFFFDE68A))
                                 Text(
                                     text = String.format(Locale.US, "KES %,.0f", uiState.remainingCashWithAttendant),
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color(0xFFFCD34D)
+                                    color = Color(0xFFFCD34D),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
+                            }
+                        }
+
+                        if (uiState.totalExpensesToday > 0.0 || uiState.cashOffsetRttToday > 0.0 || uiState.totalRttLitersToday > 0.0) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White.copy(alpha = 0.09f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            if (uiState.totalExpensesToday > 0.0) {
+                                                append("Expenses: −KES ${String.format(Locale.US, "%,.0f", uiState.totalExpensesToday)}")
+                                            }
+                                            if (uiState.totalRttLitersToday > 0.0) {
+                                                if (isNotEmpty()) append("  •  ")
+                                                append("RTT: ${String.format(Locale.US, "%.1f", uiState.totalRttLitersToday)}L")
+                                            }
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFE2E8F0)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = onNavigateToReturnFuel,
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFEA580C).copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, Color(0xFFFDBA74).copy(alpha = 0.5f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Undo, null, tint = Color(0xFFFDBA74), modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "Return Fuel (RTT)",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = onNavigateToExpenses,
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFE11D48).copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, Color(0xFFFDA4AF).copy(alpha = 0.5f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Receipt, null, tint = Color(0xFFFDA4AF), modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "Shift Expenses",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // 2. Record Individual Cash Drop Card
+                // 2. Record Individual Cash Drop to Office Safe (reduces cash at pump during shift)
                 AuroraGlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     borderColor = AuroraBorderBlue
@@ -196,19 +293,20 @@ fun CashDropsScreen(
                                 tint = AuroraEmerald,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Text(
-                                text = "Record Individual Cash Drop to Office",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = AuroraNavy
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Hand Cash Drop to Office Safe",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = AuroraNavy
+                                )
+                                Text(
+                                    text = "Reduces cash in your pocket during shift to prevent losses",
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
                         }
-
-                        Text(
-                            text = "Tap a preset to leave float/change with you, or type exact drop amount:",
-                            fontSize = 11.sp,
-                            color = Color(0xFF64748B)
-                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -216,9 +314,9 @@ fun CashDropsScreen(
                         ) {
                             listOf(
                                 "Drop All" to 0.0,
-                                "Leave 5,000" to 5000.0,
-                                "Leave 2,000" to 2000.0,
-                                "Leave 1,000" to 1000.0
+                                "Leave 5k" to 5000.0,
+                                "Leave 2k" to 2000.0,
+                                "Leave 1k" to 1000.0
                             ).forEach { (label, leaveAmt) ->
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -238,7 +336,7 @@ fun CashDropsScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFF065F46),
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -249,7 +347,7 @@ fun CashDropsScreen(
                             value = uiState.dropAmountInput,
                             onValueChange = viewModel::updateDropAmountInput,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Drop Amount Handed to Office (KES) *") },
+                            label = { Text("Drop Amount Given to Office (KES) *") },
                             placeholder = { Text("e.g. 35000") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -274,41 +372,45 @@ fun CashDropsScreen(
                                     text = "Remaining With You After Drop:",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF065F46)
+                                    color = Color(0xFF065F46),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
                                 )
                                 Text(
                                     text = String.format(Locale.US, "KES %,.0f", previewRemainingAfterDrop),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color(0xFF064E3B)
+                                    color = Color(0xFF064E3B),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = uiState.dropReceivedByInput,
-                                onValueChange = viewModel::updateDropReceivedByInput,
-                                modifier = Modifier.weight(1f),
-                                label = { Text("Received By", fontSize = 11.sp) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                enabled = !uiState.isSubmittingDrop
-                            )
-                            OutlinedTextField(
-                                value = uiState.dropNotesInput,
-                                onValueChange = viewModel::updateDropNotesInput,
-                                modifier = Modifier.weight(1.2f),
-                                label = { Text("Notes / Breakdown", fontSize = 11.sp) },
-                                placeholder = { Text("e.g. 35 x 1000", fontSize = 11.sp) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                enabled = !uiState.isSubmittingDrop
-                            )
-                        }
+                        OutlinedTextField(
+                            value = uiState.dropReceivedByInput,
+                            onValueChange = viewModel::updateDropReceivedByInput,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Received By (Supervisor / Office Safe)", fontSize = 11.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            enabled = !uiState.isSubmittingDrop
+                        )
+
+                        OutlinedTextField(
+                            value = uiState.dropNotesInput,
+                            onValueChange = viewModel::updateDropNotesInput,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Notes / Cash Breakdown (Optional)", fontSize = 11.sp) },
+                            placeholder = { Text("e.g. 35 x 1000 notes", fontSize = 11.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            enabled = !uiState.isSubmittingDrop
+                        )
 
                         AuroraPillButton(
-                            text = if (uiState.isSubmittingDrop) "Saving Drop..." else "Save Cash Drop to Office",
+                            text = if (uiState.isSubmittingDrop) "Saving Safe Drop..." else "Save Cash Drop to Office Safe",
                             onClick = viewModel::submitCashDrop,
                             icon = Icons.Rounded.CheckCircle,
                             enabled = !uiState.isSubmittingDrop && dropAmt > 0.0,
@@ -319,7 +421,7 @@ fun CashDropsScreen(
                     }
                 }
 
-                // 3. Dedicated Shift-Close Cash Totals Calculator (Drops + Cash Now = Grand Total Cash)
+                // 3. Dedicated Shift-Close Cash Totals Helper (Drops + Cash Now = Grand Total Cash)
                 AuroraGlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     borderColor = Color(0xFFFCD34D)
@@ -334,6 +436,9 @@ fun CashDropsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -343,26 +448,29 @@ fun CashDropsScreen(
                                     tint = AuroraAmber,
                                     modifier = Modifier.size(20.dp)
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Shift-Close Cash Totals Helper",
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = AuroraNavy
+                                        color = AuroraNavy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Drops + Cash in Hand Now for your close totals",
+                                        text = "Drops + Expenses + Cash Now for close",
                                         fontSize = 10.sp,
-                                        color = Color(0xFF64748B)
+                                        color = Color(0xFF64748B),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                             if (uiState.remainingCashWithAttendant > 0.0) {
-                                Text(
-                                    text = "↻ Fill Expected",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AuroraBlue,
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = AuroraSoftBlue,
+                                    border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
                                     modifier = Modifier.clickable {
                                         cashNowCoinsInput = "0"
                                         cashNowNotesInput = java.math.BigDecimal
@@ -370,7 +478,17 @@ fun CashDropsScreen(
                                             .stripTrailingZeros()
                                             .toPlainString()
                                     }
-                                )
+                                ) {
+                                    Text(
+                                        text = "↻ Fill Expected",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AuroraBlue,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -403,21 +521,35 @@ fun CashDropsScreen(
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 HelperTotalRow(
-                                    label = "1. Office Drops (${uiState.cashDropsToday.size} drops)",
+                                    label = "1. Safe Drops (${uiState.cashDropsToday.size} drops)",
                                     value = uiState.totalCashDroppedToday,
                                     valueColor = AuroraEmerald
                                 )
+                                if (uiState.totalExpensesToday > 0.0) {
+                                    HelperTotalRow(
+                                        label = "2. + Shift Expenses (${uiState.expensesToday.size})",
+                                        value = uiState.totalExpensesToday,
+                                        valueColor = Color(0xFFE11D48)
+                                    )
+                                }
+                                if (uiState.cashOffsetRttToday > 0.0) {
+                                    HelperTotalRow(
+                                        label = "+ Return Fuel (POS Cash Offset)",
+                                        value = uiState.cashOffsetRttToday,
+                                        valueColor = Color(0xFFEA580C)
+                                    )
+                                }
                                 HelperTotalRow(
-                                    label = "2. + Cash Now With You (Coins + Notes)",
+                                    label = "${if (uiState.totalExpensesToday > 0.0) "3" else "2"}. + Cash Now With You",
                                     value = cashInHandNow,
                                     valueColor = AuroraAmber
                                 )
                                 HorizontalDivider(color = Color(0xFFE2E8F0))
                                 HelperTotalRow(
-                                    label = "TOTAL CASH FOR SHIFT CLOSE",
+                                    label = "TOTAL SHIFT CASH ACCOUNTED",
                                     value = combinedCloseCashTotal,
                                     valueColor = AuroraNavy,
                                     isBold = true
@@ -443,7 +575,7 @@ fun CashDropsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Individual Drops Logged Today (${uiState.cashDropsToday.size})",
+                            text = "Safe Drops Logged Today (${uiState.cashDropsToday.size})",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = AuroraNavy
@@ -451,7 +583,7 @@ fun CashDropsScreen(
 
                         if (uiState.cashDropsToday.isEmpty()) {
                             Text(
-                                text = "No cash drops submitted today yet. Record your first office drop above whenever cash accumulates.",
+                                text = "No cash drops submitted today yet. Record a drop above whenever cash accumulates in your pocket during the shift.",
                                 fontSize = 11.5.sp,
                                 color = Color(0xFF64748B),
                                 modifier = Modifier.padding(vertical = 8.dp)
@@ -483,19 +615,26 @@ private fun HelperTotalRow(
     ) {
         Text(
             text = label,
-            fontSize = if (isBold) 12.sp else 11.sp,
+            fontSize = if (isBold) 11.5.sp else 11.sp,
             fontWeight = if (isBold) FontWeight.Black else FontWeight.SemiBold,
-            color = if (isBold) AuroraNavy else Color(0xFF475569)
+            color = if (isBold) AuroraNavy else Color(0xFF475569),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
         )
         Text(
             text = if (signed) {
-                "${if (value >= 0) "+" else ""}KES ${String.format(Locale.US, "%,.0f", value)}"
+                "${if (value >= 0) "+" else "−"}KES ${String.format(Locale.US, "%,.0f", kotlin.math.abs(value))}"
             } else {
                 String.format(Locale.US, "KES %,.0f", value)
             },
-            fontSize = if (isBold) 14.sp else 12.sp,
+            fontSize = if (isBold) 13.5.sp else 12.sp,
             fontWeight = FontWeight.Black,
-            color = valueColor
+            color = valueColor,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -519,12 +658,18 @@ private fun CashDropHistoryRow(drop: CashDropResponse) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            ) {
                 Text(
                     text = "${drop.dropCode ?: "DROP"} • $timeLabel",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = AuroraNavy
+                    color = AuroraNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "To: ${drop.receivedByName ?: "Station Office"}${drop.notesBreakdown?.let { " • $it" } ?: ""}",
@@ -539,13 +684,17 @@ private fun CashDropHistoryRow(drop: CashDropResponse) {
                     text = String.format(Locale.US, "KES %,.0f", drop.dropAmount),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Black,
-                    color = AuroraEmerald
+                    color = AuroraEmerald,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = String.format(Locale.US, "Left: KES %,.0f", drop.remainingCashInHand),
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = AuroraAmber
+                    color = AuroraAmber,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

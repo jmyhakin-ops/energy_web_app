@@ -56,6 +56,7 @@ data class ShiftManagementUiState(
     val closingTotalSales: String = "",
     val closingAmountReceived: String = "",
     val closingExpenses: String = "0",
+    val closingRttLiters: String = "0",
     val closeAuditNote: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
@@ -276,6 +277,7 @@ class ShiftManagementViewModel @Inject constructor(
             closingTotalSales = "",
             closingAmountReceived = "",
             closingExpenses = "0",
+            closingRttLiters = "0",
             closeAuditNote = "",
             error = null
         )
@@ -284,6 +286,7 @@ class ShiftManagementViewModel @Inject constructor(
             apiService.getCloseShiftBaseline(shift, pump.fuelTypeId, pump.stationId)
                 .onSuccess { cb ->
                     if (_uiState.value.activeClosePump?.pumpId == pump.pumpId) {
+                        val expectedCashWithExp = maxOf(0.0, cb.posTotalAmount - cb.mpesaSales - cb.creditSales - cb.attendantExpensesTotal)
                         _uiState.value = _uiState.value.copy(
                             closeBaseline = cb,
                             isLoadingCloseBaseline = false,
@@ -292,8 +295,10 @@ class ShiftManagementViewModel @Inject constructor(
                             closingMeterReading = plainDec(cb.autoClosingMeter),
                             closingDipReading = plainDec(cb.expectedClosingDipLiters),
                             closingCashFloat = plainDec(shift.openingCashFloat ?: 0.0),
-                            closingTotalSales = plainDec(cb.posTotalAmount),
-                            closingAmountReceived = plainDec(cb.cashSales)
+                            closingExpenses = if (cb.attendantExpensesTotal > 0.0) plainDec(cb.attendantExpensesTotal) else "0",
+                            closingRttLiters = if (cb.rttLiters > 0.0) plainDec(cb.rttLiters) else "0",
+                            closingTotalSales = plainDec(cb.posTotalAmount + cb.rttAmount),
+                            closingAmountReceived = plainDec(expectedCashWithExp)
                         )
                     }
                 }
@@ -359,6 +364,12 @@ class ShiftManagementViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(closingExpenses = value, error = null)
     }
 
+    fun onClosingRttLitersChange(value: String) {
+        if (value.isEmpty() || Regex("^\\d*\\.?\\d*$").matches(value)) {
+            _uiState.value = _uiState.value.copy(closingRttLiters = value, error = null)
+        }
+    }
+
     fun onCloseAuditNoteChange(value: String) {
         _uiState.value = _uiState.value.copy(closeAuditNote = value, error = null)
     }
@@ -366,14 +377,17 @@ class ShiftManagementViewModel @Inject constructor(
     fun syncClosePhysicalToExpected() {
         val cb = _uiState.value.closeBaseline ?: return
         val shift = _uiState.value.activeCloseShift
+        val expectedCashWithExp = maxOf(0.0, cb.posTotalAmount - cb.mpesaSales - cb.creditSales - cb.attendantExpensesTotal)
         _uiState.value = _uiState.value.copy(
             closingNozzle1Reading = plainDec(cb.autoClosingNozzle1),
             closingNozzle2Reading = plainDec(cb.autoClosingNozzle2),
             closingMeterReading = plainDec(cb.autoClosingMeter),
             closingDipReading = plainDec(cb.expectedClosingDipLiters),
             closingCashFloat = plainDec(shift?.openingCashFloat ?: 0.0),
-            closingTotalSales = plainDec(cb.posTotalAmount),
-            closingAmountReceived = plainDec(cb.cashSales)
+            closingExpenses = if (cb.attendantExpensesTotal > 0.0) plainDec(cb.attendantExpensesTotal) else _uiState.value.closingExpenses,
+            closingRttLiters = if (cb.rttLiters > 0.0) plainDec(cb.rttLiters) else _uiState.value.closingRttLiters,
+            closingTotalSales = plainDec(cb.posTotalAmount + cb.rttAmount),
+            closingAmountReceived = plainDec(expectedCashWithExp)
         )
     }
 
@@ -384,9 +398,11 @@ class ShiftManagementViewModel @Inject constructor(
         val meterVal = state.closingMeterReading.toDoubleOrNull() ?: (shift?.openingReading ?: 0.0)
         val totalLiters = maxOf(0.0, meterVal - (shift?.openingReading ?: 0.0))
         val exactRate = cb?.exactFuelPrice ?: (shift?.fuelPricePerLiter ?: 0.0)
-        val totalSalesVal = state.closingTotalSales.toDoubleOrNull() ?: (cb?.posTotalAmount ?: (totalLiters * exactRate))
+        val grossSalesVal = state.closingTotalSales.toDoubleOrNull() ?: ((cb?.posTotalAmount ?: (totalLiters * exactRate)) + (cb?.rttAmount ?: 0.0))
+        val rttLitersVal = state.closingRttLiters.toDoubleOrNull() ?: (cb?.rttLiters ?: 0.0)
+        val netSalesVal = maxOf(0.0, grossSalesVal - (rttLitersVal * exactRate))
         val expensesVal = state.closingExpenses.toDoubleOrNull() ?: 0.0
-        val expectedCash = maxOf(0.0, totalSalesVal - (cb?.mpesaSales ?: 0.0) - (cb?.creditSales ?: 0.0) - expensesVal)
+        val expectedCash = maxOf(0.0, netSalesVal - (cb?.mpesaSales ?: 0.0) - (cb?.creditSales ?: 0.0) - expensesVal)
         _uiState.value = state.copy(closingAmountReceived = plainDec(expectedCash), error = null)
     }
 
@@ -563,9 +579,12 @@ class ShiftManagementViewModel @Inject constructor(
         val totalLiters = maxOf(0.0, reading - openingMeter)
         val cb = state.closeBaseline
         val exactRate = cb?.exactFuelPrice ?: (shift?.fuelPricePerLiter ?: 0.0)
-        val totalSalesVal = state.closingTotalSales.toDoubleOrNull()
-            ?: cb?.posTotalAmount
-            ?: (totalLiters * exactRate)
+        val rttLitersVal = state.closingRttLiters.toDoubleOrNull() ?: (cb?.rttLiters ?: 0.0)
+        val rttTankBack = cb?.rttReturnToTankLiters?.takeIf { it > 0.0 } ?: rttLitersVal
+        val rttAmountVal = rttLitersVal * exactRate
+        val grossSalesVal = state.closingTotalSales.toDoubleOrNull()
+            ?: ((cb?.posTotalAmount ?: (totalLiters * exactRate)) + rttAmountVal)
+        val totalSalesVal = maxOf(0.0, grossSalesVal - rttAmountVal)
         val mpesaSales = cb?.mpesaSales ?: 0.0
         val creditSales = cb?.creditSales ?: 0.0
         val expensesVal = state.closingExpenses.toDoubleOrNull() ?: 0.0
@@ -577,7 +596,7 @@ class ShiftManagementViewModel @Inject constructor(
         val openDip = shift?.openingDipstickReading ?: 0.0
         val midRefills = cb?.midShiftRefillsLiters ?: 0.0
         val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) {
-            maxOf(0.0, openDip + midRefills - totalLiters)
+            maxOf(0.0, openDip + midRefills - totalLiters + rttTankBack)
         } else 0.0
         val tankVariance = if (closingDipVal != null && (openDip > 0.0 || midRefills > 0.0)) {
             closingDipVal - expectedCloseDip
@@ -628,7 +647,10 @@ class ShiftManagementViewModel @Inject constructor(
                     put("physicalClosingMeter", reading)
                     put("meterSoldLiters", totalLiters)
                     put("posRecordedLiters", cb?.posRecordedLiters ?: totalLiters)
-                    put("meterVsPosDiffLiters", totalLiters - (cb?.posRecordedLiters ?: totalLiters))
+                    put("rttLiters", rttLitersVal)
+                    put("rttReturnToTankLiters", rttTankBack)
+                    put("rttAmount", rttAmountVal)
+                    put("meterVsPosDiffLiters", totalLiters - rttLitersVal - (cb?.posRecordedLiters ?: totalLiters))
                     put("expectedClosingDipLiters", expectedCloseDip)
                     put("physicalClosingDipLiters", closingDipVal ?: 0.0)
                     put("tankVarianceLiters", tankVariance)
@@ -646,10 +668,16 @@ class ShiftManagementViewModel @Inject constructor(
 
                 val preservedOpenAudit = Regex("\\[OPEN_AUDIT][\\s\\S]*?\\[/OPEN_AUDIT]")
                     .find(shift?.handoverNotes ?: "")?.value
+                val preservedCashDrops = Regex("\\[CASH_DROPS][\\s\\S]*?\\[/CASH_DROPS]")
+                    .find(shift?.handoverNotes ?: "")?.value
+                val preservedRttEvents = Regex("\\[RTT_EVENTS][\\s\\S]*?\\[/RTT_EVENTS]")
+                    .find(shift?.handoverNotes ?: "")?.value
                 val noteRemark = state.closeAuditNote.trim()
                 val handoverMerged = listOfNotNull(
                     preservedOpenAudit,
                     "[CLOSE_AUDIT]${closeAuditJson}[/CLOSE_AUDIT]",
+                    preservedCashDrops,
+                    preservedRttEvents,
                     noteRemark.ifEmpty { null }
                 ).joinToString("\n")
 

@@ -666,8 +666,12 @@ private fun AdminCloseShiftPanel(
 
     val openDip = shift?.openingDipstickReading ?: 0.0
     val midRefills = cb?.midShiftRefillsLiters ?: 0.0
+    val exactRate = cb?.exactFuelPrice ?: (shift?.fuelPricePerLiter ?: 0.0)
+    val rttLitersVal = uiState.closingRttLiters.toDoubleOrNull() ?: (cb?.rttLiters ?: 0.0)
+    val rttTankBack = cb?.rttReturnToTankLiters?.takeIf { it > 0.0 } ?: rttLitersVal
+    val rttAmountVal = rttLitersVal * exactRate
     val expectedCloseDip = if (openDip > 0.0 || midRefills > 0.0) {
-        maxOf(0.0, openDip + midRefills - meterSold)
+        maxOf(0.0, openDip + midRefills - meterSold + rttTankBack)
     } else (cb?.expectedClosingDipLiters ?: 0.0)
     val physicalDip = uiState.closingDipReading.toDoubleOrNull()
     val tankVarLiters = if (physicalDip != null && (openDip > 0.0 || midRefills > 0.0)) {
@@ -678,16 +682,15 @@ private fun AdminCloseShiftPanel(
     val physicalCloseFloat = uiState.closingCashFloat.toDoubleOrNull() ?: autoCloseFloat
     val floatDiff = physicalCloseFloat - autoCloseFloat
 
-    val exactRate = cb?.exactFuelPrice ?: (shift?.fuelPricePerLiter ?: 0.0)
     val posTotalSales = cb?.posTotalAmount ?: 0.0
-    val totalSalesVal = uiState.closingTotalSales.toDoubleOrNull()
-        ?: cb?.posTotalAmount
-        ?: (meterSold * exactRate)
-    val salesVsPosDiff = totalSalesVal - posTotalSales
+    val grossSalesVal = uiState.closingTotalSales.toDoubleOrNull()
+        ?: ((cb?.posTotalAmount ?: (meterSold * exactRate)) + rttAmountVal)
+    val netSalesAfterRtt = maxOf(0.0, grossSalesVal - rttAmountVal)
+    val salesVsPosDiff = netSalesAfterRtt - posTotalSales
     val mpesaSales = cb?.mpesaSales ?: 0.0
     val creditSales = cb?.creditSales ?: 0.0
     val expensesVal = uiState.closingExpenses.toDoubleOrNull() ?: 0.0
-    val expectedCash = maxOf(0.0, totalSalesVal - mpesaSales - creditSales - expensesVal)
+    val expectedCash = maxOf(0.0, netSalesAfterRtt - mpesaSales - creditSales - expensesVal)
     val physicalCash = uiState.closingAmountReceived.toDoubleOrNull() ?: expectedCash
     val cashVar = physicalCash - expectedCash
 
@@ -871,6 +874,26 @@ private fun AdminCloseShiftPanel(
                 shape = RoundedCornerShape(12.dp),
                 colors = fieldColors,
                 enabled = !uiState.isLoading
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = uiState.closingRttLiters,
+                onValueChange = viewModel::onClosingRttLitersChange,
+                modifier = Modifier.weight(1f),
+                label = { Text("Return Fuel RTT (L)", fontSize = 10.5.sp) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = fieldColors,
+                enabled = !uiState.isLoading
+            )
+            Text(
+                text = "RTT Offset: −${formatExactPriceKes(rttAmountVal)}",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFEA580C),
+                modifier = Modifier.weight(1f)
             )
         }
 

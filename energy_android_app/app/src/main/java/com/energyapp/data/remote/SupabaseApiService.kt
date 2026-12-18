@@ -159,7 +159,18 @@ interface SupabaseApi {
     suspend fun getRecentShiftsForAttendant(
         @Query("attendant_id") attendantId: String,
         @Query("order") order: String = "opening_time.desc",
-        @Query("limit") limit: Int = 5
+        @Query("limit") limit: Int = 20
+    ): List<PumpShiftResponse>
+
+    @GET("pump_shifts")
+    suspend fun getPumpShiftById(
+        @Query("pump_shift_id") pumpShiftId: String
+    ): List<PumpShiftResponse>
+
+    @PATCH("pump_shifts")
+    suspend fun updatePumpShiftFields(
+        @Query("pump_shift_id") pumpShiftId: String,
+        @Body body: Map<String, @JvmSuppressWildcards Any?>
     ): List<PumpShiftResponse>
 
     @POST("pump_shifts")
@@ -279,6 +290,13 @@ interface SupabaseApi {
     @GET("expenses")
     suspend fun getExpenses(
         @Query("order") order: String = "created_at.desc"
+    ): List<ExpenseResponse>
+
+    @GET("expenses")
+    suspend fun getExpensesByCreator(
+        @Query("created_by") createdBy: String,
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 200
     ): List<ExpenseResponse>
 
     @POST("expenses")
@@ -513,6 +531,24 @@ interface SupabaseApi {
         @Query("order") order: String = "drop_time.desc",
         @Query("limit") limit: Int = 200
     ): List<CashDropResponse>
+
+    // ==================== Return Fuel to Tank (RTT) ====================
+    @POST("fuel_returns")
+    suspend fun createFuelReturn(@Body request: FuelReturnRequest): List<FuelReturnResponse>
+
+    @GET("fuel_returns")
+    suspend fun getFuelReturnsByAttendant(
+        @Query("attendant_id") attendantId: String,
+        @Query("order") order: String = "return_time.desc",
+        @Query("limit") limit: Int = 200
+    ): List<FuelReturnResponse>
+
+    @GET("fuel_returns")
+    suspend fun getFuelReturnsByShift(
+        @Query("pump_shift_id") pumpShiftId: String,
+        @Query("order") order: String = "return_time.desc",
+        @Query("limit") limit: Int = 100
+    ): List<FuelReturnResponse>
 }
 
 // ==================== Data Models ====================
@@ -1399,30 +1435,132 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
-    // ==================== Individual Cash Drops (Attendant -> Office) ====================
+    // ==================== Individual Cash Drops (Attendant -> Office Safe Custody) ====================
+    private fun parseCashDropsFromNotes(
+        notes: String?,
+        shiftMeta: PumpShiftResponse? = null
+    ): List<CashDropResponse> {
+        if (notes.isNullOrBlank()) return emptyList()
+        val sIdx = notes.indexOf("[CASH_DROPS]")
+        val eIdx = notes.indexOf("[/CASH_DROPS]")
+        if (sIdx < 0 || eIdx <= sIdx) return emptyList()
+        return try {
+            val raw = notes.substring(sIdx + "[CASH_DROPS]".length, eIdx).trim()
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<CashDropResponse>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    CashDropResponse(
+                        dropId = obj.optInt("drop_id", obj.optInt("dropId", -(i + 1))),
+                        dropCode = obj.optString("drop_code", obj.optString("dropCode", "")).ifBlank { null },
+                        stationId = if (obj.has("station_id") && !obj.isNull("station_id")) obj.optInt("station_id") else shiftMeta?.stationId,
+                        pumpShiftId = if (obj.has("pump_shift_id") && !obj.isNull("pump_shift_id")) obj.optInt("pump_shift_id") else shiftMeta?.pumpShiftId,
+                        attendantId = obj.optInt("attendant_id", obj.optInt("attendantId", shiftMeta?.attendantId ?: 0)),
+                        receivedByName = obj.optString("received_by_name", obj.optString("receivedByName", "Station Office")).ifBlank { "Station Office" },
+                        dropAmount = obj.optDouble("drop_amount", obj.optDouble("dropAmount", 0.0)),
+                        cashSalesAtDrop = obj.optDouble("cash_sales_at_drop", obj.optDouble("cashSalesAtDrop", 0.0)),
+                        remainingCashInHand = obj.optDouble("remaining_cash_in_hand", obj.optDouble("remainingCashInHand", 0.0)),
+                        notesBreakdown = obj.optString("notes_breakdown", obj.optString("notesBreakdown", "")).ifBlank { null },
+                        status = obj.optString("status", "confirmed").ifBlank { "confirmed" },
+                        dropTime = obj.optString("drop_time", obj.optString("dropTime", "")).ifBlank { null },
+                        createdAt = obj.optString("created_at", obj.optString("createdAt", "")).ifBlank { null }
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun cashDropListToJsonArray(items: List<CashDropResponse>): org.json.JSONArray = org.json.JSONArray().apply {
+        items.forEach { d ->
+            put(org.json.JSONObject().apply {
+                put("drop_id", d.dropId)
+                put("drop_code", d.dropCode ?: org.json.JSONObject.NULL)
+                put("station_id", d.stationId ?: org.json.JSONObject.NULL)
+                put("pump_shift_id", d.pumpShiftId ?: org.json.JSONObject.NULL)
+                put("attendant_id", d.attendantId)
+                put("received_by_name", d.receivedByName ?: "Station Office")
+                put("drop_amount", d.dropAmount)
+                put("cash_sales_at_drop", d.cashSalesAtDrop)
+                put("remaining_cash_in_hand", d.remainingCashInHand)
+                put("notes_breakdown", d.notesBreakdown ?: org.json.JSONObject.NULL)
+                put("status", d.status ?: "confirmed")
+                put("drop_time", d.dropTime ?: org.json.JSONObject.NULL)
+                put("created_at", d.createdAt ?: d.dropTime ?: org.json.JSONObject.NULL)
+            })
+        }
+    }
+
+    private fun upsertCashDropsInNotes(existingNotes: String?, items: List<CashDropResponse>): String {
+        val cleaned = (existingNotes ?: "").replace(Regex("\\[CASH_DROPS][\\s\\S]*?\\[/CASH_DROPS]\\s*"), "").trim()
+        if (items.isEmpty()) return cleaned
+        val tag = "[CASH_DROPS]${cashDropListToJsonArray(items)}[/CASH_DROPS]"
+        return if (cleaned.isNotEmpty()) "$tag\n$cleaned" else tag
+    }
+
+    private suspend fun resolveTargetShiftForAttendant(attendantId: Int, preferredShiftId: Int?, preferredPumpId: Int? = null): PumpShiftResponse? {
+        if (preferredShiftId != null && preferredShiftId > 0) {
+            val found = try { api.getPumpShiftById("eq.$preferredShiftId").firstOrNull() } catch (_: Exception) { null }
+            if (found != null) return found
+        }
+        val openShifts = try { api.getAllActiveShiftsForAttendant("eq.$attendantId") } catch (_: Exception) { emptyList() }
+        if (preferredPumpId != null && preferredPumpId > 0) {
+            openShifts.firstOrNull { it.pumpId == preferredPumpId }?.let { return it }
+        }
+        openShifts.firstOrNull()?.let { return it }
+        val recentShifts = try { api.getRecentShiftsForAttendant("eq.$attendantId", limit = 15) } catch (_: Exception) { emptyList() }
+        if (preferredPumpId != null && preferredPumpId > 0) {
+            recentShifts.firstOrNull { it.pumpId == preferredPumpId }?.let { return it }
+        }
+        return recentShifts.firstOrNull()
+    }
+
     suspend fun recordCashDrop(request: CashDropRequest): Result<CashDropResponse> = withContext(Dispatchers.IO) {
+        val fallbackItem = CashDropResponse(
+            dropId = -(System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+            dropCode = request.dropCode,
+            stationId = request.stationId,
+            pumpShiftId = request.pumpShiftId,
+            attendantId = request.attendantId,
+            receivedByName = request.receivedByName,
+            dropAmount = request.dropAmount,
+            cashSalesAtDrop = request.cashSalesAtDrop,
+            remainingCashInHand = request.remainingCashInHand,
+            notesBreakdown = request.notesBreakdown,
+            status = request.status,
+            dropTime = request.dropTime,
+            createdAt = request.dropTime
+        )
         try {
             val res = api.createCashDrop(request)
-            val created = res.firstOrNull()
-                ?: CashDropResponse(
-                    dropCode = request.dropCode,
-                    stationId = request.stationId,
-                    pumpShiftId = request.pumpShiftId,
-                    attendantId = request.attendantId,
-                    receivedByName = request.receivedByName,
-                    dropAmount = request.dropAmount,
-                    cashSalesAtDrop = request.cashSalesAtDrop,
-                    remainingCashInHand = request.remainingCashInHand,
-                    notesBreakdown = request.notesBreakdown,
-                    status = request.status,
-                    dropTime = request.dropTime
-                )
+            val created = res.firstOrNull() ?: fallbackItem
             Result.success(created)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
-            Log.e(TAG, "❌ Error recording cash drop: $msg")
+            Log.w(TAG, "⚠️ cash_drops primary insert fallback triggered: $msg")
             if (msg.contains("404") || msg.contains("PGRST205") || msg.contains("cash_drops", ignoreCase = true)) {
-                Result.failure(Exception("cash_drops table missing in DB — run 1-Click SQL in Web Dashboard -> Banking & Drops"))
+                try {
+                    val targetShift = resolveTargetShiftForAttendant(request.attendantId, request.pumpShiftId)
+                    if (targetShift != null) {
+                        val existing = parseCashDropsFromNotes(targetShift.handoverNotes, targetShift)
+                        val savedItem = fallbackItem.copy(pumpShiftId = targetShift.pumpShiftId, stationId = targetShift.stationId ?: request.stationId)
+                        val merged = listOf(savedItem) + existing.filter { it.dropCode != savedItem.dropCode }
+                        val updatedNotes = upsertCashDropsInNotes(targetShift.handoverNotes, merged)
+                        api.updatePumpShiftFields("eq.${targetShift.pumpShiftId}", mapOf("handover_notes" to updatedNotes))
+                        return@withContext Result.success(savedItem)
+                    }
+                    // Final offline-safe fallback if attendant has no shifts yet
+                    val existingLocal = parseCashDropsFromNotes("[CASH_DROPS]${preferencesManager.getLocalCashDropsJsonSync() ?: "[]"}[/CASH_DROPS]")
+                    val mergedLocal = listOf(fallbackItem) + existingLocal.filter { it.dropCode != fallbackItem.dropCode }
+                    preferencesManager.saveLocalCashDropsJsonSync(cashDropListToJsonArray(mergedLocal).toString())
+                    Result.success(fallbackItem)
+                } catch (inner: Exception) {
+                    Log.e(TAG, "❌ Cash drop fallback save failed: ${inner.message}")
+                    Result.failure(inner)
+                }
             } else {
                 Result.failure(e)
             }
@@ -1430,19 +1568,212 @@ class SupabaseApiService @Inject constructor(
     }
 
     suspend fun getCashDropsForAttendant(attendantId: Int): Result<List<CashDropResponse>> = withContext(Dispatchers.IO) {
+        val dedup = linkedMapOf<String, CashDropResponse>()
         try {
             val list = api.getCashDropsByAttendant("eq.$attendantId")
-            Result.success(list)
+            list.forEach { d ->
+                val key = d.dropCode ?: "id-${d.dropId}"
+                dedup[key] = d
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "⚠️ cash_drops table read skipped (${e.message}); loading from shift handover logs")
+        }
+
+        // Always merge any drops recorded via pump_shifts.handover_notes so zero drops are missed
+        try {
+            val recentShifts = api.getRecentShiftsForAttendant("eq.$attendantId", limit = 30)
+            recentShifts.forEach { sh ->
+                parseCashDropsFromNotes(sh.handoverNotes, sh).forEach { d ->
+                    val key = d.dropCode ?: "sh-${sh.pumpShiftId}-${d.dropTime}"
+                    if (!dedup.containsKey(key)) dedup[key] = d
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Merge any local backup drops for this attendant
+        preferencesManager.getLocalCashDropsJsonSync()?.let { raw ->
+            parseCashDropsFromNotes("[CASH_DROPS]$raw[/CASH_DROPS]")
+                .filter { it.attendantId == attendantId }
+                .forEach { d ->
+                    val key = d.dropCode ?: "loc-${d.dropTime}"
+                    if (!dedup.containsKey(key)) dedup[key] = d
+                }
+        }
+
+        Result.success(
+            dedup.values.sortedByDescending { parseIsoTimestampMs(it.dropTime ?: it.createdAt) }
+        )
+    }
+
+    // ==================== Return Fuel to Tank (RTT / Pump Testing / Excess Fueling) ====================
+    private fun parseFuelReturnsFromNotes(
+        notes: String?,
+        shiftMeta: PumpShiftResponse? = null
+    ): List<FuelReturnResponse> {
+        if (notes.isNullOrBlank()) return emptyList()
+        val sIdx = notes.indexOf("[RTT_EVENTS]")
+        val eIdx = notes.indexOf("[/RTT_EVENTS]")
+        if (sIdx < 0 || eIdx <= sIdx) return emptyList()
+        return try {
+            val raw = notes.substring(sIdx + "[RTT_EVENTS]".length, eIdx).trim()
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<FuelReturnResponse>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val liters = obj.optDouble("liters_returned", obj.optDouble("litersReturned", 0.0))
+                val price = obj.optDouble("price_per_liter", obj.optDouble("pricePerLiter", 0.0))
+                val amt = obj.optDouble("amount_value", obj.optDouble("amountValue", liters * price))
+                list.add(
+                    FuelReturnResponse(
+                        returnId = obj.optInt("return_id", obj.optInt("returnId", -(i + 1))),
+                        returnCode = obj.optString("return_code", obj.optString("returnCode", "")).ifBlank { null },
+                        stationId = if (obj.has("station_id") && !obj.isNull("station_id")) obj.optInt("station_id") else shiftMeta?.stationId,
+                        pumpId = if (obj.has("pump_id") && !obj.isNull("pump_id")) obj.optInt("pump_id") else shiftMeta?.pumpId,
+                        nozzleCode = obj.optString("nozzle_code", obj.optString("nozzleCode", "A")).ifBlank { "A" },
+                        fuelTypeId = if (obj.has("fuel_type_id") && !obj.isNull("fuel_type_id")) obj.optInt("fuel_type_id") else null,
+                        pumpShiftId = if (obj.has("pump_shift_id") && !obj.isNull("pump_shift_id")) obj.optInt("pump_shift_id") else shiftMeta?.pumpShiftId,
+                        attendantId = obj.optInt("attendant_id", obj.optInt("attendantId", shiftMeta?.attendantId ?: 0)),
+                        litersReturned = liters,
+                        pricePerLiter = price,
+                        amountValue = amt,
+                        reason = obj.optString("reason", "pump_testing").ifBlank { "pump_testing" },
+                        returnedToTank = if (obj.has("returned_to_tank")) obj.optBoolean("returned_to_tank", true) else obj.optBoolean("returnedToTank", true),
+                        deductFromPosCash = if (obj.has("deduct_from_pos_cash")) obj.optBoolean("deduct_from_pos_cash", false) else obj.optBoolean("deductFromPosCash", false),
+                        notes = obj.optString("notes", "").ifBlank { null },
+                        returnTime = obj.optString("return_time", obj.optString("returnTime", "")).ifBlank { null },
+                        createdAt = obj.optString("created_at", obj.optString("createdAt", "")).ifBlank { null }
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun fuelReturnListToJsonArray(items: List<FuelReturnResponse>): org.json.JSONArray = org.json.JSONArray().apply {
+        items.forEach { r ->
+            put(org.json.JSONObject().apply {
+                put("return_id", r.returnId)
+                put("return_code", r.returnCode ?: org.json.JSONObject.NULL)
+                put("station_id", r.stationId ?: org.json.JSONObject.NULL)
+                put("pump_id", r.pumpId ?: org.json.JSONObject.NULL)
+                put("nozzle_code", r.nozzleCode ?: "A")
+                put("fuel_type_id", r.fuelTypeId ?: org.json.JSONObject.NULL)
+                put("pump_shift_id", r.pumpShiftId ?: org.json.JSONObject.NULL)
+                put("attendant_id", r.attendantId)
+                put("liters_returned", r.litersReturned)
+                put("price_per_liter", r.pricePerLiter)
+                put("amount_value", r.amountValue)
+                put("reason", r.reason ?: "pump_testing")
+                put("returned_to_tank", r.returnedToTank)
+                put("deduct_from_pos_cash", r.deductFromPosCash)
+                put("notes", r.notes ?: org.json.JSONObject.NULL)
+                put("return_time", r.returnTime ?: org.json.JSONObject.NULL)
+                put("created_at", r.createdAt ?: r.returnTime ?: org.json.JSONObject.NULL)
+            })
+        }
+    }
+
+    private fun upsertFuelReturnsInNotes(existingNotes: String?, items: List<FuelReturnResponse>): String {
+        val cleaned = (existingNotes ?: "").replace(Regex("\\[RTT_EVENTS][\\s\\S]*?\\[/RTT_EVENTS]\\s*"), "").trim()
+        if (items.isEmpty()) return cleaned
+        val tag = "[RTT_EVENTS]${fuelReturnListToJsonArray(items)}[/RTT_EVENTS]"
+        return if (cleaned.isNotEmpty()) "$tag\n$cleaned" else tag
+    }
+
+    suspend fun recordFuelReturn(request: FuelReturnRequest): Result<FuelReturnResponse> = withContext(Dispatchers.IO) {
+        val fallbackItem = FuelReturnResponse(
+            returnId = -(System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+            returnCode = request.returnCode,
+            stationId = request.stationId,
+            pumpId = request.pumpId,
+            nozzleCode = request.nozzleCode,
+            fuelTypeId = request.fuelTypeId,
+            pumpShiftId = request.pumpShiftId,
+            attendantId = request.attendantId,
+            litersReturned = request.litersReturned,
+            pricePerLiter = request.pricePerLiter,
+            amountValue = request.amountValue,
+            reason = request.reason,
+            returnedToTank = request.returnedToTank,
+            deductFromPosCash = request.deductFromPosCash,
+            notes = request.notes,
+            returnTime = request.returnTime,
+            createdAt = request.returnTime
+        )
+        try {
+            val res = api.createFuelReturn(request)
+            Result.success(res.firstOrNull() ?: fallbackItem)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
-            if (msg.contains("404") || msg.contains("PGRST205")) {
-                Log.w(TAG, "⚠️ cash_drops table not yet provisioned; returning empty list")
-                Result.success(emptyList())
+            Log.w(TAG, "⚠️ fuel_returns primary insert fallback triggered: $msg")
+            if (msg.contains("404") || msg.contains("PGRST205") || msg.contains("fuel_returns", ignoreCase = true)) {
+                try {
+                    val targetShift = resolveTargetShiftForAttendant(
+                        attendantId = request.attendantId,
+                        preferredShiftId = request.pumpShiftId,
+                        preferredPumpId = request.pumpId
+                    )
+                    if (targetShift != null) {
+                        val existing = parseFuelReturnsFromNotes(targetShift.handoverNotes, targetShift)
+                        val savedItem = fallbackItem.copy(
+                            pumpShiftId = targetShift.pumpShiftId,
+                            stationId = targetShift.stationId ?: request.stationId
+                        )
+                        val merged = listOf(savedItem) + existing.filter { it.returnCode != savedItem.returnCode }
+                        val updatedNotes = upsertFuelReturnsInNotes(targetShift.handoverNotes, merged)
+                        api.updatePumpShiftFields("eq.${targetShift.pumpShiftId}", mapOf("handover_notes" to updatedNotes))
+                        return@withContext Result.success(savedItem)
+                    }
+                    val existingLocal = parseFuelReturnsFromNotes("[RTT_EVENTS]${preferencesManager.getLocalFuelReturnsJsonSync() ?: "[]"}[/RTT_EVENTS]")
+                    val mergedLocal = listOf(fallbackItem) + existingLocal.filter { it.returnCode != fallbackItem.returnCode }
+                    preferencesManager.saveLocalFuelReturnsJsonSync(fuelReturnListToJsonArray(mergedLocal).toString())
+                    Result.success(fallbackItem)
+                } catch (inner: Exception) {
+                    Log.e(TAG, "❌ Fuel return fallback save failed: ${inner.message}")
+                    Result.failure(inner)
+                }
             } else {
-                Log.e(TAG, "❌ Error loading cash drops: $msg")
                 Result.failure(e)
             }
         }
+    }
+
+    suspend fun getFuelReturnsForAttendant(attendantId: Int): Result<List<FuelReturnResponse>> = withContext(Dispatchers.IO) {
+        val dedup = linkedMapOf<String, FuelReturnResponse>()
+        try {
+            api.getFuelReturnsByAttendant("eq.$attendantId").forEach { r ->
+                val key = r.returnCode ?: "id-${r.returnId}"
+                dedup[key] = r
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val recentShifts = api.getRecentShiftsForAttendant("eq.$attendantId", limit = 30)
+            recentShifts.forEach { sh ->
+                parseFuelReturnsFromNotes(sh.handoverNotes, sh).forEach { r ->
+                    val key = r.returnCode ?: "sh-${sh.pumpShiftId}-${r.returnTime}"
+                    if (!dedup.containsKey(key)) dedup[key] = r
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        preferencesManager.getLocalFuelReturnsJsonSync()?.let { raw ->
+            parseFuelReturnsFromNotes("[RTT_EVENTS]$raw[/RTT_EVENTS]")
+                .filter { it.attendantId == attendantId }
+                .forEach { r ->
+                    val key = r.returnCode ?: "loc-${r.returnTime}"
+                    if (!dedup.containsKey(key)) dedup[key] = r
+                }
+        }
+
+        Result.success(
+            dedup.values.sortedByDescending { parseIsoTimestampMs(it.returnTime ?: it.createdAt) }
+        )
     }
 
     private fun parseIsoTimestampMs(raw: String?): Long {
@@ -1722,8 +2053,42 @@ class SupabaseApiService @Inject constructor(
                 preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
                 fallbackTotal = shift.openingReading
             )
-            val autoCloseMeter = kotlin.math.round((shift.openingReading + cleanPosLiters) * 100.0) / 100.0
-            val autoCloseNozzle1 = kotlin.math.round((openNozzle1 + cleanPosLiters) * 100.0) / 100.0
+
+            // Auto-pull Return Fuel (RTT / Pump Testing / Excess Fueling) logged during this shift
+            val allReturnsForAttendant = getFuelReturnsForAttendant(shift.attendantId).getOrNull() ?: emptyList()
+            val shiftReturns = allReturnsForAttendant.filter { r ->
+                val matchesShift = r.pumpShiftId == shift.pumpShiftId
+                val matchesPumpAfterOpen = r.pumpShiftId == null &&
+                    (r.pumpId == null || r.pumpId == shift.pumpId) &&
+                    (openMs <= 0L || parseIsoTimestampMs(r.returnTime ?: r.createdAt) >= openMs)
+                matchesShift || matchesPumpAfterOpen
+            }
+            val rttLitersSum = shiftReturns.sumOf { it.litersReturned }
+            val rttReturnTankSum = shiftReturns.filter { it.returnedToTank }.sumOf { it.litersReturned }
+            val rttAmountSum = shiftReturns.sumOf {
+                if (it.amountValue > 0.0) it.amountValue
+                else it.litersReturned * (it.pricePerLiter.takeIf { p -> p > 0.0 } ?: resolvedFuelPrice)
+            }
+
+            // Auto-pull Petty Cash Expenses logged by this attendant during this shift
+            val attendantExpensesList = try {
+                api.getExpensesByCreator("eq.${shift.attendantId}")
+            } catch (_: Exception) {
+                emptyList()
+            }.filter { ex ->
+                !ex.status.equals("rejected", ignoreCase = true) &&
+                    (stationId <= 0 || ex.stationId == null || ex.stationId == stationId) &&
+                    (openMs <= 0L || parseIsoTimestampMs(ex.createdAt ?: ex.expenseDate) >= openMs)
+            }
+            val attExpensesSum = attendantExpensesList.sumOf { it.amount }
+            val attExpensesDetail = attendantExpensesList
+                .filter { it.amount > 0.0 }
+                .joinToString(" + ") {
+                    "${it.description.take(18)} (${String.format(Locale.US, "%,.0f", it.amount)})"
+                }
+
+            val autoCloseMeter = kotlin.math.round((shift.openingReading + cleanPosLiters + rttLitersSum) * 100.0) / 100.0
+            val autoCloseNozzle1 = kotlin.math.round((openNozzle1 + cleanPosLiters + rttLitersSum) * 100.0) / 100.0
             val autoCloseNozzle2 = kotlin.math.round(openNozzle2 * 100.0) / 100.0
             val openDip = shift.openingDipstickReading ?: 0.0
             val expectedCloseDip = if (openDip > 0.0 || midShiftRefillSum > 0.0) {
@@ -1746,7 +2111,12 @@ class SupabaseApiService @Inject constructor(
                     expectedClosingDipLiters = expectedCloseDip,
                     midShiftRefillsLiters = kotlin.math.round(midShiftRefillSum * 100.0) / 100.0,
                     latestMidShiftRefillCode = latestRefillCode,
-                    exactFuelPrice = resolvedFuelPrice
+                    exactFuelPrice = resolvedFuelPrice,
+                    rttLiters = kotlin.math.round(rttLitersSum * 1000.0) / 1000.0,
+                    rttReturnToTankLiters = kotlin.math.round(rttReturnTankSum * 1000.0) / 1000.0,
+                    rttAmount = kotlin.math.round(rttAmountSum * 100.0) / 100.0,
+                    attendantExpensesTotal = kotlin.math.round(attExpensesSum * 100.0) / 100.0,
+                    attendantExpensesDetail = attExpensesDetail
                 )
             )
         } catch (e: Exception) {
@@ -1864,6 +2234,16 @@ class SupabaseApiService @Inject constructor(
             Result.success(expenses)
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching expenses: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getExpensesForAttendant(attendantId: Int): Result<List<ExpenseResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val expenses = api.getExpensesByCreator("eq.$attendantId")
+            Result.success(expenses)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error fetching attendant expenses: ${e.message}")
             Result.failure(e)
         }
     }

@@ -113,6 +113,20 @@ class PreferencesManager @Inject constructor(
     // Multi-Tenant Schema Support (Isolated PostgreSQL Schemas inside same Supabase)
     fun getDbSchemaSync(): String = cachedDbSchema
 
+    fun getLocalCashDropsJsonSync(): String? =
+        syncPrefs.getString("local_cash_drops_$cachedDbSchema", null)
+
+    fun saveLocalCashDropsJsonSync(json: String) {
+        syncPrefs.edit().putString("local_cash_drops_$cachedDbSchema", json).apply()
+    }
+
+    fun getLocalFuelReturnsJsonSync(): String? =
+        syncPrefs.getString("local_fuel_returns_$cachedDbSchema", null)
+
+    fun saveLocalFuelReturnsJsonSync(json: String) {
+        syncPrefs.edit().putString("local_fuel_returns_$cachedDbSchema", json).apply()
+    }
+
     val dbSchema: Flow<String> = dataStore.data.map { preferences ->
         sanitizeSchema(preferences[DB_SCHEMA_KEY] ?: cachedDbSchema)
     }

@@ -415,6 +415,8 @@ data class ExpenseResponse(
     val dueDate: String? = null,
     @SerializedName("status")
     val status: String = "pending",
+    @SerializedName("created_by")
+    val createdBy: Int? = null,
     @SerializedName("created_at")
     val createdAt: String? = null,
     @SerializedName("notes")
@@ -596,7 +598,83 @@ data class CloseShiftBaseline(
     val expectedClosingDipLiters: Double = 0.0,
     val midShiftRefillsLiters: Double = 0.0,
     val latestMidShiftRefillCode: String? = null,
-    val exactFuelPrice: Double = 0.0
+    val exactFuelPrice: Double = 0.0,
+    val rttLiters: Double = 0.0,
+    val rttReturnToTankLiters: Double = 0.0,
+    val rttAmount: Double = 0.0,
+    val attendantExpensesTotal: Double = 0.0,
+    val attendantExpensesDetail: String = ""
+)
+
+// ==================== Return Fuel to Tank (RTT / Pump Test / Excess) ====================
+data class FuelReturnRequest(
+    @SerializedName("return_code")
+    val returnCode: String,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("pump_id")
+    val pumpId: Int? = null,
+    @SerializedName("nozzle_code")
+    val nozzleCode: String = "A",
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int? = null,
+    @SerializedName("pump_shift_id")
+    val pumpShiftId: Int? = null,
+    @SerializedName("attendant_id")
+    val attendantId: Int,
+    @SerializedName("liters_returned")
+    val litersReturned: Double,
+    @SerializedName("price_per_liter")
+    val pricePerLiter: Double,
+    @SerializedName("amount_value")
+    val amountValue: Double,
+    @SerializedName("reason")
+    val reason: String = "pump_testing",
+    @SerializedName("returned_to_tank")
+    val returnedToTank: Boolean = true,
+    @SerializedName("deduct_from_pos_cash")
+    val deductFromPosCash: Boolean = false,
+    @SerializedName("notes")
+    val notes: String? = null,
+    @SerializedName("return_time")
+    val returnTime: String? = null
+)
+
+data class FuelReturnResponse(
+    @SerializedName("return_id")
+    val returnId: Int = 0,
+    @SerializedName("return_code")
+    val returnCode: String? = null,
+    @SerializedName("station_id")
+    val stationId: Int? = null,
+    @SerializedName("pump_id")
+    val pumpId: Int? = null,
+    @SerializedName("nozzle_code")
+    val nozzleCode: String? = "A",
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int? = null,
+    @SerializedName("pump_shift_id")
+    val pumpShiftId: Int? = null,
+    @SerializedName("attendant_id")
+    val attendantId: Int = 0,
+    @SerializedName("liters_returned")
+    val litersReturned: Double = 0.0,
+    @SerializedName("price_per_liter")
+    val pricePerLiter: Double = 0.0,
+    @SerializedName("amount_value")
+    val amountValue: Double = 0.0,
+    @SerializedName("reason")
+    val reason: String? = "pump_testing",
+    @SerializedName("returned_to_tank")
+    val returnedToTank: Boolean = true,
+    @SerializedName("deduct_from_pos_cash")
+    val deductFromPosCash: Boolean = false,
+    @SerializedName("notes")
+    val notes: String? = null,
+    @SerializedName("return_time")
+    val returnTime: String? = null,
+    @SerializedName("created_at")
+    val createdAt: String? = null
 )
 
 // ==================== Individual Cash Drops (Attendant -> Office) ====================
