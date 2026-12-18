@@ -485,12 +485,21 @@ export function mergeClosingHandoverNotes(
   shiftSummary?: AttendantShiftSummaryRecord | null
 ): string | null {
   const openBlockMatch = existingNotes?.match(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]/)
+  const cashDropsMatch = existingNotes?.match(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]/)
+  const rttEventsMatch = existingNotes?.match(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]/)
   const closeBlock = closeAudit ? `${CLOSE_AUDIT_START}${JSON.stringify(closeAudit)}${CLOSE_AUDIT_END}` : null
   const summaryBlock = shiftSummary
     ? `${SHIFT_SUMMARY_START}${JSON.stringify(shiftSummary)}${SHIFT_SUMMARY_END}`
     : null
   const cleanClosing = closingNotes.trim()
-  const parts = [openBlockMatch?.[0], closeBlock, summaryBlock, cleanClosing].filter(Boolean) as string[]
+  const parts = [
+    openBlockMatch?.[0],
+    closeBlock,
+    summaryBlock,
+    cashDropsMatch?.[0],
+    rttEventsMatch?.[0],
+    cleanClosing,
+  ].filter(Boolean) as string[]
   return parts.length > 0 ? parts.join("\n") : null
 }
 
@@ -548,6 +557,8 @@ export function stripOpeningAuditTag(notes: string | null | undefined): string {
     .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/g, "")
     .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/g, "")
     .replace(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]\s*/g, "")
+    .replace(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]\s*/g, "")
+    .replace(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]\s*/g, "")
     .trim()
 }
 

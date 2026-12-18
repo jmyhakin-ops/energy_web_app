@@ -25,15 +25,18 @@ import {
   FileText,
   Lock,
   Unlock,
+  RotateCcw,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
+import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { fmtShort } from "@/components/dashboard/ultra-charts"
 import { toast } from "@/components/ui/toast"
-import { formatCurrency, formatDateTime } from "@/lib/utils"
+import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { DipReadingRow, TankRefillRow, TankSaleRow } from "@/lib/shift-intelligence"
 import { loadUndergroundTanks, resolveTankForPump, appendTankTagToNotes, type UndergroundTank } from "@/lib/underground-tanks"
+import { fetchFuelReturns, insertFuelReturn, type FuelReturnRecord } from "@/lib/fuel-returns"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { loadCreditorC2BSettings, saveCreditorC2BSettings } from "@/lib/creditor-c2b-settings"
 import {
@@ -215,6 +218,15 @@ export default function ShiftsPage() {
   // Modal states
   const [showStartModal, setShowStartModal] = useState(false)
   const [showEndModal, setShowEndModal] = useState(false)
+  const [showRttModal, setShowRttModal] = useState(false)
+  const [fuelReturns, setFuelReturns] = useState<FuelReturnRecord[]>([])
+  const [rttShiftId, setRttShiftId] = useState<number>(0)
+  const [rttNozzle, setRttNozzle] = useState<"A" | "B">("A")
+  const [rttLitersInput, setRttLitersInput] = useState("")
+  const [rttReason, setRttReason] = useState("pump_testing")
+  const [rttBackToTank, setRttBackToTank] = useState(true)
+  const [rttNotes, setRttNotes] = useState("")
+  const [savingRtt, setSavingRtt] = useState(false)
   const [selectedShift, setSelectedShift] = useState<PumpShift | null>(null)
   const [inspectShift, setInspectShift] = useState<PumpShift | null>(null)
   const [autoLockOnClose, setAutoLockOnClose] = useState(true)
@@ -287,6 +299,8 @@ export default function ShiftsPage() {
       setDipReadings((dipRes.data || []) as DipReadingRow[])
       setRefills((refRes.data || []) as TankRefillRow[])
       setTankSales((tankSalesRes.data || []) as TankSaleRow[])
+      const rttList = await fetchFuelReturns({ limit: 250 })
+      setFuelReturns(rttList)
 
       const loadedTanks = await loadUndergroundTanks({
         stations: stData.map((s) => ({ station_id: s.station_id, station_name: s.station_name })),
@@ -831,6 +845,20 @@ export default function ShiftsPage() {
 
               <Button variant="outline" size="sm" onClick={handleRefresh} loading={refreshing}>
                 <RefreshCw className="w-3.5 h-3.5" />
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const firstOpen = pumpShifts.find((ps) => !ps.is_closed)
+                  if (firstOpen) setRttShiftId(firstOpen.pump_shift_id)
+                  setShowRttModal(true)
+                }}
+                className="border-orange-200 bg-orange-50/70 text-orange-800 hover:bg-orange-100"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Return Fuel (RTT)
+                {fuelReturns.length > 0 ? ` (${fuelReturns.length})` : ""}
               </Button>
 
               <Button variant="aurora" size="sm" onClick={() => setShowStartModal(true)}>
@@ -1472,6 +1500,194 @@ export default function ShiftsPage() {
 
       {/* Handover Audit Slip Modal */}
       {inspectShift && <ShiftDetailsModal shift={inspectShift} onClose={() => setInspectShift(null)} />}
+
+      {/* Return Fuel (RTT / Pump Testing / Excess Fueling) Modal */}
+      {showRttModal && (
+        <UltraModalShell
+          open
+          onClose={() => setShowRttModal(false)}
+          maxWidth="max-w-xl"
+          gradient="linear-gradient(135deg, #071b45 0%, #c2410c 55%, #ea580c 100%)"
+          icon={<RotateCcw className="w-6 h-6 text-white" />}
+          title="Return Fuel to Tank (RTT &amp; Pump Testing)"
+          subtitle="Record forward-meter calibration tests or excess fueling so Close Shift &amp; Tank Dips stay 100% exact"
+        >
+          <div className="p-5 space-y-4 bg-[#f8faff]">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                const activeSh =
+                  pumpShifts.find((s) => s.pump_shift_id === rttShiftId) ||
+                  pumpShifts.find((s) => !s.is_closed)
+                if (!activeSh) {
+                  toast.error("No Active Shift", "Select or open a pump shift first")
+                  return
+                }
+                const ltrs = parseFloat(rttLitersInput) || 0
+                if (ltrs <= 0) {
+                  toast.error("Invalid Volume", "Enter liters returned (> 0)")
+                  return
+                }
+                const unitPrice = Number(
+                  activeSh.fuel_price_per_liter || activeSh.pump?.fuel_type?.price_per_liter || 0
+                )
+                setSavingRtt(true)
+                try {
+                  const created = await insertFuelReturn({
+                    stationId: activeSh.station_id,
+                    pumpId: activeSh.pump_id,
+                    nozzleCode: rttNozzle,
+                    fuelTypeId: activeSh.pump?.fuel_type_id || activeSh.pump?.fuel_type?.fuel_type_id || null,
+                    pumpShiftId: activeSh.pump_shift_id,
+                    attendantId: activeSh.attendant_id,
+                    litersReturned: ltrs,
+                    pricePerLiter: unitPrice,
+                    reason: rttReason,
+                    returnedToTank: rttBackToTank,
+                    notes: rttNotes.trim() || null,
+                  })
+                  toast.success(
+                    "Return Fuel Recorded",
+                    `${created.return_code}: ${ltrs} L (${formatCurrency(ltrs * unitPrice)}) linked to Shift #${activeSh.pump_shift_id}`
+                  )
+                  setRttLitersInput("")
+                  setRttNotes("")
+                  await fetchData()
+                } catch (err) {
+                  toast.error("Save Failed", getErrorMessage(err))
+                } finally {
+                  setSavingRtt(false)
+                }
+              }}
+              className="space-y-3 bg-white p-4 rounded-2xl border border-orange-200"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">
+                    Active Pump Shift *
+                  </label>
+                  <select
+                    value={rttShiftId}
+                    onChange={(e) => setRttShiftId(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold"
+                  >
+                    {pumpShifts
+                      .filter((s) => !s.is_closed)
+                      .map((s) => (
+                        <option key={s.pump_shift_id} value={s.pump_shift_id}>
+                          #{s.pump_shift_id} · {s.attendant?.full_name || "Staff"} ({s.pump?.pump_name || "Pump"})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">Nozzle &amp; Reason</label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={rttNozzle}
+                      onChange={(e) => setRttNozzle(e.target.value as "A" | "B")}
+                      className="w-24 px-2 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold"
+                    >
+                      <option value="A">Nozzle A</option>
+                      <option value="B">Nozzle B</option>
+                    </select>
+                    <select
+                      value={rttReason}
+                      onChange={(e) => setRttReason(e.target.value)}
+                      className="flex-1 px-2.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold"
+                    >
+                      <option value="pump_testing">Pump Test (20L Can)</option>
+                      <option value="excess_fueling">Excess Fueling</option>
+                      <option value="customer_cancelled">Customer Cancelled</option>
+                      <option value="nozzle_flush">Nozzle / Air Flush</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-orange-800 mb-1">
+                    Returned Liters (L) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.1"
+                    value={rttLitersInput}
+                    onChange={(e) => setRttLitersInput(e.target.value)}
+                    placeholder="e.g. 20"
+                    className="w-full px-3 py-2 border border-orange-200 rounded-xl text-sm font-black font-mono"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">
+                    Supervisor / Test Notes
+                  </label>
+                  <input
+                    type="text"
+                    value={rttNotes}
+                    onChange={(e) => setRttNotes(e.target.value)}
+                    placeholder="e.g. 20L calibration test poured back"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rttBackToTank}
+                    onChange={(e) => setRttBackToTank(e.target.checked)}
+                    className="rounded border-emerald-400"
+                  />
+                  Poured back into underground tank (+Close Dip stock)
+                </label>
+                <Button
+                  type="submit"
+                  disabled={savingRtt}
+                  className="rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold"
+                >
+                  {savingRtt ? "Saving..." : "Record Return Fuel (RTT)"}
+                </Button>
+              </div>
+            </form>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+              <p className="text-xs font-black text-slate-800">
+                Recent Return Fuel Logs ({fuelReturns.length})
+              </p>
+              {fuelReturns.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No RTT events logged yet from Web or Attendant Mobile App.
+                </p>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 text-xs">
+                  {fuelReturns.slice(0, 20).map((ret) => (
+                    <div key={ret.return_code || ret.return_id} className="py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-slate-900">
+                          {ret.return_code} · {ret.reason.replace(/_/g, " ")} (Nozzle {ret.nozzle_code})
+                        </p>
+                        <p className="text-[10.5px] text-slate-500">
+                          Shift #{ret.pump_shift_id || "-"} · {formatDateTime(ret.return_time || ret.created_at)}
+                          {ret.returned_to_tank ? " · Back to Tank" : ""}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono">
+                        <p className="font-black text-orange-700">{Number(ret.liters_returned).toFixed(2)} L</p>
+                        <p className="text-[10.5px] text-slate-600">{formatCurrency(ret.amount_value)}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </UltraModalShell>
+      )}
     </DashboardLayout>
   )
 }

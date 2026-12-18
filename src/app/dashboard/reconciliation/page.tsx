@@ -812,10 +812,10 @@ export default function SuperReconciliationPage() {
           <UltraHeroCard
             variant="cyan"
             icon={<Landmark className="w-4 h-4" />}
-            label="Dropped & Banked"
+            label="Office Cash Banked"
             value={formatCurrency(cashBankSummary.totalDepositedToBank)}
-            sublabel={`Drops ${formatCurrency(cashBankSummary.cashDropsTotal)}`}
-            badge="TREASURY"
+            sublabel={`Attendant Safe Drops: ${formatCurrency(cashBankSummary.cashDropsTotal)}`}
+            badge="BANK SLIPS"
             trendSeries={dailyReconcileChart.map((d) => d.Banked)}
           />
           <UltraHeroCard

@@ -76,6 +76,7 @@ import {
   appendTankTagToNotes,
 } from "@/lib/underground-tanks"
 import { supabase } from "@/lib/supabase"
+import { fetchFuelReturns } from "@/lib/fuel-returns"
 import {
   openPrintableCloseShiftReport,
   printShiftAuditFromRecord,
@@ -1315,6 +1316,8 @@ export function EndShiftModal({
   const [rttPriceText, setRttPriceText] = useState(
     String(shift.fuel_price_per_liter || shift.pump?.fuel_type?.price_per_liter || 0)
   )
+  const [rttTankReturnLiters, setRttTankReturnLiters] = useState(0)
+  const [rttEventsCount, setRttEventsCount] = useState(0)
   const [closingDipText, setClosingDipText] = useState("")
   const [closingFloatText, setClosingFloatText] = useState(String(shift.opening_cash_float || 0))
 
@@ -1414,7 +1417,7 @@ export function EndShiftModal({
         )
         const primaryFuelTypeId = shift.pump?.fuel_type_id || shift.pump?.fuel_type?.fuel_type_id || null
 
-        const [salesByShiftRes, orphanSalesRes, refillsRes, lubesRes, gasesRes, expensesRes, c2bRes] = await Promise.all([
+        const [salesByShiftRes, orphanSalesRes, refillsRes, lubesRes, gasesRes, expensesRes, c2bRes, rawFuelReturns] = await Promise.all([
           supabase
             .from("sales")
             .select(
@@ -1449,14 +1452,19 @@ export function EndShiftModal({
             .gte("created_at", earliestStart),
           supabase
             .from("expenses")
-            .select("expense_id, amount, description, category, created_by, created_at")
-            .eq("station_id", shift.station_id)
+            .select("expense_id, amount, description, category, created_by, status, created_at")
+            .or(`station_id.eq.${shift.station_id},created_by.eq.${shift.attendant_id}`)
             .gte("created_at", earliestStart),
           supabase
             .from("c2b_transactions")
             .select("amount, is_linked, station_id, transaction_time")
             .eq("is_linked", false)
             .gte("transaction_time", earliestStart),
+          fetchFuelReturns({
+            stationId: shift.station_id,
+            attendantId: shift.attendant_id,
+            limit: 200,
+          }),
         ])
 
         const seenSaleIds = new Set<number>()
@@ -1589,7 +1597,9 @@ export function EndShiftModal({
           })
           .reduce((sum, g) => sum + g.amount, 0)
 
-        const allExpRows = (expensesRes.data || []) as Array<Record<string, unknown>>
+        const allExpRows = ((expensesRes.data || []) as Array<Record<string, unknown>>).filter(
+          (e) => String(e.status || "").toLowerCase() !== "rejected"
+        )
         const attExpRows = allExpRows.filter((e) => Number(e.created_by || 0) === shift.attendant_id)
         const otherStationExp = allExpRows.filter((e) => Number(e.created_by || 0) !== shift.attendant_id)
         const attExpTotal = attExpRows.reduce((s, e) => s + Number(e.amount || 0), 0)
@@ -1604,6 +1614,27 @@ export function EndShiftModal({
           .join(" + ")
         setStationExpenseHint({ total: otherExpTotal, detail: otherExpDetail })
 
+        const earliestMs = new Date(earliestStart).getTime()
+        const siblingSet = new Set(siblingIds)
+        const shiftRttEvents = rawFuelReturns.filter((r) => {
+          if (r.pump_shift_id && siblingSet.has(Number(r.pump_shift_id))) return true
+          if (!r.pump_shift_id && Number(r.attendant_id) === shift.attendant_id) {
+            const retMs = new Date(r.return_time || r.created_at).getTime()
+            return Number.isFinite(retMs) && retMs >= earliestMs
+          }
+          return false
+        })
+        const rttSumLiters = shiftRttEvents.reduce((s, r) => s + Number(r.liters_returned || 0), 0)
+        const rttBackTankLiters = shiftRttEvents
+          .filter((r) => r.returned_to_tank !== false)
+          .reduce((s, r) => s + Number(r.liters_returned || 0), 0)
+        const rttWeightedPrice =
+          rttSumLiters > 0
+            ? shiftRttEvents.reduce((s, r) => s + Number(r.amount_value || r.liters_returned * r.price_per_liter || 0), 0) /
+              rttSumLiters
+            : 0
+        setRttEventsCount(shiftRttEvents.length)
+
         const unlinkedStationC2b = (c2bRes.data || []).filter(
           (c) => !c.station_id || c.station_id === shift.station_id
         )
@@ -1616,22 +1647,34 @@ export function EndShiftModal({
         if (!telemetrySeeded || forceReseed) {
           setLubesLines(dbLubes)
           setGasesLines(dbGases)
+          if (rttSumLiters > 0 || forceReseed) {
+            setRttLitersText(String(Number(rttSumLiters.toFixed(3))))
+            setRttTankReturnLiters(Number(rttBackTankLiters.toFixed(3)))
+            if (rttWeightedPrice > 0) {
+              setRttPriceText(String(Number(rttWeightedPrice.toFixed(2))))
+            }
+          }
           setNozzleDrafts((prev) =>
             prev.map((row) => {
               if (row.nozzleNumber !== 1 || row.isSplit) return row
               const pLiters = byShift[row.pumpShiftId]?.liters || 0
-              if (pLiters <= 0) return row
+              const rttHere = row.pumpShiftId === shift.pump_shift_id ? rttSumLiters : 0
+              const totalAutoLiters = pLiters + rttHere
+              if (totalAutoLiters <= 0) return row
               const startVal = parseFloat(row.startMeterText) || 0
               const currentStop = parseFloat(row.stopMeterText) || 0
               if (forceReseed || Math.abs(currentStop - startVal) < 0.0001) {
-                return { ...row, stopMeterText: String(Number((startVal + pLiters).toFixed(3))) }
+                return { ...row, stopMeterText: String(Number((startVal + totalAutoLiters).toFixed(3))) }
               }
               return row
             })
           )
           if ((shift.opening_dipstick_reading || 0) > 0) {
             const primaryPosLiters = byShift[shift.pump_shift_id]?.liters || 0
-            const expectedDip = Math.max(0, (shift.opening_dipstick_reading || 0) + refillSum - primaryPosLiters)
+            const expectedDip = Math.max(
+              0,
+              (shift.opening_dipstick_reading || 0) + refillSum - primaryPosLiters + rttBackTankLiters
+            )
             setClosingDipText((prev) =>
               forceReseed || prev === "" ? String(Number(expectedDip.toFixed(2))) : prev
             )
@@ -1741,6 +1784,7 @@ export function EndShiftModal({
   const rttLiters = parseFloat(rttLitersText) || 0
   const rttPrice = parseFloat(rttPriceText) || 0
   const rttAmount = Number((rttLiters * rttPrice).toFixed(2))
+  const effectiveRttTankReturn = rttTankReturnLiters > 0 ? Math.min(rttLiters, rttTankReturnLiters) : rttLiters
 
   const grossTotalSales = Number((fuelTotal + lubesTotal + gasesTotal).toFixed(2))
   const expectedTotalSales = Math.max(0, Number((grossTotalSales - rttAmount).toFixed(2)))
@@ -1769,7 +1813,10 @@ export function EndShiftModal({
   const primaryLitersSold = primaryNozzle?.totalLiters || 0
   const expectedClosingDip =
     (shift.opening_dipstick_reading || 0) > 0 || midShiftRefillsLiters > 0
-      ? Math.max(0, Number(((shift.opening_dipstick_reading || 0) + midShiftRefillsLiters - primaryLitersSold).toFixed(2)))
+      ? Math.max(
+          0,
+          Number(((shift.opening_dipstick_reading || 0) + midShiftRefillsLiters - primaryLitersSold + effectiveRttTankReturn).toFixed(2))
+        )
       : 0
   const hasDipComparison =
     physicalClosingDip > 0 && ((shift.opening_dipstick_reading || 0) > 0 || midShiftRefillsLiters > 0)
@@ -2426,6 +2473,11 @@ export function EndShiftModal({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
                 <Truck className="w-4 h-4 text-orange-600" /> 3. RTT (Return To Tank) &amp; Tank Dipstick
+                {rttEventsCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200 text-[9.5px] font-extrabold">
+                    {rttEventsCount} Mobile RTT Loaded
+                  </span>
+                )}
               </h3>
               {hasDipComparison && (
                 <span

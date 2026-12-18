@@ -409,6 +409,65 @@ function writeLocalStore<T>(prefix: string, rows: T[]): void {
 
 const LOCAL_DROPS_PREFIX = "alpha_energy_cash_drops_v1_"
 const LOCAL_DEPOSITS_PREFIX = "alpha_energy_bank_deposits_v1_"
+const CASH_DROPS_TAG_OPEN = "[CASH_DROPS]"
+const CASH_DROPS_TAG_CLOSE = "[/CASH_DROPS]"
+
+export function parseCashDropsFromHandoverNotes(
+  notes: string | null | undefined,
+  shiftMeta?: { pump_shift_id?: number; station_id?: number | null; attendant_id?: number }
+): CashDropRecord[] {
+  if (!notes) return []
+  const sIdx = notes.indexOf(CASH_DROPS_TAG_OPEN)
+  const eIdx = notes.indexOf(CASH_DROPS_TAG_CLOSE)
+  if (sIdx === -1 || eIdx <= sIdx) return []
+  try {
+    const raw = notes.slice(sIdx + CASH_DROPS_TAG_OPEN.length, eIdx).trim()
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.map((item, idx) => ({
+      drop_id: Number(item.drop_id ?? item.dropId ?? -(idx + 1)),
+      drop_code: (item.drop_code ?? item.dropCode ?? null) as string | null,
+      station_id: (item.station_id ?? item.stationId ?? shiftMeta?.station_id ?? null) as number | null,
+      pump_shift_id: (item.pump_shift_id ?? item.pumpShiftId ?? shiftMeta?.pump_shift_id ?? null) as number | null,
+      attendant_id: Number(item.attendant_id ?? item.attendantId ?? shiftMeta?.attendant_id ?? 0),
+      received_by_id: (item.received_by_id ?? null) as number | null,
+      received_by_name: (item.received_by_name ?? item.receivedByName ?? "Station Office") as string | null,
+      drop_amount: Number(item.drop_amount ?? item.dropAmount ?? 0),
+      cash_sales_at_drop: Number(item.cash_sales_at_drop ?? item.cashSalesAtDrop ?? 0),
+      remaining_cash_in_hand: Number(item.remaining_cash_in_hand ?? item.remainingCashInHand ?? 0),
+      notes_breakdown: (item.notes_breakdown ?? item.notesBreakdown ?? null) as string | null,
+      status: String(item.status ?? "confirmed"),
+      bank_deposit_id: (item.bank_deposit_id ?? item.bankDepositId ?? null) as number | null,
+      drop_time: String(item.drop_time ?? item.dropTime ?? item.created_at ?? new Date().toISOString()),
+      created_at: String(item.created_at ?? item.createdAt ?? item.drop_time ?? new Date().toISOString()),
+    }))
+  } catch {
+    return []
+  }
+}
+
+export function upsertCashDropsTagInNotes(existingNotes: string | null | undefined, drops: CashDropRecord[]): string {
+  const withoutTag = (existingNotes || "").replace(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]\s*/g, "").trim()
+  if (drops.length === 0) return withoutTag
+  const compact = drops.map((d) => ({
+    drop_id: d.drop_id,
+    drop_code: d.drop_code,
+    station_id: d.station_id,
+    pump_shift_id: d.pump_shift_id,
+    attendant_id: d.attendant_id,
+    received_by_name: d.received_by_name,
+    drop_amount: d.drop_amount,
+    cash_sales_at_drop: d.cash_sales_at_drop,
+    remaining_cash_in_hand: d.remaining_cash_in_hand,
+    notes_breakdown: d.notes_breakdown,
+    status: d.status,
+    bank_deposit_id: d.bank_deposit_id,
+    drop_time: d.drop_time,
+    created_at: d.created_at,
+  }))
+  const tag = `${CASH_DROPS_TAG_OPEN}${JSON.stringify(compact)}${CASH_DROPS_TAG_CLOSE}`
+  return withoutTag ? `${tag}\n${withoutTag}` : tag
+}
 
 export function generateDropCode(): string {
   const now = new Date()
@@ -431,6 +490,51 @@ export async function fetchCashDrops(options?: {
   limit?: number
 }): Promise<{ drops: CashDropRecord[]; tableMissing: boolean }> {
   if (!isSupabaseConfigured() || !supabase) return { drops: [], tableMissing: false }
+
+  const dedup = new Map<string, CashDropRecord>()
+  const addRow = (row: CashDropRecord) => {
+    const key = row.drop_code || `id-${row.drop_id}`
+    if (!dedup.has(key)) dedup.set(key, row)
+  }
+
+  // Also fetch any [CASH_DROPS] embedded in pump_shifts.handover_notes (works seamlessly when cash_drops table isn't created yet)
+  const loadEmbeddedShiftDrops = async (): Promise<CashDropRecord[]> => {
+    if (!supabase) return []
+    try {
+      let sq = supabase
+        .from("pump_shifts")
+        .select("pump_shift_id, station_id, attendant_id, handover_notes, attendant:users_new(full_name, username), station:stations(station_name, station_code)")
+        .ilike("handover_notes", "%[CASH_DROPS]%")
+        .order("opening_time", { ascending: false })
+        .limit(400)
+      if (options?.stationId) sq = sq.eq("station_id", options.stationId)
+      if (options?.attendantId) sq = sq.eq("attendant_id", options.attendantId)
+      if (options?.pumpShiftId) sq = sq.eq("pump_shift_id", options.pumpShiftId)
+      const sRes = await sq
+      if (sRes.error || !sRes.data) return []
+      const out: CashDropRecord[] = []
+      ;(sRes.data as Array<Record<string, unknown>>).forEach((sh) => {
+        const attObj = Array.isArray(sh.attendant) ? sh.attendant[0] : sh.attendant
+        const stObj = Array.isArray(sh.station) ? sh.station[0] : sh.station
+        const list = parseCashDropsFromHandoverNotes(sh.handover_notes as string | null, {
+          pump_shift_id: Number(sh.pump_shift_id),
+          station_id: sh.station_id ? Number(sh.station_id) : null,
+          attendant_id: Number(sh.attendant_id || 0),
+        })
+        list.forEach((d) => {
+          out.push({
+            ...d,
+            attendant: (attObj as CashDropRecord["attendant"]) || d.attendant,
+            station: (stObj as CashDropRecord["station"]) || d.station,
+          })
+        })
+      })
+      return out
+    } catch {
+      return []
+    }
+  }
+
   try {
     let query = supabase
       .from("cash_drops")
@@ -442,14 +546,21 @@ export async function fetchCashDrops(options?: {
     if (options?.attendantId) query = query.eq("attendant_id", options.attendantId)
     if (options?.pumpShiftId) query = query.eq("pump_shift_id", options.pumpShiftId)
 
-    const res = await query
+    const [res, shiftEmbedded] = await Promise.all([query, loadEmbeddedShiftDrops()])
     if (res.error) {
       if (isMissingTableError(res.error)) {
         let localRows = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
         if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
         if (options?.attendantId) localRows = localRows.filter((r) => r.attendant_id === options.attendantId)
         if (options?.pumpShiftId) localRows = localRows.filter((r) => r.pump_shift_id === options.pumpShiftId)
-        return { drops: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+        shiftEmbedded.forEach(addRow)
+        localRows.forEach(addRow)
+        return {
+          drops: Array.from(dedup.values())
+            .sort((a, b) => new Date(b.drop_time || b.created_at).getTime() - new Date(a.drop_time || a.created_at).getTime())
+            .slice(0, options?.limit ?? 1000),
+          tableMissing: false,
+        }
       }
       // Fallback query without FK hint in case constraint name differs
       let plainQuery = supabase
@@ -467,12 +578,23 @@ export async function fetchCashDrops(options?: {
           if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
           if (options?.attendantId) localRows = localRows.filter((r) => r.attendant_id === options.attendantId)
           if (options?.pumpShiftId) localRows = localRows.filter((r) => r.pump_shift_id === options.pumpShiftId)
-          return { drops: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+          shiftEmbedded.forEach(addRow)
+          localRows.forEach(addRow)
+          return {
+            drops: Array.from(dedup.values())
+              .sort((a, b) => new Date(b.drop_time || b.created_at).getTime() - new Date(a.drop_time || a.created_at).getTime())
+              .slice(0, options?.limit ?? 1000),
+            tableMissing: false,
+          }
         }
         throw fallback.error
       }
+      ;((fallback.data || []) as CashDropRecord[]).forEach(addRow)
+      shiftEmbedded.forEach(addRow)
       return {
-        drops: ((fallback.data || []) as CashDropRecord[]).map((r) => ({ ...r })),
+        drops: Array.from(dedup.values()).sort(
+          (a, b) => new Date(b.drop_time || b.created_at).getTime() - new Date(a.drop_time || a.created_at).getTime()
+        ),
         tableMissing: false,
       }
     }
@@ -482,14 +604,29 @@ export async function fetchCashDrops(options?: {
       attendant: Array.isArray(row.attendant) ? (row.attendant[0] as CashDropRecord["attendant"]) : (row.attendant as CashDropRecord["attendant"]),
       station: Array.isArray(row.station) ? (row.station[0] as CashDropRecord["station"]) : (row.station as CashDropRecord["station"]),
     }))
-    return { drops: rows, tableMissing: false }
+    rows.forEach(addRow)
+    shiftEmbedded.forEach(addRow)
+    return {
+      drops: Array.from(dedup.values()).sort(
+        (a, b) => new Date(b.drop_time || b.created_at).getTime() - new Date(a.drop_time || a.created_at).getTime()
+      ),
+      tableMissing: false,
+    }
   } catch (err) {
     if (isMissingTableError(err)) {
+      const shiftEmbedded = await loadEmbeddedShiftDrops()
       let localRows = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
       if (options?.stationId) localRows = localRows.filter((r) => r.station_id === options.stationId)
       if (options?.attendantId) localRows = localRows.filter((r) => r.attendant_id === options.attendantId)
       if (options?.pumpShiftId) localRows = localRows.filter((r) => r.pump_shift_id === options.pumpShiftId)
-      return { drops: localRows.slice(0, options?.limit ?? 1000), tableMissing: false }
+      shiftEmbedded.forEach(addRow)
+      localRows.forEach(addRow)
+      return {
+        drops: Array.from(dedup.values())
+          .sort((a, b) => new Date(b.drop_time || b.created_at).getTime() - new Date(a.drop_time || a.created_at).getTime())
+          .slice(0, options?.limit ?? 1000),
+        tableMissing: false,
+      }
     }
     throw err
   }
@@ -516,6 +653,52 @@ export async function insertCashDrop(input: CreateCashDropInput): Promise<CashDr
     const res = await supabase.from("cash_drops").insert(payload).select("*").single()
     if (!res.error) return res.data as CashDropRecord
     if (!isMissingTableError(res.error)) throw res.error
+
+    // Fallback: persist inside active/latest pump_shift.handover_notes so mobile & web stay synced
+    let targetShiftId = input.pumpShiftId || null
+    let existingNotes: string | null = null
+    if (targetShiftId) {
+      const shRes = await supabase
+        .from("pump_shifts")
+        .select("pump_shift_id, handover_notes")
+        .eq("pump_shift_id", targetShiftId)
+        .maybeSingle()
+      existingNotes = (shRes.data as { handover_notes?: string | null } | null)?.handover_notes ?? null
+    } else {
+      const shRes = await supabase
+        .from("pump_shifts")
+        .select("pump_shift_id, handover_notes")
+        .eq("attendant_id", input.attendantId)
+        .order("is_closed", { ascending: true })
+        .order("opening_time", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (shRes.data) {
+        targetShiftId = Number((shRes.data as { pump_shift_id: number }).pump_shift_id)
+        existingNotes = (shRes.data as { handover_notes?: string | null }).handover_notes ?? null
+      }
+    }
+
+    if (targetShiftId) {
+      const created: CashDropRecord = {
+        drop_id: -Date.now(),
+        ...payload,
+        pump_shift_id: targetShiftId,
+        bank_deposit_id: null,
+        created_at: nowIso,
+      }
+      const prevDrops = parseCashDropsFromHandoverNotes(existingNotes, {
+        pump_shift_id: targetShiftId,
+        station_id: input.stationId,
+        attendant_id: input.attendantId,
+      })
+      const nextNotes = upsertCashDropsTagInNotes(existingNotes, [created, ...prevDrops])
+      const upd = await supabase
+        .from("pump_shifts")
+        .update({ handover_notes: nextNotes })
+        .eq("pump_shift_id", targetShiftId)
+      if (!upd.error) return created
+    }
   }
 
   const localList = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX)
@@ -532,9 +715,30 @@ export async function insertCashDrop(input: CreateCashDropInput): Promise<CashDr
 
 export async function deleteCashDrop(dropId: number): Promise<void> {
   if (isSupabaseConfigured() && supabase) {
-    const res = await supabase.from("cash_drops").delete().eq("drop_id", dropId)
-    if (!res.error) return
-    if (!isMissingTableError(res.error)) throw res.error
+    if (dropId > 0) {
+      const res = await supabase.from("cash_drops").delete().eq("drop_id", dropId)
+      if (!res.error) return
+      if (!isMissingTableError(res.error)) throw res.error
+    } else {
+      const shRes = await supabase
+        .from("pump_shifts")
+        .select("pump_shift_id, handover_notes")
+        .ilike("handover_notes", "%[CASH_DROPS]%")
+        .limit(200)
+      if (!shRes.error && shRes.data) {
+        for (const sh of shRes.data as Array<{ pump_shift_id: number; handover_notes: string | null }>) {
+          const parsed = parseCashDropsFromHandoverNotes(sh.handover_notes)
+          const next = parsed.filter((d) => d.drop_id !== dropId)
+          if (next.length !== parsed.length) {
+            await supabase
+              .from("pump_shifts")
+              .update({ handover_notes: upsertCashDropsTagInNotes(sh.handover_notes, next) })
+              .eq("pump_shift_id", sh.pump_shift_id)
+            return
+          }
+        }
+      }
+    }
   }
   const localList = readLocalStore<CashDropRecord>(LOCAL_DROPS_PREFIX).filter((r) => r.drop_id !== dropId)
   writeLocalStore(LOCAL_DROPS_PREFIX, localList)
