@@ -667,6 +667,7 @@ export function stripOpeningAuditTag(notes: string | null | undefined): string {
     .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/g, "")
     .replace(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]\s*/g, "")
     .replace(/\[SHIFT_DRAFT\][\s\S]*?\[\/SHIFT_DRAFT\]\s*/g, "")
+    .replace(/\[NOZZLE_LIVE\][\s\S]*?\[\/NOZZLE_LIVE\]\s*/g, "")
     .replace(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]\s*/g, "")
     .replace(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]\s*/g, "")
     .trim()
