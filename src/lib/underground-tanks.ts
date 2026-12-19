@@ -1,5 +1,21 @@
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 
+export interface TankCalibrationPoint {
+  dip_mm: number
+  liters: number
+}
+
+export interface DipEngineeringMeta {
+  dipMm?: number | null
+  waterMm?: number | null
+  waterLiters?: number | null
+  netFuelLiters?: number | null
+  temperatureC?: number | null
+  epraVariancePct?: number | null
+  epraAlert?: boolean
+  waterAlert?: boolean
+}
+
 export interface UndergroundTank {
   tankId: number
   stationId: number
@@ -8,6 +24,10 @@ export interface UndergroundTank {
   fuelTypeId: number | null
   fuelName?: string | null
   capacityLiters: number
+  deadStockLiters?: number
+  diameterMm?: number
+  lengthMm?: number
+  calibrationChart?: TankCalibrationPoint[]
   linkedPumpIds: number[]
   isActive: boolean
   notes?: string | null
@@ -51,6 +71,14 @@ export interface TankDipLike {
   notes?: string | null
   created_at?: string | null
   tank_id?: number | null
+  dip_mm?: number | null
+  water_mm?: number | null
+  water_liters?: number | null
+  net_fuel_liters?: number | null
+  temperature_c?: number | null
+  epra_variance_pct?: number | null
+  epra_alert?: boolean | null
+  water_alert?: boolean | null
 }
 
 export interface TankRefillLike {
@@ -189,6 +217,163 @@ export function appendTankTagToNotes(notes: string | null | undefined, tank: Und
   return cleanNotes ? `${cleanNotes} ${tag}` : tag
 }
 
+const DIP_ENG_OPEN = "[DIP_ENG]"
+const DIP_ENG_CLOSE = "[/DIP_ENG]"
+
+export function parseDipEngineeringTag(notes?: string | null): DipEngineeringMeta | null {
+  if (!notes) return null
+  const start = notes.indexOf(DIP_ENG_OPEN)
+  const end = notes.indexOf(DIP_ENG_CLOSE)
+  if (start === -1 || end === -1 || end <= start) return null
+  try {
+    const parsed = JSON.parse(notes.slice(start + DIP_ENG_OPEN.length, end).trim())
+    if (!parsed || typeof parsed !== "object") return null
+    return {
+      dipMm: parsed.dipMm != null ? Number(parsed.dipMm) : null,
+      waterMm: parsed.waterMm != null ? Number(parsed.waterMm) : null,
+      waterLiters: parsed.waterLiters != null ? Number(parsed.waterLiters) : null,
+      netFuelLiters: parsed.netFuelLiters != null ? Number(parsed.netFuelLiters) : null,
+      temperatureC: parsed.temperatureC != null ? Number(parsed.temperatureC) : null,
+      epraVariancePct: parsed.epraVariancePct != null ? Number(parsed.epraVariancePct) : null,
+      epraAlert: Boolean(parsed.epraAlert),
+      waterAlert: Boolean(parsed.waterAlert),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function stripDipEngineeringTag(notes?: string | null): string {
+  if (!notes) return ""
+  const start = notes.indexOf(DIP_ENG_OPEN)
+  const end = notes.indexOf(DIP_ENG_CLOSE)
+  if (start === -1 || end === -1 || end <= start) return notes.trim()
+  return `${notes.slice(0, start)} ${notes.slice(end + DIP_ENG_CLOSE.length)}`.replace(/\s+/g, " ").trim()
+}
+
+export function appendDipEngineeringTag(notes: string | null | undefined, meta: DipEngineeringMeta): string {
+  const clean = stripDipEngineeringTag(notes)
+  const tag = `${DIP_ENG_OPEN}${JSON.stringify(meta)}${DIP_ENG_CLOSE}`
+  return clean ? `${clean} ${tag}` : tag
+}
+
+function circularSegmentFraction(h: number, d: number): number {
+  if (d <= 0) return 0
+  const clamped = Math.max(0, Math.min(d, h))
+  const r = d / 2
+  const theta = Math.acos(Math.max(-1, Math.min(1, (r - clamped) / r)))
+  const area = r * r * theta - (r - clamped) * Math.sqrt(Math.max(0, 2 * r * clamped - clamped * clamped))
+  return Math.max(0, Math.min(1, area / (Math.PI * r * r)))
+}
+
+export function generateCylinderCalibrationChart(
+  capacityLiters: number,
+  diameterMm = 2200,
+  stepCount = 22
+): TankCalibrationPoint[] {
+  const d = Math.max(400, diameterMm || 2200)
+  const cap = Math.max(100, capacityLiters || 20000)
+  const steps = Math.max(4, stepCount)
+  const points: TankCalibrationPoint[] = []
+  for (let i = 0; i <= steps; i++) {
+    const mm = Math.round((d * i) / steps)
+    const liters = Math.round(cap * circularSegmentFraction(mm, d) * 100) / 100
+    points.push({ dip_mm: mm, liters })
+  }
+  return points
+}
+
+export function parseCalibrationChartCsv(raw: string): TankCalibrationPoint[] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  const pts: TankCalibrationPoint[] = []
+  for (const line of lines) {
+    const parts = line.split(/[,\t;]+/).map((p) => Number(p.trim()))
+    if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]) && parts[0] >= 0 && parts[1] >= 0) {
+      pts.push({ dip_mm: parts[0], liters: parts[1] })
+    }
+  }
+  return pts.sort((a, b) => a.dip_mm - b.dip_mm)
+}
+
+export function interpolateLitersFromMm(dipMm: number, tank?: Partial<UndergroundTank> | null): number {
+  if (!Number.isFinite(dipMm) || dipMm <= 0) return 0
+  const chart = Array.isArray(tank?.calibrationChart)
+    ? [...tank.calibrationChart].filter((p) => Number.isFinite(p.dip_mm) && Number.isFinite(p.liters)).sort((a, b) => a.dip_mm - b.dip_mm)
+    : []
+  if (chart.length >= 2) {
+    if (dipMm <= chart[0].dip_mm) return chart[0].liters
+    if (dipMm >= chart[chart.length - 1].dip_mm) return chart[chart.length - 1].liters
+    for (let i = 1; i < chart.length; i++) {
+      const p0 = chart[i - 1]
+      const p1 = chart[i]
+      if (dipMm <= p1.dip_mm && p1.dip_mm > p0.dip_mm) {
+        const ratio = (dipMm - p0.dip_mm) / (p1.dip_mm - p0.dip_mm)
+        return Math.round((p0.liters + ratio * (p1.liters - p0.liters)) * 100) / 100
+      }
+    }
+  }
+  const d = tank?.diameterMm && tank.diameterMm > 0 ? tank.diameterMm : 2200
+  const cap = tank?.capacityLiters && tank.capacityLiters > 0 ? tank.capacityLiters : 20000
+  return Math.round(cap * circularSegmentFraction(dipMm, d) * 100) / 100
+}
+
+export function interpolateMmFromLiters(liters: number, tank?: Partial<UndergroundTank> | null): number {
+  if (!Number.isFinite(liters) || liters <= 0) return 0
+  const d = tank?.diameterMm && tank.diameterMm > 0 ? tank.diameterMm : 2200
+  const maxMm =
+    Array.isArray(tank?.calibrationChart) && tank.calibrationChart.length >= 2
+      ? Math.max(...tank.calibrationChart.map((p) => p.dip_mm))
+      : d
+  let lo = 0
+  let hi = maxMm
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) / 2
+    if (interpolateLitersFromMm(mid, tank) < liters) lo = mid
+    else hi = mid
+  }
+  return Math.round(((lo + hi) / 2) * 10) / 10
+}
+
+export interface EpraWetStockEvaluation {
+  limitPct: number // PMS = 0.5%, AGO = 0.3%
+  variancePct: number | null
+  epraBreached: boolean
+  waterAlert: boolean
+  waterThresholdMm: number
+}
+
+export function evaluateEpraWetStockTolerance(params: {
+  fuelName?: string | null
+  expectedBookLiters?: number | null
+  actualNetLiters: number
+  waterMm?: number | null
+  pmsLimitPct?: number
+  agoLimitPct?: number
+  waterThresholdMm?: number
+}): EpraWetStockEvaluation {
+  const name = (params.fuelName || "").toLowerCase()
+  const isDiesel = name.includes("ago") || name.includes("diesel")
+  const limitPct = isDiesel ? (params.agoLimitPct ?? 0.3) : (params.pmsLimitPct ?? 0.5)
+  const waterThresholdMm = params.waterThresholdMm ?? 20
+  const expected = params.expectedBookLiters ?? null
+  let variancePct: number | null = null
+  if (expected !== null && expected > 0) {
+    variancePct = Math.round((((params.actualNetLiters - expected) / expected) * 100) * 1000) / 1000
+  }
+  const epraBreached = variancePct !== null && Math.abs(variancePct) > limitPct
+  const waterAlert = (params.waterMm ?? 0) > waterThresholdMm
+  return {
+    limitPct,
+    variancePct,
+    epraBreached,
+    waterAlert,
+    waterThresholdMm,
+  }
+}
+
 function readLocalTanks(schema?: string | null): UndergroundTank[] {
   if (typeof window === "undefined") return []
   try {
@@ -206,6 +391,10 @@ function readLocalTanks(schema?: string | null): UndergroundTank[] {
         fuelTypeId: t.fuelTypeId != null ? Number(t.fuelTypeId) : null,
         fuelName: t.fuelName ? String(t.fuelName) : null,
         capacityLiters: Number(t.capacityLiters || 20000),
+        deadStockLiters: t.deadStockLiters != null ? Number(t.deadStockLiters) : 0,
+        diameterMm: t.diameterMm != null ? Number(t.diameterMm) : 2200,
+        lengthMm: t.lengthMm != null ? Number(t.lengthMm) : 5300,
+        calibrationChart: Array.isArray(t.calibrationChart) ? t.calibrationChart : [],
         linkedPumpIds: Array.isArray(t.linkedPumpIds)
           ? t.linkedPumpIds.map((p: unknown) => Number(p)).filter((p: number) => p > 0)
           : [],
@@ -234,6 +423,16 @@ function normalizeDbTankRow(row: Record<string, unknown>, fuelTypes: MinimalFuel
   const linkedPumpIds = Array.isArray(rawLinked)
     ? rawLinked.map((id) => Number(id)).filter((n) => Number.isFinite(n) && n > 0)
     : []
+  const rawChart = row.calibration_chart
+  const calibrationChart: TankCalibrationPoint[] = Array.isArray(rawChart)
+    ? rawChart
+        .filter((pt) => pt && typeof pt === "object")
+        .map((pt) => ({
+          dip_mm: Number((pt as Record<string, unknown>).dip_mm ?? 0),
+          liters: Number((pt as Record<string, unknown>).liters ?? 0),
+        }))
+        .sort((a, b) => a.dip_mm - b.dip_mm)
+    : []
   return {
     tankId: Number(row.tank_id),
     stationId: Number(row.station_id || 1),
@@ -242,6 +441,10 @@ function normalizeDbTankRow(row: Record<string, unknown>, fuelTypes: MinimalFuel
     fuelTypeId: fuelId,
     fuelName: fuel?.fuel_name || null,
     capacityLiters: Number(row.capacity_liters || 20000),
+    deadStockLiters: row.dead_stock_liters != null ? Number(row.dead_stock_liters) : 0,
+    diameterMm: row.diameter_mm != null ? Number(row.diameter_mm) : 2200,
+    lengthMm: row.length_mm != null ? Number(row.length_mm) : 5300,
+    calibrationChart,
     linkedPumpIds,
     isActive: row.is_active !== false,
     notes: row.notes ? String(row.notes) : null,
@@ -447,6 +650,13 @@ export async function upsertUndergroundTank(
     fuelTypeId: draft.fuelTypeId,
     fuelName: fuel?.fuel_name || draft.fuelName || "Fuel",
     capacityLiters: Number(draft.capacityLiters || 20000),
+    deadStockLiters: Number(draft.deadStockLiters || 0),
+    diameterMm: Number(draft.diameterMm || 2200),
+    lengthMm: Number(draft.lengthMm || 5300),
+    calibrationChart:
+      Array.isArray(draft.calibrationChart) && draft.calibrationChart.length >= 2
+        ? draft.calibrationChart
+        : generateCylinderCalibrationChart(Number(draft.capacityLiters || 20000), Number(draft.diameterMm || 2200)),
     linkedPumpIds: cleanPumps,
     isActive: draft.isActive !== false,
     notes: draft.notes || null,
@@ -456,7 +666,22 @@ export async function upsertUndergroundTank(
   let syncedToDb = false
   if (dbTableReady && isSupabaseConfigured() && supabase) {
     try {
-      const payload = {
+      const payloadWithEngineering = {
+        station_id: savedTank.stationId,
+        tank_code: savedTank.tankCode,
+        tank_name: savedTank.tankName,
+        fuel_type_id: savedTank.fuelTypeId,
+        capacity_liters: savedTank.capacityLiters,
+        dead_stock_liters: savedTank.deadStockLiters ?? 0,
+        diameter_mm: savedTank.diameterMm ?? 2200,
+        length_mm: savedTank.lengthMm ?? 5300,
+        calibration_chart: savedTank.calibrationChart ?? [],
+        linked_pump_ids: savedTank.linkedPumpIds,
+        is_active: savedTank.isActive,
+        notes: savedTank.notes,
+        updated_at: new Date().toISOString(),
+      }
+      const basePayload = {
         station_id: savedTank.stationId,
         tank_code: savedTank.tankCode,
         tank_name: savedTank.tankName,
@@ -468,26 +693,65 @@ export async function upsertUndergroundTank(
         updated_at: new Date().toISOString(),
       }
       if (draft.tankId && draft.tankId > 0) {
-        const { data, error } = await supabase
+        let res = await supabase
           .from("underground_tanks")
-          .update(payload)
+          .update(payloadWithEngineering)
           .eq("tank_id", draft.tankId)
           .select("*")
           .single()
-        if (!error && data) {
-          savedTank = normalizeDbTankRow(data as Record<string, unknown>, fuelTypes)
+        if (res.error) {
+          res = await supabase
+            .from("underground_tanks")
+            .update(basePayload)
+            .eq("tank_id", draft.tankId)
+            .select("*")
+            .single()
+        }
+        if (!res.error && res.data) {
+          savedTank = {
+            ...normalizeDbTankRow(res.data as Record<string, unknown>, fuelTypes),
+            calibrationChart: savedTank.calibrationChart,
+            diameterMm: savedTank.diameterMm,
+            lengthMm: savedTank.lengthMm,
+            deadStockLiters: savedTank.deadStockLiters,
+          }
           syncedToDb = true
         }
       } else {
-        const { data, error } = await supabase
+        let res = await supabase
           .from("underground_tanks")
-          .upsert(payload, { onConflict: "station_id,tank_code" })
+          .upsert(payloadWithEngineering, { onConflict: "station_id,tank_code" })
           .select("*")
           .single()
-        if (!error && data) {
-          savedTank = normalizeDbTankRow(data as Record<string, unknown>, fuelTypes)
+        if (res.error) {
+          res = await supabase
+            .from("underground_tanks")
+            .upsert(basePayload, { onConflict: "station_id,tank_code" })
+            .select("*")
+            .single()
+        }
+        if (!res.error && res.data) {
+          savedTank = {
+            ...normalizeDbTankRow(res.data as Record<string, unknown>, fuelTypes),
+            calibrationChart: savedTank.calibrationChart,
+            diameterMm: savedTank.diameterMm,
+            lengthMm: savedTank.lengthMm,
+            deadStockLiters: savedTank.deadStockLiters,
+          }
           syncedToDb = true
         }
+      }
+
+      // Sync normalized strapping points into `tank_calibration_charts` when table exists
+      if (syncedToDb && savedTank.tankId > 0 && savedTank.calibrationChart && savedTank.calibrationChart.length > 0) {
+        await supabase.from("tank_calibration_charts").upsert(
+          savedTank.calibrationChart.map((pt) => ({
+            tank_id: savedTank.tankId,
+            dip_mm: pt.dip_mm,
+            liters: pt.liters,
+          })),
+          { onConflict: "tank_id,dip_mm" }
+        )
       }
 
       // Also keep pumps.tank_id column synced when DB supports it

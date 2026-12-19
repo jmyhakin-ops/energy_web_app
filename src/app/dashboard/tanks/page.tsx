@@ -32,6 +32,7 @@ import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabas
 import { getNozzleLetter, getNozzlesForPump } from "@/lib/pump-nozzles"
 import {
   UndergroundTank,
+  TankCalibrationPoint,
   TankStockSnapshot,
   MinimalStationRef,
   MinimalPumpRef,
@@ -40,12 +41,15 @@ import {
   TankRefillLike,
   TankSaleLike,
   buildFourTankPresetForStation,
+  generateCylinderCalibrationChart,
+  parseCalibrationChartCsv,
   loadUndergroundTanks,
   upsertUndergroundTank,
   removeUndergroundTank,
   writeLocalTanks,
   computeTankStockSnapshot,
 } from "@/lib/underground-tanks"
+import { logAuditEvent } from "@/lib/audit-log"
 
 interface TankFormModalProps {
   open: boolean
@@ -77,11 +81,19 @@ function TankFormModal({
   const [tankName, setTankName] = useState("")
   const [fuelTypeId, setFuelTypeId] = useState<number | null>(fuelTypes[0]?.fuel_type_id ?? null)
   const [capacityLiters, setCapacityLiters] = useState("20000")
+  const [diameterMm, setDiameterMm] = useState("2200")
+  const [lengthMm, setLengthMm] = useState("5300")
+  const [deadStockLiters, setDeadStockLiters] = useState("400")
+  const [calibrationText, setCalibrationText] = useState("")
+  const [calibrationChart, setCalibrationChart] = useState<TankCalibrationPoint[]>([])
   const [linkedPumpIds, setLinkedPumpIds] = useState<number[]>([])
   const [notes, setNotes] = useState("")
   const [isActive, setIsActive] = useState(true)
   const [showAllFuelPumps, setShowAllFuelPumps] = useState(false)
   const [saving, setSaving] = useState(false)
+
+  const formatChartLines = (pts: TankCalibrationPoint[]) =>
+    pts.map((p) => `${p.dip_mm},${p.liters}`).join("\n")
 
   useEffect(() => {
     if (!open) return
@@ -90,7 +102,19 @@ function TankFormModal({
       setTankCode(tank.tankCode)
       setTankName(tank.tankName)
       setFuelTypeId(tank.fuelTypeId)
-      setCapacityLiters(String(tank.capacityLiters || 20000))
+      const cap = tank.capacityLiters || 20000
+      const diam = tank.diameterMm || 2200
+      const len = tank.lengthMm || 5300
+      const pts =
+        Array.isArray(tank.calibrationChart) && tank.calibrationChart.length >= 2
+          ? tank.calibrationChart
+          : generateCylinderCalibrationChart(cap, diam)
+      setCapacityLiters(String(cap))
+      setDiameterMm(String(diam))
+      setLengthMm(String(len))
+      setDeadStockLiters(String(tank.deadStockLiters ?? 400))
+      setCalibrationChart(pts)
+      setCalibrationText(formatChartLines(pts))
       setLinkedPumpIds(tank.linkedPumpIds)
       setNotes(tank.notes || "")
       setIsActive(tank.isActive)
@@ -98,11 +122,17 @@ function TankFormModal({
       const targetSt = defaultStationId || stations[0]?.station_id || 1
       const stationCount = allTanks.filter((t) => t.stationId === targetSt).length
       const nextNum = stationCount + 1
+      const pts = generateCylinderCalibrationChart(20000, 2200)
       setStationId(targetSt)
       setTankCode(`TANK-${nextNum}`)
       setTankName(`Tank ${nextNum}`)
       setFuelTypeId(fuelTypes[0]?.fuel_type_id ?? null)
       setCapacityLiters("20000")
+      setDiameterMm("2200")
+      setLengthMm("5300")
+      setDeadStockLiters("400")
+      setCalibrationChart(pts)
+      setCalibrationText(formatChartLines(pts))
       setLinkedPumpIds([])
       setNotes("")
       setIsActive(true)
@@ -139,6 +169,16 @@ function TankFormModal({
     setSaving(true)
     try {
       const selectedFuel = fuelTypes.find((f) => f.fuel_type_id === fuelTypeId)
+      const parsedChart = calibrationText.trim()
+        ? parseCalibrationChartCsv(calibrationText)
+        : calibrationChart
+      const finalDiam = Math.max(400, Number(diameterMm) || 2200)
+      const finalLen = Math.max(500, Number(lengthMm) || 5300)
+      const finalDead = Math.max(0, Number(deadStockLiters) || 0)
+      const finalChart =
+        parsedChart.length >= 2
+          ? parsedChart
+          : generateCylinderCalibrationChart(cap, finalDiam)
       await onSave({
         tankId: tank?.tankId,
         stationId,
@@ -147,6 +187,10 @@ function TankFormModal({
         fuelTypeId,
         fuelName: selectedFuel?.fuel_name || null,
         capacityLiters: cap,
+        deadStockLiters: finalDead,
+        diameterMm: finalDiam,
+        lengthMm: finalLen,
+        calibrationChart: finalChart,
         linkedPumpIds,
         isActive,
         notes: notes.trim() || null,
@@ -336,6 +380,81 @@ function TankFormModal({
           )}
         </div>
 
+        {/* Engineering Dimensions & Millimeter Calibration Chart */}
+        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                <Gauge className="w-4 h-4 text-emerald-600" /> Engineering Strapping &amp; mm Calibration Table
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Powers instant millimeter dipstick &rarr; Liters interpolation &amp; water-paste cut on Dip Readings.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const cap = Math.max(100, Number(capacityLiters) || 20000)
+                const diam = Math.max(400, Number(diameterMm) || 2200)
+                const generated = generateCylinderCalibrationChart(cap, diam)
+                setCalibrationChart(generated)
+                setCalibrationText(formatChartLines(generated))
+                toast.success("Strapping Chart Generated", `${generated.length} mm -> Liters points computed`)
+              }}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+            >
+              Generate Cylinder Chart ({calibrationChart.length} pts)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-600 uppercase mb-1">Diameter (mm)</label>
+              <input
+                type="number"
+                value={diameterMm}
+                onChange={(e) => setDiameterMm(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-600 uppercase mb-1">Length (mm)</label>
+              <input
+                type="number"
+                value={lengthMm}
+                onChange={(e) => setLengthMm(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-600 uppercase mb-1">Dead Stock (L)</label>
+              <input
+                type="number"
+                value={deadStockLiters}
+                onChange={(e) => setDeadStockLiters(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[10.5px] font-bold text-slate-600 uppercase mb-1">
+              Calibration Chart Points (dip_mm,liters per line)
+            </label>
+            <textarea
+              rows={3}
+              value={calibrationText}
+              onChange={(e) => {
+                setCalibrationText(e.target.value)
+                const parsed = parseCalibrationChartCsv(e.target.value)
+                if (parsed.length > 0) setCalibrationChart(parsed)
+              }}
+              placeholder={"0,0\n500,3200\n1100,10000\n2200,20000"}
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-[11px] font-mono text-slate-800 focus:border-blue-500 outline-none"
+            />
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
           <div className="sm:col-span-2">
             <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-600 mb-1.5">
@@ -485,6 +604,19 @@ export default function UndergroundTanksPage() {
   ) => {
     const res = await upsertUndergroundTank(draft, tanks, fuelTypes, dbTableReady)
     setTanks(res.tanks)
+    logAuditEvent({
+      station_id: draft.stationId,
+      action: draft.tankId ? "TANK_UPDATED" : "TANK_CREATED",
+      entity_type: "underground_tanks",
+      entity_id: res.saved.tankId,
+      summary: `${res.saved.tankName} (${res.saved.capacityLiters} L, ${res.saved.calibrationChart?.length || 0} calibration pts)`,
+      after_data: {
+        tank_name: res.saved.tankName,
+        capacity_liters: res.saved.capacityLiters,
+        diameter_mm: res.saved.diameterMm,
+        linked_pump_ids: res.saved.linkedPumpIds,
+      },
+    })
     toast.success(
       "Tank Configuration Saved",
       `${res.saved.tankName} linked to ${res.saved.linkedPumpIds.length} pump(s) (${res.saved.linkedPumpIds.length * 2} nozzles)${

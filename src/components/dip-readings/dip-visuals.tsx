@@ -16,7 +16,15 @@ import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { exactDecimalDiff, formatCurrency, formatDateTime, formatExactPrice } from "@/lib/utils"
-import { appendTankTagToNotes, parseTankTagFromNotes, type UndergroundTank } from "@/lib/underground-tanks"
+import {
+  appendDipEngineeringTag,
+  appendTankTagToNotes,
+  evaluateEpraWetStockTolerance,
+  interpolateLitersFromMm,
+  interpolateMmFromLiters,
+  parseTankTagFromNotes,
+  type UndergroundTank,
+} from "@/lib/underground-tanks"
 import {
   DIP_TYPE_META,
   VARIANCE_STATUS_STYLES,
@@ -104,6 +112,16 @@ export function UltraTankGaugeCard({
           <span className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${healthBadge.cls}`}>
             {healthBadge.label}
           </span>
+          {tank.epraBreached && (
+            <span className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[9.5px] font-extrabold">
+              EPRA Loss Alert
+            </span>
+          )}
+          {tank.waterAlert && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-[9.5px] font-extrabold">
+              Water {tank.latestWaterMm?.toFixed(0) || ">20"}mm
+            </span>
+          )}
           {tank.openShiftsCount > 0 ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[9.5px] font-bold">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
@@ -589,6 +607,15 @@ export function DipFormModal({
     reading_liters: number
     reading_type: DipNormalizedType
     notes: string | null
+    tank_id?: number | null
+    dip_mm?: number | null
+    water_mm?: number | null
+    water_liters?: number | null
+    net_fuel_liters?: number | null
+    temperature_c?: number | null
+    epra_variance_pct?: number | null
+    epra_alert?: boolean
+    water_alert?: boolean
   }) => Promise<void>
   onClose: () => void
 }) {
@@ -626,12 +653,31 @@ export function DipFormModal({
   const [litersText, setLitersText] = useState<string>(
     editingRecord ? String(editingRecord.reading_liters) : ""
   )
+  const [dipMmText, setDipMmText] = useState<string>(
+    editingRecord?.dipMm != null ? String(editingRecord.dipMm) : ""
+  )
+  const [waterMmText, setWaterMmText] = useState<string>(
+    editingRecord?.waterMm != null ? String(editingRecord.waterMm) : "0"
+  )
+  const [tempText, setTempText] = useState<string>(
+    editingRecord?.temperatureC != null ? String(editingRecord.temperatureC) : "20"
+  )
   const [notes, setNotes] = useState<string>(editingRecord?.cleanNotes || "")
   const [saving, setSaving] = useState(false)
 
   const selectedFuel = fuelTypes.find((f) => f.fuel_type_id === fuelTypeId)
   const liveRate = matchedTank?.liveSellPrice || selectedFuel?.price_per_liter || 0
+  const parsedDipMm = dipMmText.trim() !== "" ? parseFloat(dipMmText) : null
+  const parsedWaterMm = waterMmText.trim() !== "" ? Math.max(0, parseFloat(waterMmText) || 0) : 0
+  const parsedTempC = tempText.trim() !== "" ? parseFloat(tempText) : null
+  const grossFromMm =
+    parsedDipMm !== null && parsedDipMm > 0
+      ? interpolateLitersFromMm(parsedDipMm, activeUndergroundTank)
+      : null
+  const waterLiters =
+    parsedWaterMm > 0 ? interpolateLitersFromMm(parsedWaterMm, activeUndergroundTank) : 0
   const physicalLiters = parseFloat(litersText) || 0
+  const netFuelLiters = Math.max(0, physicalLiters)
   const expectedBook = isEditing
     ? editingRecord?.expectedBookBeforeDip ?? null
     : matchedTank
@@ -641,6 +687,12 @@ export function DipFormModal({
     expectedBook !== null && physicalLiters > 0 ? exactDecimalDiff(physicalLiters, expectedBook) : null
   const varianceKes = varianceLiters !== null && liveRate > 0 ? varianceLiters * liveRate : null
   const stockValuation = physicalLiters * liveRate
+  const epraEval = evaluateEpraWetStockTolerance({
+    fuelName: selectedFuel?.fuel_name,
+    expectedBookLiters: expectedBook,
+    actualNetLiters: netFuelLiters,
+    waterMm: parsedWaterMm,
+  })
 
   const handleStationChange = (nextSt: number) => {
     setStationId(nextSt)
@@ -682,9 +734,19 @@ export function DipFormModal({
             }${varianceLiters.toFixed(2)}L]`
           : ""
       const baseNotes = [auditTag, notes.trim()].filter(Boolean).join(" ")
-      const combinedNotes = activeUndergroundTank
+      const withTank = activeUndergroundTank
         ? appendTankTagToNotes(baseNotes, activeUndergroundTank)
-        : baseNotes || null
+        : baseNotes
+      const combinedNotes = appendDipEngineeringTag(withTank, {
+        dipMm: parsedDipMm,
+        waterMm: parsedWaterMm,
+        waterLiters,
+        netFuelLiters,
+        temperatureC: Number.isFinite(parsedTempC) ? parsedTempC : null,
+        epraVariancePct: epraEval.variancePct,
+        epraAlert: epraEval.epraBreached,
+        waterAlert: epraEval.waterAlert,
+      })
       await onSave({
         dip_reading_id: editingRecord?.dip_reading_id,
         station_id: stationId,
@@ -692,6 +754,15 @@ export function DipFormModal({
         reading_liters: physicalLiters,
         reading_type: readingType,
         notes: combinedNotes,
+        tank_id: activeUndergroundTank?.tankId ?? null,
+        dip_mm: parsedDipMm,
+        water_mm: parsedWaterMm,
+        water_liters: waterLiters,
+        net_fuel_liters: netFuelLiters,
+        temperature_c: Number.isFinite(parsedTempC) ? parsedTempC : null,
+        epra_variance_pct: epraEval.variancePct,
+        epra_alert: epraEval.epraBreached,
+        water_alert: epraEval.waterAlert,
       })
       onClose()
     } catch (err) {
@@ -790,6 +861,97 @@ export function DipFormModal({
             )}
           </div>
 
+          {/* Engineering Dipstick (mm -> L), Water Paste Cut & Temperature */}
+          <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[11px] font-black uppercase tracking-wide text-blue-900">
+                Engineering Millimeter Dipstick &amp; Water-Paste Calculator
+              </span>
+              <span className="text-[10px] font-bold text-blue-700">
+                EPRA Limit: {epraEval.limitPct}% · Water Cut &le; {epraEval.waterThresholdMm} mm
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                  Dipstick Height (mm)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={dipMmText}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    if (val === "" || /^\d*\.?\d*$/.test(val)) {
+                      setDipMmText(val)
+                      const mm = parseFloat(val)
+                      if (Number.isFinite(mm) && mm > 0) {
+                        const gross = interpolateLitersFromMm(mm, activeUndergroundTank)
+                        const water = parsedWaterMm > 0 ? interpolateLitersFromMm(parsedWaterMm, activeUndergroundTank) : 0
+                        setLitersText(String(Math.max(0, Math.round((gross - water) * 100) / 100)))
+                      }
+                    }
+                  }}
+                  placeholder="e.g. 1425"
+                  className="w-full px-3 py-2 rounded-xl border border-blue-200 bg-white text-xs font-mono font-black text-slate-900 outline-none focus:border-blue-500"
+                />
+                {grossFromMm !== null && (
+                  <p className="text-[10px] text-blue-700 font-semibold mt-0.5">
+                    Chart Gross: {grossFromMm.toLocaleString("en-KE")} L
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                  Water Paste Cut (mm)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={waterMmText}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    if (val === "" || /^\d*\.?\d*$/.test(val)) {
+                      setWaterMmText(val)
+                      const wMm = Math.max(0, parseFloat(val) || 0)
+                      if (parsedDipMm !== null && parsedDipMm > 0) {
+                        const gross = interpolateLitersFromMm(parsedDipMm, activeUndergroundTank)
+                        const wL = wMm > 0 ? interpolateLitersFromMm(wMm, activeUndergroundTank) : 0
+                        setLitersText(String(Math.max(0, Math.round((gross - wL) * 100) / 100)))
+                      }
+                    }
+                  }}
+                  placeholder="0"
+                  className={`w-full px-3 py-2 rounded-xl border bg-white text-xs font-mono font-black outline-none ${
+                    epraEval.waterAlert ? "border-rose-400 text-rose-700" : "border-blue-200 text-slate-900"
+                  }`}
+                />
+                <p className={`text-[10px] font-semibold mt-0.5 ${epraEval.waterAlert ? "text-rose-700 font-bold" : "text-slate-500"}`}>
+                  {epraEval.waterAlert
+                    ? `ALERT: Water ${parsedWaterMm}mm (${waterLiters.toFixed(1)} L)`
+                    : `Water Vol: ${waterLiters.toFixed(1)} L`}
+                </p>
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-slate-600 mb-1">
+                  Tank Temp (&deg;C)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={tempText}
+                  onChange={(e) => {
+                    if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                      setTempText(e.target.value)
+                    }
+                  }}
+                  placeholder="20"
+                  className="w-full px-3 py-2 rounded-xl border border-blue-200 bg-white text-xs font-mono font-bold text-slate-900 outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
           {/* Side-by-Side Auto Expected Figure vs Manual Physical Stick Input */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90">
             <div>
@@ -805,7 +967,11 @@ export function DipFormModal({
               {matchedTank && (
                 <button
                   type="button"
-                  onClick={() => setLitersText(String(matchedTank.currentBookStock))}
+                  onClick={() => {
+                    setLitersText(String(matchedTank.currentBookStock))
+                    const eqMm = interpolateMmFromLiters(matchedTank.currentBookStock, activeUndergroundTank)
+                    if (eqMm > 0) setDipMmText(String(eqMm))
+                  }}
                   className="mt-1.5 text-[11px] font-bold text-blue-600 hover:underline"
                 >
                   Copy Auto ({matchedTank.currentBookStock.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L) to Manual &rarr;
@@ -815,24 +981,37 @@ export function DipFormModal({
 
             <div>
               <label className="block text-[11px] font-black uppercase tracking-wide text-emerald-700 mb-1">
-                Manual Physical Dip (Liters) *
+                Manual Physical Dip (Net L) *
               </label>
               <input
                 type="text"
                 inputMode="decimal"
                 value={litersText}
                 onChange={(e) => {
-                  if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
-                    setLitersText(e.target.value)
+                  const val = e.target.value
+                  if (val === "" || /^\d*\.?\d*$/.test(val)) {
+                    setLitersText(val)
+                    const ltrs = parseFloat(val)
+                    if (Number.isFinite(ltrs) && ltrs > 0) {
+                      const eqMm = interpolateMmFromLiters(ltrs, activeUndergroundTank)
+                      if (eqMm > 0) setDipMmText(String(eqMm))
+                    }
                   }
                 }}
-                placeholder="Enter manual stick reading..."
+                placeholder="Enter net liters or dip mm above..."
                 className="w-full px-3.5 py-2.5 rounded-xl border-2 border-emerald-300 bg-white text-base font-black font-mono text-slate-900 focus:border-emerald-500 outline-none"
                 required
               />
-              <p className="mt-1 text-[10.5px] text-slate-500">
-                Enter physical dipstick liters manually or click &ldquo;Copy Auto&rdquo;.
-              </p>
+              {epraEval.variancePct !== null && (
+                <p
+                  className={`mt-1 text-[10.5px] font-bold ${
+                    epraEval.epraBreached ? "text-rose-700" : "text-emerald-700"
+                  }`}
+                >
+                  EPRA Variance: {epraEval.variancePct >= 0 ? "+" : ""}
+                  {epraEval.variancePct.toFixed(2)}% ({epraEval.epraBreached ? `EXCEEDS ${epraEval.limitPct}% LIMIT` : `Within ${epraEval.limitPct}%`})
+                </p>
+              )}
             </div>
           </div>
 
@@ -1047,6 +1226,17 @@ export function InspectDipModal({
               <span className="text-slate-500 font-medium">Variance Cash Equivalent</span>
               <span className={`font-mono font-black ${calStyle.textCls}`}>
                 {formatExactPrice(record.varianceKes, { signed: true })}
+              </span>
+            </div>
+          )}
+          {(record.dipMm != null || record.waterMm != null || record.epraVariancePct != null) && (
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-500 font-medium">Engineering Dip / Water / EPRA</span>
+              <span className="font-mono font-bold text-slate-800">
+                {record.dipMm != null ? `${record.dipMm}mm` : "—"} · Water {record.waterMm ?? 0}mm
+                {record.epraVariancePct != null
+                  ? ` · ${record.epraVariancePct.toFixed(2)}% (Limit ${record.epraLimitPct ?? 0.5}%)`
+                  : ""}
               </span>
             </div>
           )}

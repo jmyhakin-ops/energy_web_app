@@ -24,7 +24,9 @@ import {
   DEFAULT_TAX_CONFIG,
   computeInclusiveVat,
   loadTaxConfig,
+  mapRemoteTaxRowToConfig,
   saveTaxConfig,
+  type RemoteTaxSettingsRow,
   type StationTaxConfig,
 } from "@/lib/tax-settings"
 import {
@@ -213,10 +215,99 @@ function SettingsContent() {
   const [taxConfig, setTaxConfig] = useState<StationTaxConfig>(DEFAULT_TAX_CONFIG)
   const [apkMinutesDraft, setApkMinutesDraft] = useState<string>("3")
   const [syncingTimeout, setSyncingTimeout] = useState(false)
+  const [appPolicy, setAppPolicy] = useState({
+    enableFuelPos: true,
+    enableLubesPos: true,
+    enableGasesPos: true,
+    enableCreditSales: true,
+    enableCashDrops: true,
+    enableRtt: true,
+    requireMpesaLinkForMobileSale: true,
+    epraPmsLossThresholdPct: 0.5,
+    epraAgoLossThresholdPct: 0.3,
+    waterIngressAlertMm: 20,
+    receiptFooter: "Thank you for fueling with Alpha Energy",
+  })
+  const [securityStatus, setSecurityStatus] = useState<{
+    explicitAuthSecretConfigured: boolean
+    usingServiceRoleKey: boolean
+    webhookSecretConfigured: boolean
+  } | null>(null)
+  const [appSettingsTableReady, setAppSettingsTableReady] = useState<boolean | null>(null)
+  const [savingAppPolicy, setSavingAppPolicy] = useState(false)
+  const [auditLogs, setAuditLogs] = useState<
+    Array<{
+      audit_log_id: number
+      action: string
+      entity_type: string
+      entity_id?: string | null
+      actor_username?: string | null
+      actor_role?: string | null
+      summary?: string | null
+      source?: string | null
+      created_at: string
+    }>
+  >([])
+  const [auditTableReady, setAuditTableReady] = useState<boolean | null>(null)
+
+  const refreshAuditTrail = async (schemaOverride?: string) => {
+    const schema = schemaOverride || getActiveDbSchema()
+    try {
+      const res = await fetch(`/api/audit-logs?schema=${encodeURIComponent(schema)}&limit=20`, {
+        cache: "no-store",
+      })
+      const json = await res.json().catch(() => null)
+      if (json?.success) {
+        setAuditTableReady(Boolean(json.tableReady))
+        setAuditLogs(Array.isArray(json.logs) ? json.logs : [])
+      }
+    } catch {
+      // Ignore transient load error
+    }
+  }
 
   useEffect(() => {
     const schema = getActiveDbSchema()
-    setTaxConfig(loadTaxConfig(schema))
+    const cachedTax = loadTaxConfig(schema)
+    setTaxConfig(cachedTax)
+    fetch(`/api/tax-settings?schema=${encodeURIComponent(schema)}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.config) {
+          const synced = mapRemoteTaxRowToConfig(data.config as RemoteTaxSettingsRow, cachedTax)
+          setTaxConfig(saveTaxConfig(synced, schema))
+        }
+      })
+      .catch(() => {})
+    fetch(`/api/app-settings?schema=${encodeURIComponent(schema)}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success) {
+          setAppSettingsTableReady(Boolean(data.tableReady))
+          if (data.securityStatus) setSecurityStatus(data.securityStatus)
+          if (data.settings) {
+            const st = data.settings
+            setAppPolicy({
+              enableFuelPos: st.enable_fuel_pos ?? true,
+              enableLubesPos: st.enable_lubes_pos ?? true,
+              enableGasesPos: st.enable_gases_pos ?? true,
+              enableCreditSales: st.enable_credit_sales ?? true,
+              enableCashDrops: st.enable_cash_drops ?? true,
+              enableRtt: st.enable_rtt ?? true,
+              requireMpesaLinkForMobileSale: st.require_mpesa_link_for_mobile_sale ?? true,
+              epraPmsLossThresholdPct: Number(st.epra_pms_loss_threshold_pct ?? 0.5),
+              epraAgoLossThresholdPct: Number(st.epra_ago_loss_threshold_pct ?? 0.3),
+              waterIngressAlertMm: Number(st.water_ingress_alert_mm ?? 20),
+              receiptFooter: st.receipt_footer || "Thank you for fueling with Alpha Energy",
+            })
+            if (st.company_name) {
+              setSettings((prev) => ({ ...prev, companyName: String(st.company_name) }))
+            }
+          }
+        }
+      })
+      .catch(() => {})
+    refreshAuditTrail(schema)
     const local = loadCreditorC2BSettings()
     setCreditorC2B(local)
     setApkMinutesDraft(String(Math.round((local.apkC2bVisibilitySeconds / 60) * 100) / 100))
@@ -237,15 +328,63 @@ function SettingsContent() {
     }
   }, [])
 
+  const [syncingTax, setSyncingTax] = useState(false)
+
+  const syncTaxConfigToServer = async (cfg: StationTaxConfig, quiet = false) => {
+    setSyncingTax(true)
+    try {
+      const res = await fetch("/api/tax-settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({
+          schema: activeSchema,
+          station_id: 0,
+          vat_rate_pct: cfg.vatRatePct,
+          fuel_vat_rate_pct: cfg.fuelVatRatePct ?? null,
+          lubes_vat_rate_pct: cfg.lubesVatRatePct ?? null,
+          gases_vat_rate_pct: cfg.gasesVatRatePct ?? null,
+          vat_enabled_fuel: cfg.vatEnabledFuel,
+          vat_enabled_lubes: cfg.vatEnabledLubes,
+          vat_enabled_gases: cfg.vatEnabledGases,
+          kra_pin: cfg.kraPin,
+          company_display_name: cfg.companyDisplayName,
+          show_vat_breakdown_on_receipts: cfg.showVatBreakdownOnReceipts,
+        }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!quiet) {
+        if (json?.syncedToDb) {
+          toast.success(
+            `VAT ${cfg.vatRatePct}% Synced to DB & Mobile APKs`,
+            "Live across Web Receipts, Invoices & all P58E Mobile Printers"
+          )
+        } else {
+          toast.info(
+            "Saved Locally Only",
+            json?.message || "Run migrations/add_tax_settings_and_atomic_c2b.sql to sync tax config across Mobile APKs"
+          )
+        }
+      }
+    } catch {
+      if (!quiet) {
+        toast.warning("Saved Locally", "Could not sync tax settings to server DB right now")
+      }
+    } finally {
+      setSyncingTax(false)
+    }
+  }
+
   const updateTaxConfig = (patch: Partial<StationTaxConfig>, quiet = false) => {
-    let nextRate = taxConfig.vatRatePct
+    let savedNext = taxConfig
     setTaxConfig((prev) => {
-      const saved = saveTaxConfig({ ...prev, ...patch }, activeSchema)
-      nextRate = saved.vatRatePct
-      return saved
+      savedNext = saveTaxConfig({ ...prev, ...patch }, activeSchema)
+      return savedNext
     })
     if (!quiet) {
-      toast.success(`VAT ${nextRate}% Tax Config Updated`, "Applied live to Thermal Receipts, Invoices & Sales")
+      toast.success(`VAT ${savedNext.vatRatePct}% Tax Config Updated`, "Click Save & Sync to APKs when finished editing")
     }
   }
 
@@ -760,6 +899,60 @@ function SettingsContent() {
                   </div>
                 </div>
 
+                {/* Optional Per-Category VAT Rate Overrides (for Combined Sales e.g. 8% Fuel + 16% Lubes/LPG) */}
+                <div className="p-3 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE]/80 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-[#0A224E]">
+                      Per-Category VAT Rates (Optional — blank uses Standard {taxConfig.vatRatePct}%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateTaxConfig({
+                          fuelVatRatePct: null,
+                          lubesVatRatePct: null,
+                          gasesVatRatePct: null,
+                        })
+                      }
+                      className="text-[10.5px] font-bold text-[#1D4ED8] hover:underline"
+                    >
+                      Reset to {taxConfig.vatRatePct}% Uniform
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {[
+                      { key: "fuelVatRatePct" as const, label: "Fuel Rate (%)" },
+                      { key: "lubesVatRatePct" as const, label: "Lubricants Rate (%)" },
+                      { key: "gasesVatRatePct" as const, label: "LPG Gases Rate (%)" },
+                    ].map((cat) => (
+                      <div key={cat.key}>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                          {cat.label}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max="50"
+                          value={taxConfig[cat.key] ?? ""}
+                          placeholder={`Default (${taxConfig.vatRatePct}%)`}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim()
+                            updateTaxConfig(
+                              {
+                                [cat.key]:
+                                  raw === "" ? null : Math.max(0, Math.min(50, parseFloat(raw) || 0)),
+                              },
+                              true
+                            )
+                          }}
+                          className="w-full px-3 py-1.5 rounded-xl border border-[#BFDBFE] bg-white font-mono text-xs font-bold text-[#0A224E]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
                 <ApkToggle
                   label={`Display Taxable Amount + ${taxConfig.vatRatePct}% VAT Breakdown Lines on All Thermal Receipts & A5 Invoices`}
                   checked={taxConfig.showVatBreakdownOnReceipts}
@@ -769,10 +962,16 @@ function SettingsContent() {
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => updateTaxConfig(taxConfig)}
-                    className="px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm hover:opacity-95"
+                    disabled={syncingTax}
+                    onClick={() => {
+                      const saved = saveTaxConfig(taxConfig, activeSchema)
+                      setTaxConfig(saved)
+                      syncTaxConfigToServer(saved, false)
+                    }}
+                    className="px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60"
                   >
-                    <Save className="w-3.5 h-3.5" /> Save Tax Settings ({taxConfig.vatRatePct}% VAT)
+                    <Save className="w-3.5 h-3.5" />{" "}
+                    {syncingTax ? "Syncing to APKs..." : `Save & Sync Tax Settings (${taxConfig.vatRatePct}% VAT)`}
                   </button>
                 </div>
               </div>
@@ -880,6 +1079,263 @@ function SettingsContent() {
                 </div>
               </ApkWaveCard>
             </div>
+
+            {/* Centralized DB App Settings + EPRA Wet-Stock Thresholds */}
+            <ApkWaveCard
+              icon={<Database className="w-4 h-4" />}
+              title="Centralized POS Modules & EPRA Thresholds (Synced Web + Android APK)"
+              description="Persists feature toggles, PMS 0.5% / AGO 0.3% EPRA dip loss tolerances, and water-ingress alerts to Supabase"
+              gradId="generalAppSyncWave"
+            >
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <ApkToggle
+                    label="Enable Fuel Forecourt POS"
+                    checked={appPolicy.enableFuelPos}
+                    onChange={(val) => setAppPolicy((p) => ({ ...p, enableFuelPos: val }))}
+                  />
+                  <ApkToggle
+                    label="Enable Lubricants Catalog POS"
+                    checked={appPolicy.enableLubesPos}
+                    onChange={(val) => setAppPolicy((p) => ({ ...p, enableLubesPos: val }))}
+                  />
+                  <ApkToggle
+                    label="Enable LPG Gases POS"
+                    checked={appPolicy.enableGasesPos}
+                    onChange={(val) => setAppPolicy((p) => ({ ...p, enableGasesPos: val }))}
+                  />
+                  <ApkToggle
+                    label="Allow Corporate Credit Sales"
+                    checked={appPolicy.enableCreditSales}
+                    onChange={(val) => setAppPolicy((p) => ({ ...p, enableCreditSales: val }))}
+                  />
+                  <ApkToggle
+                    label="Allow Attendant Office Cash Drops"
+                    checked={appPolicy.enableCashDrops}
+                    onChange={(val) => setAppPolicy((p) => ({ ...p, enableCashDrops: val }))}
+                  />
+                  <ApkToggle
+                    label="Allow Return Fuel (RTT) Logs"
+                    checked={appPolicy.enableRtt}
+                    onChange={(val) => setAppPolicy((p) => ({ ...p, enableRtt: val }))}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      EPRA PMS (Petrol) Loss Limit %
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="5"
+                      value={appPolicy.epraPmsLossThresholdPct}
+                      onChange={(e) =>
+                        setAppPolicy((p) => ({
+                          ...p,
+                          epraPmsLossThresholdPct: Math.max(0.05, Number(e.target.value) || 0.5),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      EPRA AGO (Diesel) Loss Limit %
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="5"
+                      value={appPolicy.epraAgoLossThresholdPct}
+                      onChange={(e) =>
+                        setAppPolicy((p) => ({
+                          ...p,
+                          epraAgoLossThresholdPct: Math.max(0.05, Number(e.target.value) || 0.3),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      Water Cut Alert Threshold (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="200"
+                      value={appPolicy.waterIngressAlertMm}
+                      onChange={(e) =>
+                        setAppPolicy((p) => ({
+                          ...p,
+                          waterIngressAlertMm: Math.max(1, Number(e.target.value) || 20),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-mono font-bold text-[#0A224E]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#0A224E] mb-1">
+                      Receipt Footer Note
+                    </label>
+                    <input
+                      type="text"
+                      value={appPolicy.receiptFooter}
+                      onChange={(e) => setAppPolicy((p) => ({ ...p, receiptFooter: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-semibold text-[#0A224E]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
+                    <span
+                      className={`px-2.5 py-1 rounded-full border ${
+                        securityStatus?.explicitAuthSecretConfigured
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                          : "bg-amber-50 border-amber-200 text-amber-800"
+                      }`}
+                    >
+                      {securityStatus?.explicitAuthSecretConfigured
+                        ? "HMAC AUTH_SESSION_SECRET Active"
+                        : "Set AUTH_SESSION_SECRET in Vercel Env"}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-full border ${
+                        securityStatus?.usingServiceRoleKey
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                          : "bg-amber-50 border-amber-200 text-amber-800"
+                      }`}
+                    >
+                      {securityStatus?.usingServiceRoleKey
+                        ? "SUPABASE_SERVICE_ROLE_KEY Active"
+                        : "Set SUPABASE_SERVICE_ROLE_KEY for Server Writes"}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-full border ${
+                        appSettingsTableReady
+                          ? "bg-blue-50 border-blue-200 text-blue-700"
+                          : "bg-slate-100 border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      {appSettingsTableReady ? "app_settings Table Ready" : "Pending SQL Migration"}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingAppPolicy}
+                    onClick={async () => {
+                      setSavingAppPolicy(true)
+                      try {
+                        const res = await fetch("/api/app-settings", {
+                          method: "POST",
+                          headers: {
+                            "Content-Type": "application/json",
+                            "x-db-schema": activeSchema,
+                          },
+                          body: JSON.stringify({
+                            schema: activeSchema,
+                            station_id: 0,
+                            company_name: settings.companyName,
+                            enable_fuel_pos: appPolicy.enableFuelPos,
+                            enable_lubes_pos: appPolicy.enableLubesPos,
+                            enable_gases_pos: appPolicy.enableGasesPos,
+                            enable_credit_sales: appPolicy.enableCreditSales,
+                            enable_cash_drops: appPolicy.enableCashDrops,
+                            enable_rtt: appPolicy.enableRtt,
+                            require_mpesa_link_for_mobile_sale:
+                              appPolicy.requireMpesaLinkForMobileSale,
+                            epra_pms_loss_threshold_pct: appPolicy.epraPmsLossThresholdPct,
+                            epra_ago_loss_threshold_pct: appPolicy.epraAgoLossThresholdPct,
+                            water_ingress_alert_mm: appPolicy.waterIngressAlertMm,
+                            receipt_footer: appPolicy.receiptFooter,
+                          }),
+                        })
+                        const json = await res.json().catch(() => null)
+                        if (!res.ok || !json?.success) {
+                          toast.error("Save Failed", json?.error || "Could not save app settings")
+                        } else if (json.syncedToDb) {
+                          toast.success(
+                            "App & EPRA Settings Synced",
+                            "Stored in Supabase & logged to Audit Trail"
+                          )
+                          refreshAuditTrail(activeSchema)
+                        } else {
+                          toast.info("Migration Required", json.message || "Run enterprise SQL first")
+                        }
+                      } finally {
+                        setSavingAppPolicy(false)
+                      }
+                    }}
+                    className="px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />{" "}
+                    {savingAppPolicy ? "Syncing..." : "Save & Sync App Settings"}
+                  </button>
+                </div>
+              </div>
+            </ApkWaveCard>
+
+            {/* Immutable Audit Trail (`audit_logs`) */}
+            <ApkWaveCard
+              icon={<Shield className="w-4 h-4" />}
+              title="Immutable Security & Operations Audit Trail (`audit_logs`)"
+              description="Tracks every price change, tax update, tank dip, bank statement match, and lock toggle"
+              gradId="generalAuditTrailWave"
+            >
+              {auditTableReady === false ? (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
+                  Run <code>migrations/enterprise_ultra_sync_and_security.sql</code> in Supabase SQL Editor to activate immutable <code>audit_logs</code>.
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div className="text-xs text-slate-500 py-3">
+                  No audit events recorded yet for schema <b>{activeSchema}</b>.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700 text-[10.5px] uppercase tracking-wider">
+                        <th className="px-3 py-2 text-left">Time</th>
+                        <th className="px-3 py-2 text-left">Action</th>
+                        <th className="px-3 py-2 text-left">Entity</th>
+                        <th className="px-3 py-2 text-left">Actor</th>
+                        <th className="px-3 py-2 text-left">Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {auditLogs.map((log) => (
+                        <tr key={log.audit_log_id} className="hover:bg-blue-50/40">
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                            {new Date(log.created_at).toLocaleString()}
+                          </td>
+                          <td className="px-3 py-2 font-extrabold text-blue-700 whitespace-nowrap">
+                            {log.action}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                            {log.entity_type}
+                            {log.entity_id ? ` #${log.entity_id}` : ""}
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-slate-800 whitespace-nowrap">
+                            {log.actor_username || "system"}
+                            {log.actor_role ? (
+                              <span className="ml-1 text-[10px] text-slate-400">({log.actor_role})</span>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">{log.summary || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </ApkWaveCard>
           </div>
         )}
       </div>

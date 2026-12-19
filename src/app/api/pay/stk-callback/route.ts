@@ -18,7 +18,14 @@ function getPrimaryDb(schema = "public") {
 export async function POST(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
-    const webhookSecret = process.env.DARAJA_WEBHOOK_SECRET
+    const webhookSecret = process.env.DARAJA_WEBHOOK_SECRET?.trim()
+    if (process.env.REQUIRE_WEBHOOK_SECRET === "true" && !webhookSecret) {
+      return NextResponse.json(
+        { ResultCode: 1, ResultDesc: "Webhook secret required by server policy" },
+        { status: 500 }
+      )
+    }
+
     if (webhookSecret) {
       const provided = (
         searchParams.get("token") ||
@@ -29,6 +36,15 @@ export async function POST(request: NextRequest) {
         provided.length !== webhookSecret.length ||
         !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(webhookSecret))
       ) {
+        const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
+        const targetSchema = searchParams.get("schema") || "public"
+        await writeServerAuditLog(targetSchema, {
+          action: "WEBHOOK_UNAUTHORIZED",
+          entity_type: "mpesa_stk_callback",
+          summary: "Rejected Daraja STK callback with invalid webhook secret",
+          ip_address: getClientIp(request),
+          source: "webhook",
+        })
         return NextResponse.json({ ResultCode: 1, ResultDesc: "Unauthorized" }, { status: 401 })
       }
     }

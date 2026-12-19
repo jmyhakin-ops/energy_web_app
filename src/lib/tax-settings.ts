@@ -6,6 +6,9 @@ export type TaxCategory = "fuel" | "lubes" | "gases"
 
 export interface StationTaxConfig {
   vatRatePct: number
+  fuelVatRatePct?: number | null
+  lubesVatRatePct?: number | null
+  gasesVatRatePct?: number | null
   vatEnabledFuel: boolean
   vatEnabledLubes: boolean
   vatEnabledGases: boolean
@@ -13,6 +16,21 @@ export interface StationTaxConfig {
   companyDisplayName: string
   showVatBreakdownOnReceipts: boolean
   updatedAt?: string
+}
+
+export interface RemoteTaxSettingsRow {
+  station_id?: number
+  vat_rate_pct?: number | null
+  fuel_vat_rate_pct?: number | null
+  lubes_vat_rate_pct?: number | null
+  gases_vat_rate_pct?: number | null
+  vat_enabled_fuel?: boolean | null
+  vat_enabled_lubes?: boolean | null
+  vat_enabled_gases?: boolean | null
+  kra_pin?: string | null
+  company_display_name?: string | null
+  show_vat_breakdown_on_receipts?: boolean | null
+  updated_at?: string | null
 }
 
 export const DEFAULT_VAT_RATE_PCT = 8
@@ -44,8 +62,16 @@ export function loadTaxConfig(schema?: string): StationTaxConfig {
     if (rawV2) {
       const parsed = JSON.parse(rawV2) as Partial<StationTaxConfig>
       const rate = Number(parsed.vatRatePct)
+      const optRate = (v: unknown) => {
+        if (v === null || v === undefined || v === "") return null
+        const n = Number(v)
+        return Number.isFinite(n) && n >= 0 && n <= 50 ? n : null
+      }
       return {
         vatRatePct: Number.isFinite(rate) && rate >= 0 && rate <= 50 ? rate : DEFAULT_VAT_RATE_PCT,
+        fuelVatRatePct: optRate(parsed.fuelVatRatePct),
+        lubesVatRatePct: optRate(parsed.lubesVatRatePct),
+        gasesVatRatePct: optRate(parsed.gasesVatRatePct),
         vatEnabledFuel: typeof parsed.vatEnabledFuel === "boolean" ? parsed.vatEnabledFuel : true,
         vatEnabledLubes: typeof parsed.vatEnabledLubes === "boolean" ? parsed.vatEnabledLubes : true,
         vatEnabledGases: typeof parsed.vatEnabledGases === "boolean" ? parsed.vatEnabledGases : true,
@@ -127,6 +153,53 @@ export function isVatEnabledForCategory(
       return cfg.vatEnabledGases
     default:
       return cfg.vatEnabledFuel
+  }
+}
+
+export function getVatRateForCategory(
+  category: TaxCategory,
+  config?: StationTaxConfig
+): number {
+  const cfg = config || loadTaxConfig()
+  const override =
+    category === "lubes"
+      ? cfg.lubesVatRatePct
+      : category === "gases"
+      ? cfg.gasesVatRatePct
+      : cfg.fuelVatRatePct
+  const n = Number(override)
+  if (override !== null && override !== undefined && Number.isFinite(n) && n >= 0 && n <= 50) {
+    return n
+  }
+  return cfg.vatRatePct
+}
+
+export function mapRemoteTaxRowToConfig(row: RemoteTaxSettingsRow, base?: StationTaxConfig): StationTaxConfig {
+  const cur = base || DEFAULT_TAX_CONFIG
+  const rateNum = Number(row.vat_rate_pct)
+  const optNum = (v: number | null | undefined) => {
+    if (v === null || v === undefined) return null
+    const n = Number(v)
+    return Number.isFinite(n) && n >= 0 && n <= 50 ? n : null
+  }
+  return {
+    vatRatePct: Number.isFinite(rateNum) && rateNum >= 0 && rateNum <= 50 ? rateNum : cur.vatRatePct,
+    fuelVatRatePct: optNum(row.fuel_vat_rate_pct),
+    lubesVatRatePct: optNum(row.lubes_vat_rate_pct),
+    gasesVatRatePct: optNum(row.gases_vat_rate_pct),
+    vatEnabledFuel: typeof row.vat_enabled_fuel === "boolean" ? row.vat_enabled_fuel : cur.vatEnabledFuel,
+    vatEnabledLubes: typeof row.vat_enabled_lubes === "boolean" ? row.vat_enabled_lubes : cur.vatEnabledLubes,
+    vatEnabledGases: typeof row.vat_enabled_gases === "boolean" ? row.vat_enabled_gases : cur.vatEnabledGases,
+    kraPin: typeof row.kra_pin === "string" ? row.kra_pin.trim().toUpperCase() : cur.kraPin,
+    companyDisplayName:
+      typeof row.company_display_name === "string" && row.company_display_name.trim()
+        ? row.company_display_name.trim()
+        : cur.companyDisplayName,
+    showVatBreakdownOnReceipts:
+      typeof row.show_vat_breakdown_on_receipts === "boolean"
+        ? row.show_vat_breakdown_on_receipts
+        : cur.showVatBreakdownOnReceipts,
+    updatedAt: row.updated_at || new Date().toISOString(),
   }
 }
 

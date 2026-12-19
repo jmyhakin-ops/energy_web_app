@@ -44,7 +44,7 @@ import {
   formatDateTime,
   getErrorMessage,
 } from "@/lib/utils"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 
 // ==================== DOMAIN INTERFACES ====================
 
@@ -888,21 +888,28 @@ export default function FuelPricesPage() {
 
   // Strict No-Rounding Save + Post-Save Integrity Verification
   const handleUpdatePrice = async (exactNewPrice: number, normalizedInput: string) => {
-    if (!supabase || !editingFuel) throw new Error("Database not connected")
+    if (!editingFuel) throw new Error("No fuel selected")
 
-    const { data, error } = await supabase
-      .from("fuel_types")
-      .update({
-        price_per_liter: exactNewPrice,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("fuel_type_id", editingFuel.fuel_type_id)
-      .select("*")
-      .single()
+    const activeSchema = getActiveDbSchema() || "public"
+    const res = await fetch("/api/db/mutate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-db-schema": activeSchema,
+      },
+      body: JSON.stringify({
+        schema: activeSchema,
+        operation: "fuel_type_price_update",
+        entity_id: editingFuel.fuel_type_id,
+        payload: { price_per_liter: exactNewPrice },
+      }),
+    })
+    const json = await res.json().catch(() => null)
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || "Failed updating fuel price")
+    }
 
-    if (error) throw error
-
-    const savedPrice = Number((data as FuelType)?.price_per_liter ?? exactNewPrice)
+    const savedPrice = Number((json.data as FuelType)?.price_per_liter ?? exactNewPrice)
     if (Math.abs(savedPrice - exactNewPrice) > 1e-6) {
       toast.error(
         "Database Rounding Warning",
@@ -910,22 +917,34 @@ export default function FuelPricesPage() {
       )
     } else {
       toast.success(
-        "Exact Rate Locked & Synced",
-        `${editingFuel.fuel_name}: ${formatExactPrice(savedPrice)}/L (No rounding applied)`
+        "Exact Rate Locked & Audited",
+        `${editingFuel.fuel_name}: ${formatExactPrice(savedPrice)}/L (Logged to Audit Trail)`
       )
     }
     await fetchAllData()
   }
 
   const handleToggleActive = async (fuel: FuelType) => {
-    if (!supabase) return
     try {
       const next = !fuel.is_active
-      const { error } = await supabase
-        .from("fuel_types")
-        .update({ is_active: next, updated_at: new Date().toISOString() })
-        .eq("fuel_type_id", fuel.fuel_type_id)
-      if (error) throw error
+      const activeSchema = getActiveDbSchema() || "public"
+      const res = await fetch("/api/db/mutate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({
+          schema: activeSchema,
+          operation: "fuel_type_price_update",
+          entity_id: fuel.fuel_type_id,
+          payload: { price_per_liter: fuel.price_per_liter, is_active: next },
+        }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Failed updating grade status")
+      }
       toast.success(
         next ? "Grade Activated" : "Grade Deactivated",
         `${fuel.fuel_name} is now ${next ? "active" : "inactive"}`

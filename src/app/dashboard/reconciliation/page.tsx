@@ -61,8 +61,16 @@ import {
 import { loadUndergroundTanks, computeTankStockSnapshot, type UndergroundTank } from "@/lib/underground-tanks"
 import { parseClosingAuditNotes } from "@/lib/shift-intelligence"
 import { exportSuperReconciliationExcel, printSuperReconciliationReport } from "@/lib/banking-reconciliation-export"
+import { BankMpesaCsvPanel } from "@/components/reconciliation/bank-mpesa-csv-panel"
 
-type ReconcilePillarTab = "overview" | "cash-bank" | "shifts-pos" | "c2b-mpesa" | "stock-tanks" | "debtors"
+type ReconcilePillarTab =
+  | "overview"
+  | "cash-bank"
+  | "bank-csv"
+  | "shifts-pos"
+  | "c2b-mpesa"
+  | "stock-tanks"
+  | "debtors"
 type PeriodPreset = "today" | "7d" | "30d" | "month" | "all"
 
 function getEatToday(): string {
@@ -118,6 +126,21 @@ export default function SuperReconciliationPage() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [activeTab, setActiveTab] = useState<ReconcilePillarTab>("overview")
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const tabParam = new URLSearchParams(window.location.search).get("tab")
+    if (
+      tabParam === "bank-csv" ||
+      tabParam === "cash-bank" ||
+      tabParam === "shifts-pos" ||
+      tabParam === "c2b-mpesa" ||
+      tabParam === "stock-tanks" ||
+      tabParam === "debtors"
+    ) {
+      setActiveTab(tabParam)
+    }
+  }, [])
   const [preset, setPreset] = useState<PeriodPreset>("30d")
   const [fromDate, setFromDate] = useState<string>(() => addDays(getEatToday(), -29))
   const [toDate, setToDate] = useState<string>(() => getEatToday())
@@ -850,6 +873,7 @@ export default function SuperReconciliationPage() {
             [
               { id: "overview", label: "360° Exception Radar & Charts", icon: ShieldCheck },
               { id: "cash-bank", label: "Cash, Drops, Debtors & Bank Matrix", icon: Landmark },
+              { id: "bank-csv", label: "Bank Statement & M-Pesa CSV Sync", icon: FileSpreadsheet },
               { id: "shifts-pos", label: `Shifts & Meters vs POS (${scopedShifts.length})`, icon: Clock },
               { id: "c2b-mpesa", label: `M-Pesa C2B Ledger (${scopedC2B.length})`, icon: Smartphone },
               { id: "stock-tanks", label: `Underground Tanks & Dips (${tankSnapshots.length})`, icon: Droplet },
@@ -1053,6 +1077,14 @@ export default function SuperReconciliationPage() {
               </div>
             </CardContent>
           </Card>
+        ) : activeTab === "bank-csv" ? (
+          <BankMpesaCsvPanel
+            stationId={selectedStationId}
+            bankDeposits={deposits}
+            c2bRows={c2bList}
+            reconciledBy=""
+            onSynced={() => loadAll()}
+          />
         ) : activeTab === "shifts-pos" ? (
           <Card className="bg-white/95 rounded-[24px] border border-white shadow-sm overflow-hidden">
             <CardContent className="p-0 overflow-x-auto">

@@ -7,9 +7,12 @@ import {
 } from "@/lib/shift-intelligence"
 import {
   UndergroundTank,
+  evaluateEpraWetStockTolerance,
+  parseDipEngineeringTag,
   resolveTankForDip,
   resolveTankForRefill,
   resolveTankForPump,
+  stripDipEngineeringTag,
   stripTankTagFromNotes,
 } from "@/lib/underground-tanks"
 import { exactDecimalDiff } from "@/lib/utils"
@@ -69,6 +72,15 @@ export interface DipRawRow {
   recorded_by: number | null
   notes: string | null
   created_at: string
+  tank_id?: number | null
+  dip_mm?: number | null
+  water_mm?: number | null
+  water_liters?: number | null
+  net_fuel_liters?: number | null
+  temperature_c?: number | null
+  epra_variance_pct?: number | null
+  epra_alert?: boolean | null
+  water_alert?: boolean | null
   station?: { station_name: string; station_code?: string | null } | null
   fuel_type?: { fuel_name: string; color_code: string; price_per_liter?: number } | null
 }
@@ -111,6 +123,15 @@ export interface EnrichedDipRecord {
   tankCode?: string | null
   tankName?: string | null
   tankKey?: string
+  dipMm?: number | null
+  waterMm?: number | null
+  waterLiters?: number | null
+  netFuelLiters?: number | null
+  temperatureC?: number | null
+  epraLimitPct?: number
+  epraVariancePct?: number | null
+  epraBreached?: boolean
+  waterAlert?: boolean
 }
 
 export interface TankDipSummary {
@@ -149,6 +170,10 @@ export interface TankDipSummary {
   daysCoverEst: number | null
   healthTier: "healthy" | "low" | "critical"
   recentDipsSeries: number[]
+  latestDipMm?: number | null
+  latestWaterMm?: number | null
+  epraBreached?: boolean
+  waterAlert?: boolean
 }
 
 export interface DailyDipChartPoint {
@@ -261,11 +286,13 @@ export function parseAuditDipTag(notes?: string | null): DipAuditTagData | null 
 
 export function stripAuditDipTags(notes?: string | null): string {
   if (!notes) return ""
-  return stripTankTagFromNotes(
-    notes
-      .replace(/\[AUDIT_DIP[^\]]*\]\s*/gi, "")
-      .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/gi, "")
-      .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/gi, "")
+  return stripDipEngineeringTag(
+    stripTankTagFromNotes(
+      notes
+        .replace(/\[AUDIT_DIP[^\]]*\]\s*/gi, "")
+        .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/gi, "")
+        .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/gi, "")
+    )
   ).trim()
 }
 
@@ -443,6 +470,24 @@ export function buildEnrichedDipRecords(params: {
 
       const readingLiters = Number(row.reading_liters || 0)
       const varianceKes = varianceLiters !== null && livePrice > 0 ? varianceLiters * livePrice : null
+      const engTag = parseDipEngineeringTag(row.notes)
+      const dipMm = row.dip_mm ?? engTag?.dipMm ?? null
+      const waterMm = row.water_mm ?? engTag?.waterMm ?? null
+      const waterLiters = row.water_liters ?? engTag?.waterLiters ?? null
+      const netFuelLiters = row.net_fuel_liters ?? engTag?.netFuelLiters ?? readingLiters
+      const temperatureC = row.temperature_c ?? engTag?.temperatureC ?? null
+      const fuelDisplayName = row.fuel_type?.fuel_name || ft?.fuel_name || `Fuel #${row.fuel_type_id}`
+      const epraEval = evaluateEpraWetStockTolerance({
+        fuelName: fuelDisplayName,
+        expectedBookLiters: expectedBookBeforeDip,
+        actualNetLiters: netFuelLiters,
+        waterMm,
+      })
+      const baseStatus = getDipVarianceStatus(varianceLiters)
+      const finalStatus: DipHealthStatus =
+        epraEval.epraBreached || epraEval.waterAlert || row.epra_alert || row.water_alert
+          ? "alert"
+          : baseStatus
 
       enriched.push({
         dip_reading_id: row.dip_reading_id,
@@ -450,7 +495,7 @@ export function buildEnrichedDipRecords(params: {
         fuel_type_id: row.fuel_type_id,
         stationName: row.station?.station_name || st?.station_name || `Station #${row.station_id}`,
         stationCode: row.station?.station_code || st?.station_code || "",
-        fuelName: row.fuel_type?.fuel_name || ft?.fuel_name || `Fuel #${row.fuel_type_id}`,
+        fuelName: fuelDisplayName,
         colorCode: row.fuel_type?.color_code || ft?.color_code || "#059669",
         reading_liters: readingLiters,
         reading_type: row.reading_type || "manual",
@@ -468,11 +513,20 @@ export function buildEnrichedDipRecords(params: {
         salesInPeriod: Number(salesInPeriod.toFixed(2)),
         varianceLiters,
         varianceKes,
-        varianceStatus: getDipVarianceStatus(varianceLiters),
+        varianceStatus: finalStatus,
         tankId: groupTank?.tankId ?? null,
         tankCode: groupTank?.tankCode ?? null,
         tankName: groupTank?.tankName ?? null,
         tankKey: groupKey,
+        dipMm,
+        waterMm,
+        waterLiters,
+        netFuelLiters,
+        temperatureC,
+        epraLimitPct: epraEval.limitPct,
+        epraVariancePct: row.epra_variance_pct ?? epraEval.variancePct,
+        epraBreached: Boolean(row.epra_alert || engTag?.epraAlert || epraEval.epraBreached),
+        waterAlert: Boolean(row.water_alert || engTag?.waterAlert || epraEval.waterAlert),
       })
     }
   }
@@ -634,6 +688,10 @@ export function buildLiveTankSummaries(params: {
         daysCoverEst,
         healthTier,
         recentDipsSeries,
+        latestDipMm: latestDip?.dipMm ?? null,
+        latestWaterMm: latestDip?.waterMm ?? null,
+        epraBreached: latestDip?.epraBreached ?? false,
+        waterAlert: latestDip?.waterAlert ?? false,
       })
     }
 
@@ -751,6 +809,10 @@ export function buildLiveTankSummaries(params: {
         daysCoverEst,
         healthTier,
         recentDipsSeries,
+        latestDipMm: latestDip?.dipMm ?? null,
+        latestWaterMm: latestDip?.waterMm ?? null,
+        epraBreached: latestDip?.epraBreached ?? false,
+        waterAlert: latestDip?.waterAlert ?? false,
       })
     }
   }

@@ -143,7 +143,7 @@ export default function DipReadingsPage() {
         supabase
           .from("dip_readings")
           .select(
-            "dip_reading_id, station_id, fuel_type_id, reading_liters, reading_type, recorded_by, notes, created_at, station:stations(station_name, station_code), fuel_type:fuel_types(fuel_name, color_code, price_per_liter)"
+            "*, station:stations(station_name, station_code), fuel_type:fuel_types(fuel_name, color_code, price_per_liter)"
           )
           .order("created_at", { ascending: false })
           .limit(1000),
@@ -467,10 +467,31 @@ export default function DipReadingsPage() {
     reading_liters: number
     reading_type: DipNormalizedType
     notes: string | null
+    tank_id?: number | null
+    dip_mm?: number | null
+    water_mm?: number | null
+    water_liters?: number | null
+    net_fuel_liters?: number | null
+    temperature_c?: number | null
+    epra_variance_pct?: number | null
+    epra_alert?: boolean
+    water_alert?: boolean
   }) => {
     if (!supabase) throw new Error("Supabase not configured")
+    const engFields = {
+      tank_id: payload.tank_id ?? null,
+      dip_mm: payload.dip_mm ?? null,
+      water_mm: payload.water_mm ?? null,
+      water_liters: payload.water_liters ?? null,
+      net_fuel_liters: payload.net_fuel_liters ?? payload.reading_liters,
+      temperature_c: payload.temperature_c ?? null,
+      epra_variance_pct: payload.epra_variance_pct ?? null,
+      epra_alert: Boolean(payload.epra_alert),
+      water_alert: Boolean(payload.water_alert),
+    }
+
     if (payload.dip_reading_id) {
-      const { error } = await supabase
+      let { error } = await supabase
         .from("dip_readings")
         .update({
           station_id: payload.station_id,
@@ -478,12 +499,26 @@ export default function DipReadingsPage() {
           reading_liters: payload.reading_liters,
           reading_type: payload.reading_type,
           notes: payload.notes,
+          ...engFields,
         })
         .eq("dip_reading_id", payload.dip_reading_id)
+      if (error && (error.message || "").toLowerCase().includes("column")) {
+        const retry = await supabase
+          .from("dip_readings")
+          .update({
+            station_id: payload.station_id,
+            fuel_type_id: payload.fuel_type_id,
+            reading_liters: payload.reading_liters,
+            reading_type: payload.reading_type,
+            notes: payload.notes,
+          })
+          .eq("dip_reading_id", payload.dip_reading_id)
+        error = retry.error
+      }
       if (error) throw error
       toast.success("Dip Updated", `Updated calibration #${payload.dip_reading_id} to ${payload.reading_liters.toLocaleString()} L`)
     } else {
-      const { error } = await supabase.from("dip_readings").insert([
+      let { error } = await supabase.from("dip_readings").insert([
         {
           station_id: payload.station_id,
           fuel_type_id: payload.fuel_type_id,
@@ -491,11 +526,35 @@ export default function DipReadingsPage() {
           reading_type: payload.reading_type,
           recorded_by: currentUserId,
           notes: payload.notes,
+          ...engFields,
         },
       ])
+      if (error && (error.message || "").toLowerCase().includes("column")) {
+        const retry = await supabase.from("dip_readings").insert([
+          {
+            station_id: payload.station_id,
+            fuel_type_id: payload.fuel_type_id,
+            reading_liters: payload.reading_liters,
+            reading_type: payload.reading_type,
+            recorded_by: currentUserId,
+            notes: payload.notes,
+          },
+        ])
+        error = retry.error
+      }
       if (error) throw error
       toast.success("Dip Recorded", `Saved physical reading: ${payload.reading_liters.toLocaleString()} L`)
     }
+
+    const { logAuditEvent } = await import("@/lib/audit-log")
+    logAuditEvent({
+      station_id: payload.station_id,
+      action: payload.dip_reading_id ? "DIP_UPDATED" : "DIP_RECORDED",
+      entity_type: "dip_readings",
+      entity_id: payload.dip_reading_id ?? payload.tank_id ?? null,
+      summary: `Dip ${payload.reading_liters} L${payload.dip_mm ? ` (${payload.dip_mm}mm)` : ""}${payload.epra_alert ? " [EPRA LOSS ALERT]" : ""}${payload.water_alert ? " [WATER ALERT]" : ""}`,
+      after_data: payload as unknown as Record<string, unknown>,
+    })
     await fetchData(true)
   }
 
@@ -1166,6 +1225,11 @@ export default function DipReadingsPage() {
                                 <p className="font-mono font-black text-sm text-emerald-700">
                                   {d.reading_liters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                                 </p>
+                                {d.dipMm != null && (
+                                  <p className="text-[10px] font-mono text-blue-700 font-bold">
+                                    {d.dipMm}mm{(d.waterMm ?? 0) > 0 ? ` · H2O ${d.waterMm}mm` : ""}
+                                  </p>
+                                )}
                                 {(d.refillsInPeriod > 0 || d.salesInPeriod > 0) && (
                                   <p className="text-[10px] font-mono text-slate-400">
                                     +{Math.round(d.refillsInPeriod)} / −{Math.round(d.salesInPeriod)} L
@@ -1185,6 +1249,16 @@ export default function DipReadingsPage() {
                                     ? `${d.varianceLiters >= 0 ? "+" : ""}${d.varianceLiters.toFixed(1)} L`
                                     : "Initial"}
                                 </span>
+                                {d.epraBreached && (
+                                  <p className="text-[9.5px] font-black text-rose-700 mt-0.5">
+                                    EPRA {d.epraVariancePct?.toFixed(2)}% &gt; {d.epraLimitPct}%
+                                  </p>
+                                )}
+                                {d.waterAlert && (
+                                  <p className="text-[9.5px] font-black text-amber-700 mt-0.5">
+                                    WATER {d.waterMm}mm
+                                  </p>
+                                )}
                                 {d.varianceKes !== null && (
                                   <p className={`text-[10px] font-mono mt-0.5 ${vStyle.textCls}`}>
                                     {formatExactPrice(d.varianceKes, { signed: true })}

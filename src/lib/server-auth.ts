@@ -15,18 +15,54 @@ export interface SessionPayload {
   exp: number
 }
 
+let warnedFallbackSecret = false
+
+export function isUsingExplicitAuthSecret(): boolean {
+  const candidates = [
+    process.env.AUTH_SESSION_SECRET,
+    process.env.SESSION_SECRET,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.DARAJA_WEBHOOK_SECRET,
+    process.env.MPESA_CONSUMER_SECRET,
+    process.env.AFRICASTALKING_API_KEY,
+    process.env.TWILIO_AUTH_TOKEN,
+    process.env.VERCEL_OIDC_TOKEN,
+  ]
+  return candidates.some((v) => typeof v === "string" && v.trim().length >= 16)
+}
+
 // Web Crypto compatible across BOTH Next.js Edge Middleware and Node.js API Routes
 function getSigningSecret(): string {
   const explicit =
     process.env.AUTH_SESSION_SECRET ||
+    process.env.SESSION_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.DARAJA_WEBHOOK_SECRET
+    process.env.DARAJA_WEBHOOK_SECRET ||
+    process.env.MPESA_CONSUMER_SECRET ||
+    process.env.AFRICASTALKING_API_KEY ||
+    process.env.TWILIO_AUTH_TOKEN ||
+    process.env.VERCEL_OIDC_TOKEN
   if (explicit && explicit.trim().length >= 16) {
     return explicit.trim()
   }
+
+  if (process.env.REQUIRE_STRICT_AUTH_SECRET === "true") {
+    throw new Error(
+      "SECURITY ERROR: AUTH_SESSION_SECRET (or SUPABASE_SERVICE_ROLE_KEY) must be configured when REQUIRE_STRICT_AUTH_SECRET=true."
+    )
+  }
+
+  if (process.env.NODE_ENV === "production" && !warnedFallbackSecret) {
+    warnedFallbackSecret = true
+    console.warn(
+      "[AlphaEnergy Security] AUTH_SESSION_SECRET is not set; using derived deployment fallback. Configure AUTH_SESSION_SECRET in Vercel environment variables."
+    )
+  }
+
+  const urlHost = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://alpha-energy.local"
   const projectRef = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "alpha-energy-default"
   const commitTag = process.env.VERCEL_GIT_COMMIT_SHA || "alpha-v2-hmac"
-  return `${projectRef}::${commitTag}`
+  return `${urlHost}::${projectRef}::${commitTag}`
 }
 
 function toBase64Url(bytes: Uint8Array): string {

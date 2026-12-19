@@ -466,6 +466,12 @@ export default function ManagerOfficeBankingPage() {
                   <Coins className="w-3.5 h-3.5" /> Cash Drops
                 </Link>
                 <Link
+                  href="/dashboard/reconciliation?tab=bank-csv"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" /> CSV / Bank API Sync
+                </Link>
+                <Link
                   href="/dashboard/credit-payments"
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition"
                 >
