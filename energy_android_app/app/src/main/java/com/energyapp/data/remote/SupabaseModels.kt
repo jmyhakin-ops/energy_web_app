@@ -613,7 +613,8 @@ data class NozzleMeterSnapshot(
     val soldNozzleA: Double = 0.0,
     val soldNozzleB: Double = 0.0,
     val rttNozzleA: Double = 0.0,
-    val rttNozzleB: Double = 0.0
+    val rttNozzleB: Double = 0.0,
+    val assignedNozzles: List<String> = listOf("A", "B")
 ) {
     val runningNozzleA: Double get() = startNozzleA + soldNozzleA + rttNozzleA
     val runningNozzleB: Double get() = startNozzleB + soldNozzleB + rttNozzleB

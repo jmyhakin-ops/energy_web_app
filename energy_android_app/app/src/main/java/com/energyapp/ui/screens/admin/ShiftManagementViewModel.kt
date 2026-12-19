@@ -22,7 +22,9 @@ data class Pump(
     val isShiftOpen: Boolean,
     val pumpShiftId: Int? = null,
     val stationId: Int = 0,
-    val fuelTypeId: Int? = null
+    val fuelTypeId: Int? = null,
+    val openNozzles: Set<String> = emptySet(),
+    val isFullyOccupied: Boolean = false
 )
 
 data class Shift(
@@ -39,6 +41,8 @@ data class ShiftManagementUiState(
     val openingMeterReading: String = "",
     val openingNozzle1Reading: String = "",
     val openingNozzle2Reading: String = "",
+    val assignNozzleA: Boolean = true,
+    val assignNozzleB: Boolean = true,
     val openingDipReading: String = "",
     val openingCashFloat: String = "0",
     val openingSalesDisplay: String = "0",
@@ -96,14 +100,20 @@ class ShiftManagementViewModel @Inject constructor(
                 val openShifts = openShiftsResult.getOrNull() ?: emptyList()
 
                 val pumps = pumpResponses.map { pump ->
-                    val openShift = openShifts.find { it.pumpId == pump.pumpId && !it.isClosed }
+                    val pumpOpenShifts = openShifts.filter { it.pumpId == pump.pumpId && !it.isClosed }
+                    val openShift = pumpOpenShifts.firstOrNull()
+                    val occupiedNozzles = pumpOpenShifts
+                        .flatMap { apiService.extractAssignedNozzlesFromShift(it) }
+                        .toSet()
                     Pump(
                         pumpId = pump.pumpId,
                         pumpName = pump.pumpName,
                         isShiftOpen = openShift != null,
                         pumpShiftId = openShift?.pumpShiftId,
                         stationId = pump.stationId ?: 0,
-                        fuelTypeId = pump.fuelTypeId
+                        fuelTypeId = pump.fuelTypeId,
+                        openNozzles = occupiedNozzles,
+                        isFullyOccupied = ("A" in occupiedNozzles && "B" in occupiedNozzles)
                     )
                 }
 
@@ -127,17 +137,28 @@ class ShiftManagementViewModel @Inject constructor(
     }
 
     fun selectPump(pump: Pump) {
-        _uiState.value = _uiState.value.copy(selectedPump = pump, isLoadingBaseline = true, error = null)
+        val freeA = "A" !in pump.openNozzles
+        val freeB = "B" !in pump.openNozzles
+        _uiState.value = _uiState.value.copy(
+            selectedPump = pump,
+            assignNozzleA = freeA,
+            assignNozzleB = freeB,
+            isLoadingBaseline = true,
+            error = null
+        )
         viewModelScope.launch {
             apiService.getStartShiftBaseline(pump.stationId, pump.pumpId, pump.fuelTypeId)
                 .onSuccess { b ->
                     if (_uiState.value.selectedPump?.pumpId == pump.pumpId) {
-                        _uiState.value = _uiState.value.copy(
+                        val cur = _uiState.value
+                        val effAuto = (if (cur.assignNozzleA) b.autoOpeningNozzle1 else 0.0) +
+                            (if (cur.assignNozzleB) b.autoOpeningNozzle2 else 0.0)
+                        _uiState.value = cur.copy(
                             baseline = b,
                             isLoadingBaseline = false,
                             openingNozzle1Reading = plainDec(b.autoOpeningNozzle1),
                             openingNozzle2Reading = plainDec(b.autoOpeningNozzle2),
-                            openingMeterReading = plainDec(b.autoOpeningMeter),
+                            openingMeterReading = plainDec(effAuto),
                             openingDipReading = plainDec(b.autoOpeningDipLiters),
                             openingCashFloat = plainDec(b.autoCashFloat),
                             openingSalesDisplay = plainDec(b.autoSalesDisplay)
@@ -154,14 +175,38 @@ class ShiftManagementViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(selectedShift = shift, error = null)
     }
 
+    fun toggleAssignNozzle(nozzleCode: String) {
+        val cur = _uiState.value
+        val pump = cur.selectedPump
+        val upper = nozzleCode.trim().uppercase()
+        if (pump != null && upper in pump.openNozzles) {
+            _uiState.value = cur.copy(error = "Nozzle $upper is already active in an open shift")
+            return
+        }
+        val nextA = if (upper == "A") !cur.assignNozzleA else cur.assignNozzleA
+        val nextB = if (upper == "B") !cur.assignNozzleB else cur.assignNozzleB
+        if (!nextA && !nextB) {
+            _uiState.value = cur.copy(error = "Keep at least Nozzle A or Nozzle B linked")
+            return
+        }
+        val n1 = if (nextA) (cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0) else 0.0
+        val n2 = if (nextB) (cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0) else 0.0
+        _uiState.value = cur.copy(
+            assignNozzleA = nextA,
+            assignNozzleB = nextB,
+            openingMeterReading = plainDec(n1 + n2),
+            error = null
+        )
+    }
+
     fun onOpeningMeterReadingChange(reading: String) {
         _uiState.value = _uiState.value.copy(openingMeterReading = reading, error = null)
     }
 
     fun onOpeningNozzle1ReadingChange(reading: String) {
         val cur = _uiState.value
-        val n1 = reading.toDoubleOrNull() ?: 0.0
-        val n2 = cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+        val n1 = if (cur.assignNozzleA) (reading.toDoubleOrNull() ?: 0.0) else 0.0
+        val n2 = if (cur.assignNozzleB) (cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0) else 0.0
         _uiState.value = cur.copy(
             openingNozzle1Reading = reading,
             openingMeterReading = plainDec(n1 + n2),
@@ -171,8 +216,8 @@ class ShiftManagementViewModel @Inject constructor(
 
     fun onOpeningNozzle2ReadingChange(reading: String) {
         val cur = _uiState.value
-        val n1 = cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0
-        val n2 = reading.toDoubleOrNull() ?: 0.0
+        val n1 = if (cur.assignNozzleA) (cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0) else 0.0
+        val n2 = if (cur.assignNozzleB) (reading.toDoubleOrNull() ?: 0.0) else 0.0
         _uiState.value = cur.copy(
             openingNozzle2Reading = reading,
             openingMeterReading = plainDec(n1 + n2),
@@ -189,11 +234,14 @@ class ShiftManagementViewModel @Inject constructor(
     }
 
     fun syncPhysicalToAuto() {
-        val b = _uiState.value.baseline ?: return
-        _uiState.value = _uiState.value.copy(
+        val cur = _uiState.value
+        val b = cur.baseline ?: return
+        val effAuto = (if (cur.assignNozzleA) b.autoOpeningNozzle1 else 0.0) +
+            (if (cur.assignNozzleB) b.autoOpeningNozzle2 else 0.0)
+        _uiState.value = cur.copy(
             openingNozzle1Reading = plainDec(b.autoOpeningNozzle1),
             openingNozzle2Reading = plainDec(b.autoOpeningNozzle2),
-            openingMeterReading = plainDec(b.autoOpeningMeter),
+            openingMeterReading = plainDec(effAuto),
             openingDipReading = plainDec(b.autoOpeningDipLiters),
             openingCashFloat = plainDec(b.autoCashFloat),
             openingSalesDisplay = plainDec(b.autoSalesDisplay)
@@ -416,8 +464,16 @@ class ShiftManagementViewModel @Inject constructor(
             return
         }
 
-        if (pump.isShiftOpen) {
-            _uiState.value = _uiState.value.copy(error = "This pump already has an open shift")
+        if (pump.isFullyOccupied) {
+            _uiState.value = _uiState.value.copy(error = "Both nozzles on this pump already have open shifts")
+            return
+        }
+
+        val state = _uiState.value
+        val hasA = state.assignNozzleA && ("A" !in pump.openNozzles)
+        val hasB = state.assignNozzleB && ("B" !in pump.openNozzles)
+        if (!hasA && !hasB) {
+            _uiState.value = _uiState.value.copy(error = "Select at least one available nozzle (A or B)")
             return
         }
 
@@ -431,12 +487,13 @@ class ShiftManagementViewModel @Inject constructor(
             return
         }
 
-        val state = _uiState.value
         val physicalDip = state.openingDipReading.toDoubleOrNull() ?: (state.baseline?.autoOpeningDipLiters ?: 0.0)
         val physicalFloat = state.openingCashFloat.toDoubleOrNull() ?: 0.0
         val physicalSalesDisp = state.openingSalesDisplay.toDoubleOrNull() ?: 0.0
         val exactRate = state.baseline?.exactFuelPrice ?: 0.0
-        val autoMeter = state.baseline?.autoOpeningMeter ?: 0.0
+        val autoN1 = if (hasA) (state.baseline?.autoOpeningNozzle1 ?: (state.baseline?.autoOpeningMeter ?: 0.0)) else 0.0
+        val autoN2 = if (hasB) (state.baseline?.autoOpeningNozzle2 ?: 0.0) else 0.0
+        val autoMeter = autoN1 + autoN2
         val autoDip = state.baseline?.autoOpeningDipLiters ?: 0.0
         val autoFloat = state.baseline?.autoCashFloat ?: 0.0
         val autoSalesDisp = state.baseline?.autoSalesDisplay ?: 0.0
@@ -447,10 +504,12 @@ class ShiftManagementViewModel @Inject constructor(
             try {
                 // Use API 24+ compatible date formatting
                 val currentTime = dateFormatter.format(Date())
-                val autoN1 = state.baseline?.autoOpeningNozzle1 ?: autoMeter
-                val autoN2 = state.baseline?.autoOpeningNozzle2 ?: 0.0
-                val physN1 = state.openingNozzle1Reading.toDoubleOrNull() ?: reading
-                val physN2 = state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val assignedList = buildList {
+                    if (hasA) add("A")
+                    if (hasB) add("B")
+                }
+                val physN1 = if (hasA) (state.openingNozzle1Reading.toDoubleOrNull() ?: reading) else 0.0
+                val physN2 = if (hasB) (state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0) else 0.0
                 val nozzlesJson = org.json.JSONArray().apply {
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 1)
@@ -460,6 +519,7 @@ class ShiftManagementViewModel @Inject constructor(
                         put("autoMeter", autoN1)
                         put("physicalMeter", physN1)
                         put("meterDiff", physN1 - autoN1)
+                        put("isAssigned", hasA)
                     })
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 2)
@@ -469,6 +529,7 @@ class ShiftManagementViewModel @Inject constructor(
                         put("autoMeter", autoN2)
                         put("physicalMeter", physN2)
                         put("meterDiff", physN2 - autoN2)
+                        put("isAssigned", hasB)
                     })
                 }
                 val auditJson = org.json.JSONObject().apply {
@@ -487,6 +548,7 @@ class ShiftManagementViewModel @Inject constructor(
                     put("salesDisplayDiff", physicalSalesDisp - autoSalesDisp)
                     put("exactFuelPrice", exactRate)
                     put("nozzles", nozzlesJson)
+                    put("assignedNozzles", org.json.JSONArray(assignedList))
                     put("baselineSource", state.baseline?.let { "${it.dipAnchorLabel} (${it.dipAnchorLiters} L) + Refills (${it.refillsSinceAnchor} L) - Sales (${it.salesSinceAnchor} L)" } ?: "Admin Start")
                     if (!state.baseline?.latestRefillCode.isNullOrBlank()) put("latestRefillCode", state.baseline?.latestRefillCode)
                     put("recordedAt", currentTime)
@@ -532,6 +594,8 @@ class ShiftManagementViewModel @Inject constructor(
                          openingMeterReading = "",
                          openingNozzle1Reading = "",
                          openingNozzle2Reading = "",
+                         assignNozzleA = true,
+                         assignNozzleB = true,
                          openingDipReading = "",
                         openingCashFloat = "0",
                         openingSalesDisplay = "0",

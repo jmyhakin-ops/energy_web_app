@@ -54,8 +54,15 @@ data class Pump(
     val fuelTypeName: String = "",
     val shiftName: String = "",          // Shift name (Morning, Evening, Night)
     val attendantId: Int? = null,        // Attendant assigned to this pump
-    val attendantName: String = ""       // Attendant name for display
-)
+    val attendantName: String = "",      // Attendant name for display
+    val assignedNozzles: List<String> = listOf("A", "B"),
+    val pumpShiftIdByNozzle: Map<String, Int> = emptyMap()
+) {
+    fun shiftIdForNozzle(nozzle: String): Int? {
+        val clean = if (nozzle.trim().equals("B", ignoreCase = true)) "B" else "A"
+        return pumpShiftIdByNozzle[clean] ?: currentShiftId
+    }
+}
 
 /**
  * Payment method enum
@@ -375,60 +382,83 @@ class SalesViewModel @Inject constructor(
                     val perms = preferencesManager.userPermissions.first()
                     val isAttendant = CreditorC2BFilter.isAttendantRole(roleName, perms)
 
-                    // Determine pumps assigned specifically to this logged-in attendant
-                    val openAssignedPumpIds = if (userId > 0) {
-                        openShifts
-                            .filter { !it.isClosed && it.attendantId == userId }
-                            .map { it.pumpId }
-                            .toSet()
+                    val activeOpenShifts = openShifts.filter { !it.isClosed }
+                    // Strictly scope to the logged-in user's open shift(s) and ONLY the nozzle(s) linked at shift start
+                    val userOpenShifts = if (userId > 0) {
+                        activeOpenShifts.filter { it.attendantId == userId }
                     } else {
-                        emptySet()
+                        emptyList()
                     }
-                    val recentAssignedPumpIds = if (isAttendant && userId > 0 && openAssignedPumpIds.isEmpty()) {
-                        (supabaseApiService.getRecentShiftsForAttendant(userId).getOrNull() ?: emptyList())
-                            .take(1)
-                            .map { it.pumpId }
-                            .toSet()
-                    } else {
-                        emptySet()
-                    }
-                    val assignedPumpIds = openAssignedPumpIds.ifEmpty { recentAssignedPumpIds }
 
-                    // Build full pump list first
-                    val allMappedPumps = pumpResponses
-                        .map { pumpResponse ->
-                            val openShift = openShifts.find { it.pumpId == pumpResponse.pumpId && !it.isClosed }
-                            val fuelType = fuelTypes.find { it.fuelTypeId == pumpResponse.fuelTypeId }
-                            val shiftDef = if (openShift != null) shifts.find { it.shiftId == openShift.shiftId } else null
+                    val strictUserScoping = isAttendant || userOpenShifts.isNotEmpty()
+                    val effectiveOpenShifts = if (strictUserScoping) userOpenShifts else activeOpenShifts
 
-                            Pump(
-                                pumpId = pumpResponse.pumpId,
-                                pumpName = pumpResponse.pumpName,
-                                currentShiftId = openShift?.pumpShiftId,
-                                fuelTypeId = pumpResponse.fuelTypeId,
-                                pricePerLiter = fuelType?.pricePerLiter ?: 0.0,
-                                fuelTypeName = fuelType?.fuelName ?: "",
-                                shiftName = shiftDef?.shiftName ?: "",
-                                attendantId = openShift?.attendantId,
-                                attendantName = ""
-                            )
+                    fun mapPumpWithOpenShifts(
+                        pumpResponse: com.energyapp.data.remote.models.PumpResponse,
+                        shiftsForPump: List<com.energyapp.data.remote.models.PumpShiftResponse>
+                    ): Pump {
+                        val fuelType = fuelTypes.find { it.fuelTypeId == pumpResponse.fuelTypeId }
+                        val primaryShift = shiftsForPump.firstOrNull()
+                        val shiftDef = if (primaryShift != null) shifts.find { it.shiftId == primaryShift.shiftId } else null
+
+                        val nozzleShiftMap = linkedMapOf<String, Int>()
+                        val mergedNozzles = linkedSetOf<String>()
+                        shiftsForPump.forEach { s ->
+                            supabaseApiService.extractAssignedNozzlesFromShift(s).forEach { nz ->
+                                val norm = if (nz.equals("B", ignoreCase = true)) "B" else "A"
+                                mergedNozzles.add(norm)
+                                nozzleShiftMap.putIfAbsent(norm, s.pumpShiftId)
+                            }
                         }
-                        .sortedByDescending { it.currentShiftId != null }
+                        val orderedNozzles = if (shiftsForPump.isNotEmpty()) {
+                            listOf("A", "B").filter { it in mergedNozzles }.ifEmpty { listOf("A") }
+                        } else {
+                            listOf("A", "B")
+                        }
 
-                    // For Pump Attendants: restrict and lock Choose Pump to ONLY their assigned pump(s)
-                    val attendantScopedPumps = if (isAttendant && assignedPumpIds.isNotEmpty()) {
-                        allMappedPumps.filter { it.pumpId in assignedPumpIds }.ifEmpty { allMappedPumps }
-                    } else {
-                        allMappedPumps
+                        return Pump(
+                            pumpId = pumpResponse.pumpId,
+                            pumpName = pumpResponse.pumpName,
+                            currentShiftId = primaryShift?.pumpShiftId,
+                            fuelTypeId = pumpResponse.fuelTypeId,
+                            pricePerLiter = primaryShift?.fuelPricePerLiter?.takeIf { it > 0.0 }
+                                ?: fuelType?.pricePerLiter ?: 0.0,
+                            fuelTypeName = fuelType?.fuelName ?: "",
+                            shiftName = shiftDef?.shiftName ?: "",
+                            attendantId = primaryShift?.attendantId,
+                            attendantName = "",
+                            assignedNozzles = orderedNozzles,
+                            pumpShiftIdByNozzle = nozzleShiftMap
+                        )
                     }
-                    val isAssignedFiltered = isAttendant && assignedPumpIds.isNotEmpty()
-                    val shouldLockPump = isAssignedFiltered && attendantScopedPumps.size <= 1
+
+                    // For Attendants (or any user with active open shifts): STRICTLY ONLY show pumps & nozzles opened for them — zero fallback
+                    val attendantScopedPumps = if (strictUserScoping) {
+                        val shiftsByPump = effectiveOpenShifts.groupBy { it.pumpId }
+                        pumpResponses
+                            .mapNotNull { pr ->
+                                val matching = shiftsByPump[pr.pumpId].orEmpty()
+                                if (matching.isEmpty()) null else mapPumpWithOpenShifts(pr, matching)
+                            }
+                    } else {
+                        val shiftsByPump = effectiveOpenShifts.groupBy { it.pumpId }
+                        pumpResponses
+                            .map { pr -> mapPumpWithOpenShifts(pr, shiftsByPump[pr.pumpId].orEmpty()) }
+                            .sortedByDescending { it.currentShiftId != null }
+                    }
+                    val isAssignedFiltered = strictUserScoping
+                    val shouldLockPump = strictUserScoping && attendantScopedPumps.size <= 1
 
                     val salesCountResult = supabaseApiService.getLatestSalesCount()
                     val salesCount = salesCountResult.getOrNull() ?: _uiState.value.salesCount
                     val selected = attendantScopedPumps.find { it.pumpId == _uiState.value.selectedPump?.pumpId }
                         ?: attendantScopedPumps.firstOrNull()
                     val currentShift = selected?.shiftName ?: ""
+                    val resolvedSelectedNozzle = selected?.let { sel ->
+                        val curNz = _uiState.value.selectedNozzle
+                        if (sel.assignedNozzles.any { it.equals(curNz, ignoreCase = true) }) curNz
+                        else sel.assignedNozzles.firstOrNull() ?: "A"
+                    } ?: "A"
 
                     val lubById = loadedLubs.associateBy { it.lubricantId }
                     val gasById = loadedGases.associateBy { it.gasId }
@@ -446,6 +476,7 @@ class SalesViewModel @Inject constructor(
                     _uiState.value = _uiState.value.copy(
                         pumps = attendantScopedPumps,
                         selectedPump = selected,
+                        selectedNozzle = resolvedSelectedNozzle,
                         isLoadingPumps = false,
                         fuelTypes = fuelTypes,
                         lubricants = loadedLubs,
@@ -468,7 +499,7 @@ class SalesViewModel @Inject constructor(
                     generateReceiptNumber(salesCount)
                     selected?.let {
                         refreshTankStockForPump(it, assignedStationId)
-                        refreshNozzleMetersForPump(it)
+                        refreshNozzleMetersForPump(it, resolvedSelectedNozzle)
                     }
                     loadC2BTransactions(silent = true)
 
@@ -538,8 +569,15 @@ class SalesViewModel @Inject constructor(
             Log.w(TAG, "⛔ Blocked attempt to select unassigned pump ${pump.pumpName}")
             return
         }
+        val curNz = _uiState.value.selectedNozzle
+        val resolvedNozzle = if (pump.assignedNozzles.any { it.equals(curNz, ignoreCase = true) }) {
+            curNz
+        } else {
+            pump.assignedNozzles.firstOrNull() ?: "A"
+        }
         _uiState.value = _uiState.value.copy(
             selectedPump = pump,
+            selectedNozzle = resolvedNozzle,
             pricePerLiter = pump.pricePerLiter,
             currentShiftName = pump.shiftName,
             error = null
@@ -547,19 +585,26 @@ class SalesViewModel @Inject constructor(
         // Recalculate liters with new price
         calculateLiters(_uiState.value.amount)
         refreshTankStockForPump(pump, _uiState.value.assignedStationId)
-        refreshNozzleMetersForPump(pump)
-        Log.d(TAG, "Pump selected: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
+        refreshNozzleMetersForPump(pump, resolvedNozzle)
+        Log.d(TAG, "Pump selected: ${pump.pumpName} Nozzle $resolvedNozzle, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
     }
 
     fun selectNozzle(nozzle: String) {
         val clean = if (nozzle.trim().equals("B", ignoreCase = true)) "B" else "A"
+        val curPump = _uiState.value.selectedPump
+        if (curPump != null && curPump.assignedNozzles.none { it.equals(clean, ignoreCase = true) }) {
+            Log.w(TAG, "🔒 Blocked attempt to select unlinked Nozzle $clean on ${curPump.pumpName}")
+            return
+        }
         _uiState.value = _uiState.value.copy(
             selectedNozzle = clean,
             error = null
         )
-        _uiState.value.selectedPump?.let { p ->
-            if (_uiState.value.nozzleMetersByPumpId[p.pumpId] == null) {
-                refreshNozzleMetersForPump(p)
+        curPump?.let { p ->
+            val targetShiftId = p.shiftIdForNozzle(clean)
+            val snap = _uiState.value.nozzleMetersByPumpId[p.pumpId]
+            if (snap == null || (targetShiftId != null && snap.pumpShiftId != targetShiftId)) {
+                refreshNozzleMetersForPump(p, clean)
             }
         }
         val pName = _uiState.value.selectedPump?.pumpName ?: "Pump"
@@ -567,15 +612,16 @@ class SalesViewModel @Inject constructor(
     }
 
     fun refreshActiveNozzleMeters() {
-        _uiState.value.selectedPump?.let { refreshNozzleMetersForPump(it) }
+        _uiState.value.selectedPump?.let { refreshNozzleMetersForPump(it, _uiState.value.selectedNozzle) }
     }
 
-    fun refreshNozzleMetersForPump(pump: Pump) {
+    fun refreshNozzleMetersForPump(pump: Pump, nozzleCode: String = _uiState.value.selectedNozzle) {
         val ftId = pump.fuelTypeId
         val baselineFallback = ftId?.let { _uiState.value.tankStockByFuelType[it] }
+        val targetShiftId = pump.shiftIdForNozzle(nozzleCode)
         viewModelScope.launch {
             supabaseApiService.getLiveNozzleMeterSnapshot(
-                pumpShiftId = pump.currentShiftId,
+                pumpShiftId = targetShiftId,
                 pumpId = pump.pumpId,
                 attendantId = pump.attendantId ?: userId,
                 fallbackStartA = baselineFallback?.autoOpeningNozzle1 ?: 0.0,
@@ -589,7 +635,7 @@ class SalesViewModel @Inject constructor(
     }
 
     private fun bumpLiveNozzleReading(pump: Pump, nozzleCode: String, soldLiters: Double) {
-        val shiftId = pump.currentShiftId ?: return
+        val shiftId = pump.shiftIdForNozzle(nozzleCode) ?: return
         if (soldLiters <= 0.0) return
         val isB = nozzleCode.trim().equals("B", ignoreCase = true)
         val existing = _uiState.value.nozzleMetersByPumpId[pump.pumpId] ?: NozzleMeterSnapshot(pumpShiftId = shiftId)
@@ -603,7 +649,7 @@ class SalesViewModel @Inject constructor(
         )
         viewModelScope.launch {
             supabaseApiService.recordNozzleSaleIncrement(shiftId, nozzleCode, soldLiters)
-            refreshNozzleMetersForPump(pump)
+            refreshNozzleMetersForPump(pump, nozzleCode)
         }
     }
 
@@ -928,7 +974,7 @@ fun switchToFuelType(fuelTypeId: Int) {
 
         val validationError = when {
             pump == null -> "Please select a dispenser pump above"
-            pump.currentShiftId == null -> "Please select a pump with an active shift"
+            pump.shiftIdForNozzle(currentState.selectedNozzle) == null -> "Please select a pump & nozzle with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
             amountStr.toDoubleOrNull() == null -> "Please enter a valid amount"
             amountStr.toDouble() <= 0 -> "Amount must be greater than 0"
@@ -961,7 +1007,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             _uiState.value = _uiState.value.copy(isProcessing = true)
 
             try {
-                val shiftId = pump!!.currentShiftId ?: 0
+                val shiftId = pump!!.shiftIdForNozzle(_uiState.value.selectedNozzle) ?: 0
                 val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
 
                 // Always refresh receipt number from DB before saving to prevent 409 duplicate key
@@ -1115,7 +1161,7 @@ fun switchToFuelType(fuelTypeId: Int) {
 
         return when {
             pump == null -> "Please select a dispenser pump above"
-            pump.currentShiftId == null -> "Please select a pump with an active shift"
+            pump.shiftIdForNozzle(_uiState.value.selectedNozzle) == null -> "Please select a pump & nozzle with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
             amountStr.toDoubleOrNull() == null -> "Please enter a valid amount"
             amountStr.toDouble() <= 0 -> "Amount must be greater than 0"
@@ -1198,7 +1244,7 @@ fun switchToFuelType(fuelTypeId: Int) {
         if (totalAmt <= 0.0) return "Enter Fuel amount and/or add Lubes or Gases items first"
         if (state.fuelAmountValue > 0.0) {
             val pump = state.selectedPump ?: return "Please select a dispenser pump above for fuel"
-            if (pump.currentShiftId == null) return "Please select a pump with an active shift for fuel"
+            if (pump.shiftIdForNozzle(state.selectedNozzle) == null) return "Please select a pump & nozzle with an active shift for fuel"
         }
         for (item in state.cartLubeItems) {
             if (item.quantity > item.lubricant.stockQuantity) {
@@ -1254,7 +1300,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             _uiState.value = _uiState.value.copy(isProcessing = true)
 
             try {
-                val shiftId = pump.currentShiftId ?: 0
+                val shiftId = pump.shiftIdForNozzle(_uiState.value.selectedNozzle) ?: 0
                 val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
 
                 // Always refresh receipt number from DB before saving to prevent 409 duplicate key
@@ -1390,7 +1436,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             paymentStartTime = System.currentTimeMillis()
 
             try {
-                val shiftId = pump.currentShiftId ?: 0
+                val shiftId = pump.shiftIdForNozzle(_uiState.value.selectedNozzle) ?: 0
                 val formattedPhone = MpesaConfig.formatPhoneNumber(mobile)
 
                 Log.d(TAG, "📞 Formatted phone: $formattedPhone")
@@ -2447,8 +2493,9 @@ fun switchToFuelType(fuelTypeId: Int) {
                 // 1. FUEL LEG (if fuel > 0)
                 var linkedFuelSaleId: Int? = null
                 var salesInsertedCount = 0
-                if (fuelAmt > 0.0 && pump != null && pump.currentShiftId != null) {
-                    val shiftId = pump.currentShiftId
+                val fuelShiftId = pump?.shiftIdForNozzle(state.selectedNozzle)
+                if (fuelAmt > 0.0 && pump != null && fuelShiftId != null) {
+                    val shiftId = fuelShiftId
                     val totalFuelLiters = if (pricePerLiter > 0.0) fuelAmt / pricePerLiter else 0.0
                     if (isCredit) {
                         insertFuelSaleWithRetry("RCP-CCR", "${baseReceipt}F") { rcp ->
@@ -2853,7 +2900,7 @@ fun switchToFuelType(fuelTypeId: Int) {
         print58mmAfter: Boolean
     ) {
         val pump = _uiState.value.selectedPump ?: return
-        val shiftId = pump.currentShiftId ?: return
+        val shiftId = pump.shiftIdForNozzle(_uiState.value.selectedNozzle) ?: return
         val pricePerLiter = _uiState.value.pricePerLiter
 
         viewModelScope.launch {
@@ -3003,14 +3050,15 @@ fun switchToFuelType(fuelTypeId: Int) {
             _uiState.value = _uiState.value.copy(validationError = "Please select a pump")
             return
         }
-        if (pump.currentShiftId == null) {
-            _uiState.value = _uiState.value.copy(validationError = "No active shift for selected pump")
+        val linkShiftId = pump.shiftIdForNozzle(_uiState.value.selectedNozzle)
+        if (linkShiftId == null) {
+            _uiState.value = _uiState.value.copy(validationError = "No active shift for selected pump & nozzle")
             return
         }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isProcessing = true, error = null, validationError = null)
             try {
-                val shiftId = pump.currentShiftId
+                val shiftId = linkShiftId
                 val pricePerLiter = _uiState.value.pricePerLiter
                 val litersSold = if (pricePerLiter > 0) c2bTransaction.amount / pricePerLiter else 0.0
                 val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
@@ -3144,8 +3192,9 @@ fun switchToFuelType(fuelTypeId: Int) {
             _uiState.value = _uiState.value.copy(validationError = "Please select a pump")
             return
         }
-        if (pump.currentShiftId == null) {
-            _uiState.value = _uiState.value.copy(validationError = "No active shift for selected pump")
+        val bulkShiftId = pump.shiftIdForNozzle(_uiState.value.selectedNozzle)
+        if (bulkShiftId == null) {
+            _uiState.value = _uiState.value.copy(validationError = "No active shift for selected pump & nozzle")
             return
         }
         
@@ -3165,7 +3214,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             try {
                 for (c2bTransaction in transactions) {
                     try {
-                        val shiftId = pump.currentShiftId
+                        val shiftId = bulkShiftId
                         val salesCount = _uiState.value.salesCount + successCount
                         val nextNum = salesCount + 1
                         val saleIdNo = "RCP-${nextNum.toString().padStart(5, '0')}"

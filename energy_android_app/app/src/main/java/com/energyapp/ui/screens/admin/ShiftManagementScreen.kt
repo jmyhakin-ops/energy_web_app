@@ -185,12 +185,18 @@ fun ShiftManagementScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             row.forEachIndexed { colIdx, pump ->
+                                                val tileSub = when {
+                                                    pump.isFullyOccupied -> "A & B Active"
+                                                    "A" in pump.openNozzles -> "Nozzle B Free"
+                                                    "B" in pump.openNozzles -> "Nozzle A Free"
+                                                    else -> "Nozzle A & B"
+                                                }
                                                 SuperPumpOrbTile(
                                                     pumpName = pump.pumpName,
-                                                    subtitle = "Nozzle A & B",
+                                                    subtitle = tileSub,
                                                     index = rowIdx * 3 + colIdx,
                                                     isSelected = uiState.selectedPump == pump,
-                                                    isBusy = pump.isShiftOpen,
+                                                    isBusy = pump.isFullyOccupied,
                                                     onClick = { viewModel.selectPump(pump) },
                                                     modifier = Modifier.weight(1f)
                                                 )
@@ -326,13 +332,88 @@ fun ShiftManagementScreen(
                                     }
                                 }
 
+                                val inUseA = uiState.selectedPump?.openNozzles?.contains("A") == true
+                                val inUseB = uiState.selectedPump?.openNozzles?.contains("B") == true
+                                val linkA = uiState.assignNozzleA && !inUseA
+                                val linkB = uiState.assignNozzleB && !inUseB
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = when {
+                                            inUseA -> Color(0xFFFEE2E2)
+                                            linkA -> AccentGreen.copy(alpha = 0.14f)
+                                            else -> DarkSurface
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (inUseA) AuroraRose else if (linkA) AccentGreen else Color.LightGray
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable(enabled = !inUseA && !uiState.isLoading) {
+                                                viewModel.toggleAssignNozzle("A")
+                                            }
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                inUseA -> "Nozzle A IN USE"
+                                                linkA -> "✓ Link Nozzle A"
+                                                else -> "Nozzle A Unlinked"
+                                            },
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when {
+                                                inUseA -> AuroraRose
+                                                linkA -> AccentGreen
+                                                else -> TextSecondary
+                                            },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = when {
+                                            inUseB -> Color(0xFFFEE2E2)
+                                            linkB -> AccentGreen.copy(alpha = 0.14f)
+                                            else -> DarkSurface
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (inUseB) AuroraRose else if (linkB) AccentGreen else Color.LightGray
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable(enabled = !inUseB && !uiState.isLoading) {
+                                                viewModel.toggleAssignNozzle("B")
+                                            }
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                inUseB -> "Nozzle B IN USE"
+                                                linkB -> "✓ Link Nozzle B"
+                                                else -> "Nozzle B Unlinked"
+                                            },
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when {
+                                                inUseB -> AuroraRose
+                                                linkB -> AccentGreen
+                                                else -> TextSecondary
+                                            },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(
-                                        value = uiState.openingNozzle1Reading,
+                                        value = if (linkA) uiState.openingNozzle1Reading else "",
                                         onValueChange = viewModel::onOpeningNozzle1ReadingChange,
                                         modifier = Modifier.weight(1f),
                                         label = { Text("$startPumpName Nozzle A", fontSize = 10.sp, maxLines = 1) },
-                                        placeholder = { Text("Nozzle A Start (L)", fontSize = 11.sp, color = TextSecondary) },
+                                        placeholder = { Text(if (linkA) "Nozzle A Start (L)" else "Unlinked", fontSize = 11.sp, color = TextSecondary) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
                                         shape = RoundedCornerShape(12.dp),
@@ -344,14 +425,14 @@ fun ShiftManagementScreen(
                                             focusedBorderColor = PrimaryBlue,
                                             unfocusedBorderColor = Color.Transparent
                                         ),
-                                        enabled = !uiState.isLoading
+                                        enabled = !uiState.isLoading && linkA
                                     )
                                     OutlinedTextField(
-                                        value = uiState.openingNozzle2Reading,
+                                        value = if (linkB) uiState.openingNozzle2Reading else "",
                                         onValueChange = viewModel::onOpeningNozzle2ReadingChange,
                                         modifier = Modifier.weight(1f),
                                         label = { Text("$startPumpName Nozzle B", fontSize = 10.sp, maxLines = 1) },
-                                        placeholder = { Text("Nozzle B Start (L)", fontSize = 11.sp, color = TextSecondary) },
+                                        placeholder = { Text(if (linkB) "Nozzle B Start (L)" else "Unlinked", fontSize = 11.sp, color = TextSecondary) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
                                         shape = RoundedCornerShape(12.dp),
@@ -363,7 +444,7 @@ fun ShiftManagementScreen(
                                             focusedBorderColor = PrimaryBlue,
                                             unfocusedBorderColor = Color.Transparent
                                         ),
-                                        enabled = !uiState.isLoading
+                                        enabled = !uiState.isLoading && linkB
                                     )
                                 }
 

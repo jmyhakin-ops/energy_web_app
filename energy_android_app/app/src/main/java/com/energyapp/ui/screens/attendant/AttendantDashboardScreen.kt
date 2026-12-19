@@ -1240,6 +1240,8 @@ fun ExecutiveStartShiftScreenContent(
     openingReading: String,
     openingNozzle1Reading: String = "",
     openingNozzle2Reading: String = "",
+    assignNozzleA: Boolean = true,
+    assignNozzleB: Boolean = true,
     openingSalesReading: String = "",
     openingDipReading: String = "",
     openingCashFloat: String = "0",
@@ -1256,6 +1258,8 @@ fun ExecutiveStartShiftScreenContent(
     onReadingChanged: (String) -> Unit,
     onNozzle1ReadingChanged: ((String) -> Unit)? = null,
     onNozzle2ReadingChanged: ((String) -> Unit)? = null,
+    onToggleNozzleA: (() -> Unit)? = null,
+    onToggleNozzleB: (() -> Unit)? = null,
     onSalesReadingChanged: (String) -> Unit = {},
     onDipReadingChanged: (String) -> Unit = {},
     onCashFloatChanged: (String) -> Unit = {},
@@ -1648,13 +1652,48 @@ fun ExecutiveStartShiftScreenContent(
                                 )
                             }
                             if (onNozzle1ReadingChanged != null && onNozzle2ReadingChanged != null) {
+                                if (onToggleNozzleA != null && onToggleNozzleB != null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (assignNozzleA) AuroraEmerald.copy(alpha = 0.14f) else Color(0xFFF1F5F9),
+                                            border = BorderStroke(1.dp, if (assignNozzleA) AuroraEmerald else Color(0xFFCBD5E1)),
+                                            modifier = Modifier.weight(1f).clickable { onToggleNozzleA() }
+                                        ) {
+                                            Text(
+                                                text = if (assignNozzleA) "✓ Link Nozzle A" else "Nozzle A Unlinked",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (assignNozzleA) AuroraEmerald else TextSecondary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (assignNozzleB) AuroraEmerald.copy(alpha = 0.14f) else Color(0xFFF1F5F9),
+                                            border = BorderStroke(1.dp, if (assignNozzleB) AuroraEmerald else Color(0xFFCBD5E1)),
+                                            modifier = Modifier.weight(1f).clickable { onToggleNozzleB() }
+                                        ) {
+                                            Text(
+                                                text = if (assignNozzleB) "✓ Link Nozzle B" else "Nozzle B Unlinked",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (assignNozzleB) AuroraEmerald else TextSecondary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(
-                                        value = openingNozzle1Reading,
+                                        value = if (assignNozzleA) openingNozzle1Reading else "",
                                         onValueChange = onNozzle1ReadingChanged,
+                                        enabled = assignNozzleA,
                                         modifier = Modifier.weight(1f),
                                         label = { Text("$startPumpLabel Nozzle A *", fontSize = 10.5.sp, maxLines = 1) },
-                                        placeholder = { Text("Nozzle A Start (L)", fontSize = 11.sp) },
+                                        placeholder = { Text(if (assignNozzleA) "Nozzle A Start (L)" else "Unlinked", fontSize = 11.sp) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,
@@ -1666,11 +1705,12 @@ fun ExecutiveStartShiftScreenContent(
                                         )
                                     )
                                     OutlinedTextField(
-                                        value = openingNozzle2Reading,
+                                        value = if (assignNozzleB) openingNozzle2Reading else "",
                                         onValueChange = onNozzle2ReadingChanged,
+                                        enabled = assignNozzleB,
                                         modifier = Modifier.weight(1f),
                                         label = { Text("$startPumpLabel Nozzle B", fontSize = 10.5.sp, maxLines = 1) },
-                                        placeholder = { Text("Nozzle B Start (L)", fontSize = 11.sp) },
+                                        placeholder = { Text(if (assignNozzleB) "Nozzle B Start (L)" else "Unlinked", fontSize = 11.sp) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,

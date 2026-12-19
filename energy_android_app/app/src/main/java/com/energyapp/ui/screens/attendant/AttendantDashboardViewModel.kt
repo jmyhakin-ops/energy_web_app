@@ -50,6 +50,8 @@ data class AttendantDashboardUiState(
     val openingReading: String = "",          // Combined physical Litres meter reading at shift start (N1 + N2)
     val openingNozzle1Reading: String = "",   // Nozzle 1 physical meter reading at shift start
     val openingNozzle2Reading: String = "",   // Nozzle 2 physical meter reading at shift start
+    val assignNozzleA: Boolean = true,        // Whether Nozzle A is linked to this shift
+    val assignNozzleB: Boolean = true,        // Whether Nozzle B is linked to this shift
     val openingSalesReading: String = "",     // Physical Sales (KES) meter reading at shift start
     val openingDipReading: String = "",       // Physical Dip/tank level reading at shift start
     val openingCashFloat: String = "0",       // Physical Cash Float at shift start
@@ -775,6 +777,8 @@ class AttendantDashboardViewModel @Inject constructor(
             openingReading = "",
             openingNozzle1Reading = "",
             openingNozzle2Reading = "",
+            assignNozzleA = true,
+            assignNozzleB = true,
             openingSalesReading = "",
             openingDipReading = "",
             openingCashFloat = "0",
@@ -861,17 +865,21 @@ class AttendantDashboardViewModel @Inject constructor(
             res.onSuccess { b ->
                 _uiState.update { cur ->
                     if (cur.selectedPumpId != pumpId) cur
-                    else cur.copy(
-                        baseline = b,
-                        isLoadingBaseline = false,
-                        fuelPricePerLiter = b.exactFuelPrice,
-                        openingNozzle1Reading = formatPlainDecimal(b.autoOpeningNozzle1),
-                        openingNozzle2Reading = formatPlainDecimal(b.autoOpeningNozzle2),
-                        openingReading = formatPlainDecimal(b.autoOpeningMeter),
-                        openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
-                        openingCashFloat = formatPlainDecimal(b.autoCashFloat),
-                        openingSalesReading = formatPlainDecimal(b.autoSalesDisplay)
-                    )
+                    else {
+                        val effAuto = (if (cur.assignNozzleA) b.autoOpeningNozzle1 else 0.0) +
+                            (if (cur.assignNozzleB) b.autoOpeningNozzle2 else 0.0)
+                        cur.copy(
+                            baseline = b,
+                            isLoadingBaseline = false,
+                            fuelPricePerLiter = b.exactFuelPrice,
+                            openingNozzle1Reading = formatPlainDecimal(b.autoOpeningNozzle1),
+                            openingNozzle2Reading = formatPlainDecimal(b.autoOpeningNozzle2),
+                            openingReading = formatPlainDecimal(effAuto),
+                            openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
+                            openingCashFloat = formatPlainDecimal(b.autoCashFloat),
+                            openingSalesReading = formatPlainDecimal(b.autoSalesDisplay)
+                        )
+                    }
                 }
             }.onFailure {
                 _uiState.update { cur -> cur.copy(isLoadingBaseline = false) }
@@ -881,15 +889,37 @@ class AttendantDashboardViewModel @Inject constructor(
 
     fun syncPhysicalToAuto() {
         val b = _uiState.value.baseline ?: return
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            val effAuto = (if (cur.assignNozzleA) b.autoOpeningNozzle1 else 0.0) +
+                (if (cur.assignNozzleB) b.autoOpeningNozzle2 else 0.0)
+            cur.copy(
                 openingNozzle1Reading = formatPlainDecimal(b.autoOpeningNozzle1),
                 openingNozzle2Reading = formatPlainDecimal(b.autoOpeningNozzle2),
-                openingReading = formatPlainDecimal(b.autoOpeningMeter),
+                openingReading = formatPlainDecimal(effAuto),
                 openingDipReading = formatPlainDecimal(b.autoOpeningDipLiters),
                 openingCashFloat = formatPlainDecimal(b.autoCashFloat),
                 openingSalesReading = formatPlainDecimal(b.autoSalesDisplay)
             )
+        }
+    }
+
+    fun toggleAssignNozzle(nozzleCode: String) {
+        val upper = nozzleCode.trim().uppercase()
+        _uiState.update { cur ->
+            val nextA = if (upper == "A") !cur.assignNozzleA else cur.assignNozzleA
+            val nextB = if (upper == "B") !cur.assignNozzleB else cur.assignNozzleB
+            if (!nextA && !nextB) {
+                cur.copy(error = "Keep at least Nozzle A or Nozzle B linked")
+            } else {
+                val n1 = if (nextA) (cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0) else 0.0
+                val n2 = if (nextB) (cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0) else 0.0
+                cur.copy(
+                    assignNozzleA = nextA,
+                    assignNozzleB = nextB,
+                    openingReading = formatPlainDecimal(n1 + n2),
+                    error = null
+                )
+            }
         }
     }
 
@@ -965,8 +995,8 @@ class AttendantDashboardViewModel @Inject constructor(
 
     fun updateOpeningNozzle1Reading(value: String) {
         _uiState.update { cur ->
-            val n1 = value.toDoubleOrNull() ?: 0.0
-            val n2 = cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+            val n1 = if (cur.assignNozzleA) (value.toDoubleOrNull() ?: 0.0) else 0.0
+            val n2 = if (cur.assignNozzleB) (cur.openingNozzle2Reading.toDoubleOrNull() ?: 0.0) else 0.0
             cur.copy(
                 openingNozzle1Reading = value,
                 openingReading = formatPlainDecimal(n1 + n2)
@@ -976,8 +1006,8 @@ class AttendantDashboardViewModel @Inject constructor(
 
     fun updateOpeningNozzle2Reading(value: String) {
         _uiState.update { cur ->
-            val n1 = cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0
-            val n2 = value.toDoubleOrNull() ?: 0.0
+            val n1 = if (cur.assignNozzleA) (cur.openingNozzle1Reading.toDoubleOrNull() ?: 0.0) else 0.0
+            val n2 = if (cur.assignNozzleB) (value.toDoubleOrNull() ?: 0.0) else 0.0
             cur.copy(
                 openingNozzle2Reading = value,
                 openingReading = formatPlainDecimal(n1 + n2)
@@ -1197,11 +1227,18 @@ class AttendantDashboardViewModel @Inject constructor(
                 val physicalSalesDisp = state.openingSalesReading.toDoubleOrNull() ?: 0.0
                 val exactRate = state.fuelPricePerLiter.takeIf { it > 0.0 } ?: (state.baseline?.exactFuelPrice ?: 0.0)
                 val b = state.baseline
-                val autoMeter = b?.autoOpeningMeter ?: 0.0
-                val autoN1 = b?.autoOpeningNozzle1 ?: autoMeter
-                val autoN2 = b?.autoOpeningNozzle2 ?: 0.0
-                val physN1 = state.openingNozzle1Reading.toDoubleOrNull() ?: reading
-                val physN2 = state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0
+                val hasA = state.assignNozzleA
+                val hasB = state.assignNozzleB
+                val assignedList = buildList {
+                    if (hasA) add("A")
+                    if (hasB) add("B")
+                    if (isEmpty()) add("A")
+                }
+                val autoN1 = if (hasA) (b?.autoOpeningNozzle1 ?: (b?.autoOpeningMeter ?: 0.0)) else 0.0
+                val autoN2 = if (hasB) (b?.autoOpeningNozzle2 ?: 0.0) else 0.0
+                val autoMeter = autoN1 + autoN2
+                val physN1 = if (hasA) (state.openingNozzle1Reading.toDoubleOrNull() ?: reading) else 0.0
+                val physN2 = if (hasB) (state.openingNozzle2Reading.toDoubleOrNull() ?: 0.0) else 0.0
                 val pumpName = state.pumps.find { it.pumpId == state.selectedPumpId }?.pumpName ?: "Pump ${state.selectedPumpId}"
                 val nozzlesJson = org.json.JSONArray().apply {
                     put(org.json.JSONObject().apply {
@@ -1212,6 +1249,7 @@ class AttendantDashboardViewModel @Inject constructor(
                         put("autoMeter", autoN1)
                         put("physicalMeter", physN1)
                         put("meterDiff", physN1 - autoN1)
+                        put("isAssigned", hasA)
                     })
                     put(org.json.JSONObject().apply {
                         put("nozzleNumber", 2)
@@ -1221,6 +1259,7 @@ class AttendantDashboardViewModel @Inject constructor(
                         put("autoMeter", autoN2)
                         put("physicalMeter", physN2)
                         put("meterDiff", physN2 - autoN2)
+                        put("isAssigned", hasB)
                     })
                 }
                 val autoDip = b?.autoOpeningDipLiters ?: 0.0
@@ -1243,6 +1282,7 @@ class AttendantDashboardViewModel @Inject constructor(
                     put("salesDisplayDiff", physicalSalesDisp - autoSalesDisp)
                     put("exactFuelPrice", exactRate)
                     put("nozzles", nozzlesJson)
+                    put("assignedNozzles", org.json.JSONArray(assignedList))
                     put("baselineSource", b?.let { "${it.dipAnchorLabel} (${it.dipAnchorLiters} L) + Refills (${it.refillsSinceAnchor} L) - Sales (${it.salesSinceAnchor} L)" } ?: "Mobile Start")
                     if (!b?.latestRefillCode.isNullOrBlank()) put("latestRefillCode", b?.latestRefillCode)
                     put("recordedAt", openTimeStr)
@@ -1292,6 +1332,8 @@ class AttendantDashboardViewModel @Inject constructor(
                          openingReading = "",
                          openingNozzle1Reading = "",
                          openingNozzle2Reading = "",
+                         assignNozzleA = true,
+                         assignNozzleB = true,
                          openingSalesReading = "",
                         openingDipReading = "",
                         openingCashFloat = "0",

@@ -1837,6 +1837,68 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    /**
+     * Resolve strictly which nozzle code(s) ("A" and/or "B") are linked to an open/closed shift.
+     */
+    fun extractAssignedNozzlesFromShift(shift: PumpShiftResponse): List<String> {
+        val notes = shift.handoverNotes
+        if (!notes.isNullOrBlank()) {
+            try {
+                val startTag = "[OPEN_AUDIT]"
+                val endTag = "[/OPEN_AUDIT]"
+                val sIdx = notes.indexOf(startTag)
+                val eIdx = notes.indexOf(endTag)
+                if (sIdx >= 0 && eIdx > sIdx) {
+                    val rawJson = notes.substring(sIdx + startTag.length, eIdx).trim()
+                    val root = org.json.JSONObject(rawJson)
+
+                    // 1. Explicit top-level assignedNozzles array
+                    val assignedArr = root.optJSONArray("assignedNozzles")
+                    if (assignedArr != null && assignedArr.length() > 0) {
+                        val parsed = linkedSetOf<String>()
+                        for (i in 0 until assignedArr.length()) {
+                            val token = assignedArr.optString(i, "").trim().uppercase(Locale.US)
+                            when {
+                                token == "B" || token == "2" || token.endsWith(" B") || token.endsWith(" 2") -> parsed.add("B")
+                                token == "A" || token == "1" || token.endsWith(" A") || token.endsWith(" 1") -> parsed.add("A")
+                            }
+                        }
+                        if (parsed.isNotEmpty()) return parsed.toList()
+                    }
+
+                    // 2. Per-nozzle isAssigned flag or legacy single-nozzle start meters (> 0 vs 0)
+                    val arr = root.optJSONArray("nozzles")
+                    if (arr != null && arr.length() > 0) {
+                        var hasFlag = false
+                        val flagged = linkedSetOf<String>()
+                        var valA = 0.0
+                        var valB = 0.0
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val num = obj.optInt("nozzleNumber", i + 1)
+                            val code = if (num == 2) "B" else "A"
+                            if (obj.has("isAssigned") && !obj.isNull("isAssigned")) {
+                                hasFlag = true
+                                if (obj.optBoolean("isAssigned", true)) flagged.add(code)
+                            }
+                            val meter = obj.optDouble(
+                                "physicalMeter",
+                                obj.optDouble("autoMeter", 0.0)
+                            ).takeIf { !it.isNaN() } ?: 0.0
+                            if (code == "A") valA = meter else valB = meter
+                        }
+                        if (hasFlag && flagged.isNotEmpty()) return flagged.toList()
+                        if (valA > 0.0 && valB <= 0.0) return listOf("A")
+                        if (valB > 0.0 && valA <= 0.0) return listOf("B")
+                    }
+                }
+            } catch (_: Exception) {
+                // Fallback safely below
+            }
+        }
+        return listOf("A", "B")
+    }
+
     private fun parseNozzleLivePair(notes: String?): Pair<Double, Double> {
         if (notes.isNullOrBlank()) return Pair(0.0, 0.0)
         return try {
@@ -1923,13 +1985,18 @@ class SupabaseApiService @Inject constructor(
                 else 0.0
             }
 
+            val assignedNozzles = extractAssignedNozzlesFromShift(shift)
             val remoteLive = parseNozzleLivePair(shift.handoverNotes)
             val localLive = parseNozzleLivePair(preferencesManager.getLocalNozzleLiveJsonSync(pumpShiftId))
             var soldA = maxOf(remoteLive.first, localLive.first)
-            val soldB = maxOf(remoteLive.second, localLive.second)
+            var soldB = maxOf(remoteLive.second, localLive.second)
             val untrackedPosLiters = maxOf(0.0, dbPosLiters - (soldA + soldB))
             if (untrackedPosLiters > 0.01) {
-                soldA += untrackedPosLiters
+                if (assignedNozzles.size == 1 && assignedNozzles.first() == "B") {
+                    soldB += untrackedPosLiters
+                } else {
+                    soldA += untrackedPosLiters
+                }
             }
 
             val effAttendant = if (attendantId > 0) attendantId else shift.attendantId
@@ -1956,7 +2023,8 @@ class SupabaseApiService @Inject constructor(
                     soldNozzleA = kotlin.math.round(soldA * 1000.0) / 1000.0,
                     soldNozzleB = kotlin.math.round(soldB * 1000.0) / 1000.0,
                     rttNozzleA = kotlin.math.round(rttA * 1000.0) / 1000.0,
-                    rttNozzleB = kotlin.math.round(rttB * 1000.0) / 1000.0
+                    rttNozzleB = kotlin.math.round(rttB * 1000.0) / 1000.0,
+                    assignedNozzles = assignedNozzles
                 )
             )
         } catch (e: Exception) {

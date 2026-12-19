@@ -2203,7 +2203,7 @@ fun FuelTypePumpSwitcher(
                                 }
                             }
                             isLoading -> "Loading..."
-                            else -> "Refresh ↻"
+                            else -> "No Open Shift 🔒"
                         }
                         Text(
                             text = titleLine,
@@ -2238,8 +2238,13 @@ fun FuelTypePumpSwitcher(
                                             tint = if (isSelected) Color(0xFF059669) else Color(0xFF0A224E),
                                             modifier = Modifier.size(16.dp)
                                         )
+                                        val nozzleBadge = if (pump.assignedNozzles.size == 1) {
+                                            "Nozzle ${pump.assignedNozzles[0]}"
+                                        } else {
+                                            "Nozzle ${pump.assignedNozzles.joinToString(" & ")}"
+                                        }
                                         Text(
-                                            text = "${pump.pumpName} (Nozzle A & B)",
+                                            text = "${pump.pumpName} ($nozzleBadge)",
                                             fontSize = 12.5.sp,
                                             fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                             color = if (isSelected) Color(0xFF059669) else Color(0xFF0A224E)
@@ -2303,34 +2308,42 @@ fun FuelTypePumpSwitcher(
                 }
             }
 
-            // 3. Right: Direct 1-tap [A] and [B] Nozzle Selector (slim 1-line row — NO dropdown)
-            if (pumps.isNotEmpty()) {
+            // 3. Right: Strictly ONLY the nozzle(s) linked to the user on shift start (slim 1-line row — NO unlinked nozzles shown)
+            val allowedNozzles = selectedPump?.assignedNozzles?.takeIf { it.isNotEmpty() } ?: emptyList()
+            if (pumps.isNotEmpty() && allowedNozzles.isNotEmpty()) {
+                val isSingleNozzleLocked = allowedNozzles.size == 1
                 Surface(
                     shape = RoundedCornerShape(9.dp),
-                    color = Color(0xFFF1F5F9),
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1))
+                    color = if (isSingleNozzleLocked) Color(0xFFECFDF5) else Color(0xFFF1F5F9),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSingleNozzleLocked) Color(0xFF86EFAC) else Color(0xFFCBD5E1)
+                    )
                 ) {
                     Row(
                         modifier = Modifier.padding(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf("A", "B").forEach { code ->
-                            val isNozzleActive = selectedNozzle.equals(code, ignoreCase = true)
+                        allowedNozzles.forEach { code ->
+                            val isNozzleActive = selectedNozzle.equals(code, ignoreCase = true) || isSingleNozzleLocked
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
                                 color = if (isNozzleActive) Color(0xFF059669) else Color.Transparent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
-                                    .clickable { onNozzleSelect(code) }
+                                    .clickable(enabled = !isSingleNozzleLocked) { onNozzleSelect(code) }
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isSingleNozzleLocked) 7.dp else 8.dp,
+                                        vertical = 4.dp
+                                    ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = code,
-                                        fontSize = 11.5.sp,
+                                        text = if (isSingleNozzleLocked) "🔒 $code" else code,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Black,
                                         color = if (isNozzleActive) Color.White else Color(0xFF334155),
                                         maxLines = 1,
