@@ -221,56 +221,69 @@ export async function resolveDarajaWebhookSecurity(
   const cleanSchema = sanitizeDbSchema(schema)
   const envSecret = process.env.DARAJA_WEBHOOK_SECRET?.trim() || ""
   const requireEnvSecret = process.env.REQUIRE_WEBHOOK_SECRET === "true"
+  const requireEnvC2bToken = process.env.REQUIRE_C2B_WEBHOOK_TOKEN === "true"
+
+  const conn = getServerSupabase(cleanSchema)
+  let dbToken = ""
+  let dbEnforceC2b = false
+  let dbEnforceStk = true
+
+  if (conn) {
+    try {
+      const { data: appData, error: appErr } = await conn.client
+        .from("app_settings")
+        .select("station_id, settings_json")
+        .in("station_id", stationId && stationId > 0 ? [stationId, 0] : [0])
+        .order("station_id", { ascending: false })
+        .limit(1)
+
+      if (!appErr && appData?.[0]?.settings_json && typeof appData[0].settings_json === "object") {
+        const json = appData[0].settings_json as Record<string, unknown>
+        if (typeof json.daraja_webhook_token === "string") {
+          dbToken = json.daraja_webhook_token.trim()
+        }
+        dbEnforceC2b = Boolean(json.enforce_c2b_webhook_token)
+        dbEnforceStk = json.enforce_stk_webhook_token !== false
+      }
+    } catch {
+      // Fallback below if app_settings doesn't exist yet
+    }
+  }
 
   if (envSecret) {
+    // STK Push sends CallBackURL dynamically per request so envSecret enforces STK immediately.
+    // C2B URLs require one-time Safaricom registration, so C2B token check is only enforced once enabled
+    // (either via DB `enforce_c2b_webhook_token` after successful registration OR `REQUIRE_C2B_WEBHOOK_TOKEN=true`).
     return {
       token: envSecret,
       source: "env",
       enforceStk: true,
-      enforceC2b: true,
+      enforceC2b: dbEnforceC2b || requireEnvC2bToken,
       requireEnvSecret,
       envSecretConfigured: true,
     }
   }
 
-  const conn = getServerSupabase(cleanSchema)
-  if (!conn) {
+  if (dbToken) {
     return {
-      token: null,
-      source: "none",
-      enforceStk: requireEnvSecret,
-      enforceC2b: requireEnvSecret,
+      token: dbToken,
+      source: "db",
+      enforceStk: dbEnforceStk,
+      enforceC2b: dbEnforceC2b || requireEnvC2bToken,
       requireEnvSecret,
       envSecretConfigured: false,
     }
   }
 
-  try {
-    const { data: appData, error: appErr } = await conn.client
-      .from("app_settings")
-      .select("station_id, settings_json")
-      .in("station_id", stationId && stationId > 0 ? [stationId, 0] : [0])
-      .order("station_id", { ascending: false })
-      .limit(1)
-
-    if (!appErr && appData?.[0]?.settings_json && typeof appData[0].settings_json === "object") {
-      const json = appData[0].settings_json as Record<string, unknown>
-      const dbToken = typeof json.daraja_webhook_token === "string" ? json.daraja_webhook_token.trim() : ""
-      if (dbToken) {
-        const enforceC2b = Boolean(json.enforce_c2b_webhook_token) || requireEnvSecret
-        const enforceStk = json.enforce_stk_webhook_token !== false
-        return {
-          token: dbToken,
-          source: "db",
-          enforceStk,
-          enforceC2b,
-          requireEnvSecret,
-          envSecretConfigured: false,
-        }
-      }
+  if (!conn) {
+    return {
+      token: null,
+      source: "none",
+      enforceStk: requireEnvSecret,
+      enforceC2b: requireEnvC2bToken,
+      requireEnvSecret,
+      envSecretConfigured: false,
     }
-  } catch {
-    // Fallback below if app_settings doesn't exist yet
   }
 
   // Fallback when app_settings migration isn't run yet: read token from c2b_station_settings URLs
@@ -291,7 +304,7 @@ export async function resolveDarajaWebhookSecurity(
           token: tok,
           source: "station_url",
           enforceStk: Boolean(stkTok),
-          enforceC2b: Boolean(confTok) && requireEnvSecret,
+          enforceC2b: requireEnvC2bToken,
           requireEnvSecret,
           envSecretConfigured: false,
         }
@@ -305,7 +318,7 @@ export async function resolveDarajaWebhookSecurity(
     token: null,
     source: "none",
     enforceStk: requireEnvSecret,
-    enforceC2b: requireEnvSecret,
+    enforceC2b: requireEnvC2bToken,
     requireEnvSecret,
     envSecretConfigured: false,
   }

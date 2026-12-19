@@ -300,6 +300,9 @@ export async function POST(request: NextRequest) {
       (regJson.errorMessage as string) ||
       `Daraja returned HTTP ${regResp.status}`
 
+    const alreadyRegistered =
+      !isSuccess && statusMsg.toLowerCase().includes("already registered")
+
     // Record registration status if optional table exists
     if (primaryDb) {
       try {
@@ -311,10 +314,13 @@ export async function POST(request: NextRequest) {
               daraja_environment: environment,
               register_version: version,
               response_type: responseType,
-              confirmation_url: confirmationUrl,
-              validation_url: validationUrl,
+              ...(alreadyRegistered
+                ? {}
+                : { confirmation_url: confirmationUrl, validation_url: validationUrl }),
               last_registered_at: new Date().toISOString(),
-              last_register_status: `${isSuccess ? "OK" : "ERR"} (${version}): ${statusMsg}`,
+              last_register_status: alreadyRegistered
+                ? `ACTIVE (${version}): ${statusMsg}`
+                : `${isSuccess ? "OK" : "ERR"} (${version}): ${statusMsg}`,
               updated_at: new Date().toISOString(),
             },
             { onConflict: "station_id" }
@@ -324,17 +330,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Once Safaricom confirms C2B URLs that carry our webhook token, enforce C2B token verification automatically
+    // If Safaricom confirms new tokenized URLs, lock C2B token check.
+    // If Safaricom says "URLs are already registered", keep C2B open (protected by ShortCode verification) so live Till payments never break!
     if (isSuccess && webhookSec.token) {
       await saveDarajaWebhookSettingsJson(schema, {
         enforce_c2b_webhook_token: true,
         enforce_stk_webhook_token: true,
+      })
+    } else if (alreadyRegistered) {
+      await saveDarajaWebhookSettingsJson(schema, {
+        enforce_c2b_webhook_token: false,
+        ...(webhookSec.token ? { enforce_stk_webhook_token: true } : {}),
       })
     }
 
     return NextResponse.json(
       {
         success: isSuccess,
+        alreadyRegistered,
         endpoint: registerEndpoint,
         shortCode,
         stationId,
@@ -342,10 +355,14 @@ export async function POST(request: NextRequest) {
         version,
         confirmationUrl,
         validationUrl,
-        message: statusMsg,
+        message: alreadyRegistered
+          ? "URLs are already registered on Safaricom Production! Your live Till C2B URLs remain active & protected by ShortCode validation, and STK Push uses your Webhook Key dynamically."
+          : statusMsg,
         darajaResponse: regJson,
       },
-      { status: isSuccess ? 200 : regResp.status >= 400 ? regResp.status : 400 }
+      {
+        status: isSuccess || alreadyRegistered ? 200 : regResp.status >= 400 ? regResp.status : 400,
+      }
     )
   } catch (error) {
     return NextResponse.json(

@@ -202,7 +202,13 @@ export async function handleC2BConfirmation(
     const transTimeIso = parseDarajaTime(String(body.TransTime || ""))
     const businessShortCode = String(body.BusinessShortCode || "").trim().slice(0, 24)
 
-    if (!transId || !Number.isFinite(amount) || amount <= 0 || amount > 5_000_000) {
+    if (
+      !transId ||
+      !/^[A-Za-z0-9_-]{6,48}$/.test(transId) ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      amount > 5_000_000
+    ) {
       return NextResponse.json({ ResultCode: 0, ResultDesc: "Accepted" })
     }
 
@@ -235,6 +241,46 @@ export async function handleC2BConfirmation(
           String(s.mpesa_till_number || "").trim() === businessShortCode
       )
       if (exact) resolvedStationId = Number(exact.station_id)
+    }
+
+    // Verify BusinessShortCode against configured active station(s) when present to block spoofed payloads
+    if (businessShortCode && primaryDb) {
+      const { data: activeStRows } = await primaryDb
+        .from("stations")
+        .select("station_id, mpesa_shortcode, mpesa_till_number")
+        .eq("is_active", true)
+      const { data: activeExtRows } = await primaryDb
+        .from("c2b_station_settings")
+        .select("station_id, c2b_shortcode, c2b_till_number, stk_shortcode, stk_party_b")
+
+      const allowedCodes = new Set<string>()
+      for (const s of (activeStRows || []) as Array<Record<string, unknown>>) {
+        if (s.mpesa_shortcode) allowedCodes.add(String(s.mpesa_shortcode).trim())
+        if (s.mpesa_till_number) allowedCodes.add(String(s.mpesa_till_number).trim())
+      }
+      for (const c of (activeExtRows || []) as Array<Record<string, unknown>>) {
+        if (c.c2b_shortcode) allowedCodes.add(String(c.c2b_shortcode).trim())
+        if (c.c2b_till_number) allowedCodes.add(String(c.c2b_till_number).trim())
+        if (c.stk_shortcode) allowedCodes.add(String(c.stk_shortcode).trim())
+        if (c.stk_party_b) allowedCodes.add(String(c.stk_party_b).trim())
+      }
+
+      if (allowedCodes.size > 0 && !allowedCodes.has(businessShortCode)) {
+        const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
+        await writeServerAuditLog(schema, {
+          station_id: resolvedStationId ?? null,
+          action: "C2B_SHORTCODE_MISMATCH",
+          entity_type: "mpesa_c2b_confirm",
+          entity_id: transId,
+          summary: `Blocked C2B callback with unknown BusinessShortCode ${businessShortCode}`,
+          ip_address: getClientIp(request),
+          source: "webhook",
+        })
+        return NextResponse.json(
+          { ResultCode: 1, ResultDesc: "Unknown BusinessShortCode" },
+          { status: 403 }
+        )
+      }
     }
 
     if (!resolvedStationId && accountRef) {

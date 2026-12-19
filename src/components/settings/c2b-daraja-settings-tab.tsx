@@ -475,6 +475,12 @@ export function C2BDarajaSettingsTab() {
       if (json.success) {
         toast.success("Daraja C2B URLs Registered", String(json.message || "Success"))
         loadStations(draft.station_id)
+      } else if (json.alreadyRegistered) {
+        toast.info(
+          "C2B Already Registered on Safaricom",
+          "Safaricom Production locks C2B URLs after first registration. Your live Till callbacks remain active cleanly & STK Push stays protected by your Webhook Key."
+        )
+        loadStations(draft.station_id)
       } else {
         toast.error("Daraja Registration Error", String(json.message || "Check Daraja response panel below"))
       }
