@@ -149,6 +149,14 @@ export function C2BDarajaSettingsTab() {
   const [registering, setRegistering] = useState(false)
   const [testingStkOauth, setTestingStkOauth] = useState(false)
   const [simulating, setSimulating] = useState(false)
+  const [protectingWebhooks, setProtectingWebhooks] = useState(false)
+  const [webhookSecStatus, setWebhookSecStatus] = useState<{
+    configured: boolean
+    source: string
+    enforceStk: boolean
+    enforceC2b: boolean
+    tokenPreview?: string | null
+  } | null>(null)
   const [apiResult, setApiResult] = useState<Record<string, unknown> | null>(null)
 
   // Quick Add Branch Station inside active schema
@@ -201,6 +209,15 @@ export function C2BDarajaSettingsTab() {
         setSelectedStationId(targetId)
         const activeCfg = list.find((c) => c.station_id === targetId) || list[0] || null
         setDraft(activeCfg ? { ...activeCfg } : null)
+
+        fetch(`/api/pay/webhook-key?schema=${encodeURIComponent(schemaNow)}&station_id=${targetId}`, {
+          cache: "no-store",
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((wJson) => {
+            if (wJson?.success) setWebhookSecStatus(wJson)
+          })
+          .catch(() => {})
       } catch (err) {
         toast.error("Failed to Load Stations", getErrorMessage(err, "Database connection error"))
       } finally {
@@ -275,6 +292,65 @@ export function C2BDarajaSettingsTab() {
       stk_consumer_secret: draft.mpesa_consumer_secret || draft.stk_consumer_secret,
     })
     toast.success("Copied C2B App to STK", "Now enter or verify your Lipa Na M-Pesa Passkey below, then Save.")
+  }
+
+  const handleProtectWebhookUrls = async (rotate = false) => {
+    if (!draft) return
+    setProtectingWebhooks(true)
+    try {
+      const res = await fetch("/api/pay/webhook-key", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({
+          schema: activeSchema,
+          stationId: draft.station_id,
+          origin: appOrigin,
+          rotate,
+          confirmationUrl: draft.confirmation_url.trim(),
+          validationUrl: draft.validation_url.trim(),
+          stkCallbackUrl: draft.stk_callback_url.trim(),
+        }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.success) {
+        toast.error("Protection Failed", json?.error || "Could not apply webhook key")
+        return
+      }
+
+      const match = (json.stationUpdates as Array<{
+        station_id: number
+        confirmation_url: string
+        validation_url: string
+        stk_callback_url: string
+      }>)?.find((u) => u.station_id === draft.station_id)
+
+      if (match) {
+        updateDraft({
+          confirmation_url: match.confirmation_url,
+          validation_url: match.validation_url,
+          stk_callback_url: match.stk_callback_url,
+        })
+      }
+      setWebhookSecStatus({
+        configured: true,
+        source: String(json.source || "db"),
+        enforceStk: Boolean(json.enforceStk),
+        enforceC2b: Boolean(json.enforceC2b),
+        tokenPreview: json.token ? `${String(json.token).slice(0, 6)}...${String(json.token).slice(-4)}` : null,
+      })
+
+      toast.success(
+        "Webhook Key Added to All URLs!",
+        "STK Push is protected right now. Click 'Register C2B URLs' below to push the protected URLs to Safaricom."
+      )
+    } catch (err) {
+      toast.error("Error", getErrorMessage(err, "Failed updating webhook URLs"))
+    } finally {
+      setProtectingWebhooks(false)
+    }
   }
 
   const handleSaveCredentials = async () => {
@@ -949,6 +1025,53 @@ export function C2BDarajaSettingsTab() {
 
                 {/* C2B Confirmation & Validation URLs */}
                 <div className="p-3 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-2">
+                  {/* Auto Webhook Key Security Shield */}
+                  <div className="p-2.5 rounded-xl bg-white border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-black text-slate-900 flex items-center gap-1.5">
+                        <ShieldCheck className={`w-3.5 h-3.5 ${webhookSecStatus?.configured ? "text-emerald-600" : "text-amber-500"}`} />
+                        Callback Webhook Security:{" "}
+                        <span className={webhookSecStatus?.configured ? "text-emerald-700" : "text-amber-700"}>
+                          {webhookSecStatus?.configured
+                            ? `Key Active (${webhookSecStatus.tokenPreview || "Protected"})`
+                            : "Unprotected (Open URL)"}
+                        </span>
+                      </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        {webhookSecStatus?.configured
+                          ? webhookSecStatus.enforceC2b
+                            ? "STK & C2B callbacks verify ?token= before saving to DB."
+                            : "STK protected automatically. Click 'Register C2B URLs' below to lock C2B callbacks too."
+                          : "Click once to auto-generate a webhook key and append ?token=... to all your station callback URLs."}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={protectingWebhooks}
+                        onClick={() => handleProtectWebhookUrls(false)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-extrabold inline-flex items-center gap-1 disabled:opacity-60"
+                      >
+                        {protectingWebhooks ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <KeyRound className="w-3 h-3" />
+                        )}
+                        {webhookSecStatus?.configured ? "Apply Key to URLs" : "1-Click Protect URLs"}
+                      </button>
+                      {webhookSecStatus?.configured && (
+                        <button
+                          type="button"
+                          disabled={protectingWebhooks}
+                          onClick={() => handleProtectWebhookUrls(true)}
+                          className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold"
+                        >
+                          Rotate Key
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-black text-[#0A224E] flex items-center gap-1">
                       <Link2 className="w-3.5 h-3.5 text-[#15803D]" /> C2B Callback URLs (No Reserved Words)

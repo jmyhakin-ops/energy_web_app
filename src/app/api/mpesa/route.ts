@@ -13,6 +13,10 @@ import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import { requireAuthenticatedApi } from "@/lib/server-auth"
+import {
+  appendWebhookTokenToUrl,
+  resolveDarajaWebhookSecurity,
+} from "@/lib/daraja-webhook-security"
 
 // Live Daraja Edge Function host (pxcdaivlvltmdifxietb hosts running stkpush & check-status)
 const MPESA_BASE_URL =
@@ -175,6 +179,10 @@ export async function POST(request: NextRequest) {
         }
 
         if (cKey && cSec && shortCode && passkey) {
+          const webhookSec = await resolveDarajaWebhookSecurity(activeSchema, numericStationId)
+          if (webhookSec.token) {
+            callbackUrl = appendWebhookTokenToUrl(callbackUrl, webhookSec.token)
+          }
 
           const baseUrl =
             environment === "production"

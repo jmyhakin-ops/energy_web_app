@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
-import crypto from "crypto"
 import { sanitizeDbSchema } from "@/lib/supabase"
+import { verifyIncomingDarajaWebhook } from "@/lib/daraja-webhook-security"
 
 function getPrimaryDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -18,41 +18,33 @@ function getPrimaryDb(schema = "public") {
 export async function POST(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
-    const webhookSecret = process.env.DARAJA_WEBHOOK_SECRET?.trim()
-    if (process.env.REQUIRE_WEBHOOK_SECRET === "true" && !webhookSecret) {
-      return NextResponse.json(
-        { ResultCode: 1, ResultDesc: "Webhook secret required by server policy" },
-        { status: 500 }
-      )
-    }
-
-    if (webhookSecret) {
-      const provided = (
-        searchParams.get("token") ||
-        request.headers.get("x-webhook-secret") ||
-        ""
-      ).trim()
-      if (
-        provided.length !== webhookSecret.length ||
-        !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(webhookSecret))
-      ) {
-        const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
-        const targetSchema = searchParams.get("schema") || "public"
-        await writeServerAuditLog(targetSchema, {
-          action: "WEBHOOK_UNAUTHORIZED",
-          entity_type: "mpesa_stk_callback",
-          summary: "Rejected Daraja STK callback with invalid webhook secret",
-          ip_address: getClientIp(request),
-          source: "webhook",
-        })
-        return NextResponse.json({ ResultCode: 1, ResultDesc: "Unauthorized" }, { status: 401 })
-      }
-    }
     const schema = sanitizeDbSchema(
       searchParams.get("schema") ||
         request.headers.get("x-db-schema") ||
         process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
     )
+    const stationIdNum = Number(searchParams.get("station_id") || 0) || null
+
+    const verify = await verifyIncomingDarajaWebhook(request, {
+      schema,
+      stationId: stationIdNum,
+      channel: "stk",
+    })
+    if (!verify.allowed) {
+      const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
+      await writeServerAuditLog(schema, {
+        station_id: stationIdNum,
+        action: "WEBHOOK_UNAUTHORIZED",
+        entity_type: "mpesa_stk_callback",
+        summary: verify.reason || "Rejected Daraja STK callback with invalid webhook token",
+        ip_address: getClientIp(request),
+        source: "webhook",
+      })
+      return NextResponse.json(
+        { ResultCode: 1, ResultDesc: verify.reason || "Unauthorized" },
+        { status: verify.statusCode || 401 }
+      )
+    }
     const body = (await request.json()) as {
       Body?: {
         stkCallback?: {

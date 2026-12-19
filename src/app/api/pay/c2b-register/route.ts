@@ -7,6 +7,11 @@ import {
   buildDefaultValidationUrl,
   validateDarajaCallbackUrl,
 } from "@/lib/mpesa-station-config"
+import {
+  appendWebhookTokenToUrl,
+  resolveDarajaWebhookSecurity,
+  saveDarajaWebhookSettingsJson,
+} from "@/lib/daraja-webhook-security"
 
 function getPrimaryDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -149,12 +154,19 @@ export async function POST(request: NextRequest) {
       request.headers.get("origin") ||
       (request.headers.get("host") ? `https://${request.headers.get("host")}` : undefined)
 
-    const confirmationUrl = (
+    const webhookSec = await resolveDarajaWebhookSecurity(schema, stationId)
+
+    let confirmationUrl = (
       body.confirmationUrl || buildDefaultConfirmationUrl(stationId, origin, schema)
     ).trim()
-    const validationUrl = (
+    let validationUrl = (
       body.validationUrl || buildDefaultValidationUrl(stationId, origin, schema)
     ).trim()
+
+    if (webhookSec.token) {
+      confirmationUrl = appendWebhookTokenToUrl(confirmationUrl, webhookSec.token)
+      validationUrl = appendWebhookTokenToUrl(validationUrl, webhookSec.token)
+    }
     const responseType = body.responseType === "Cancelled" ? "Cancelled" : "Completed"
 
     if (action === "register") {
@@ -310,6 +322,14 @@ export async function POST(request: NextRequest) {
       } catch {
         // ignore if table not migrated yet
       }
+    }
+
+    // Once Safaricom confirms C2B URLs that carry our webhook token, enforce C2B token verification automatically
+    if (isSuccess && webhookSec.token) {
+      await saveDarajaWebhookSettingsJson(schema, {
+        enforce_c2b_webhook_token: true,
+        enforce_stk_webhook_token: true,
+      })
     }
 
     return NextResponse.json(

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
-import crypto from "crypto"
 import { sanitizeDbSchema } from "@/lib/supabase"
+import { verifyIncomingDarajaWebhook } from "@/lib/daraja-webhook-security"
 
 const C2B_HOST_URL =
   process.env.NEXT_PUBLIC_C2B_SUPABASE_URL || "https://pxcdaivlvltmdifxietb.supabase.co"
@@ -149,20 +149,6 @@ export async function handleC2BConfirmation(
 ) {
   try {
     const { searchParams } = new URL(request.url)
-    const webhookSecret = process.env.DARAJA_WEBHOOK_SECRET
-    if (webhookSecret) {
-      const provided = (
-        readParamClean(searchParams, "token") ||
-        request.headers.get("x-webhook-secret") ||
-        ""
-      ).trim()
-      if (
-        provided.length !== webhookSecret.length ||
-        !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(webhookSecret))
-      ) {
-        return NextResponse.json({ ResultCode: 1, ResultDesc: "Unauthorized" }, { status: 401 })
-      }
-    }
 
     const queryStationRaw = readParamClean(searchParams, "station_id")
     const parsedQueryStation = queryStationRaw ? parseInt(queryStationRaw, 10) : null
@@ -178,6 +164,27 @@ export async function handleC2BConfirmation(
     let schema = sanitizeDbSchema(
       explicitSchema || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
     )
+
+    const preVerify = await verifyIncomingDarajaWebhook(request, {
+      schema,
+      stationId: overrideStation || parsedQueryStation,
+      channel: "c2b",
+    })
+    if (!preVerify.allowed) {
+      const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
+      await writeServerAuditLog(schema, {
+        station_id: overrideStation || parsedQueryStation || null,
+        action: "WEBHOOK_UNAUTHORIZED",
+        entity_type: "mpesa_c2b_confirm",
+        summary: preVerify.reason || "Rejected C2B confirmation callback with invalid webhook token",
+        ip_address: getClientIp(request),
+        source: "webhook",
+      })
+      return NextResponse.json(
+        { ResultCode: 1, ResultDesc: preVerify.reason || "Unauthorized" },
+        { status: preVerify.statusCode || 401 }
+      )
+    }
 
     const body = await parseIncomingBody(request)
     const transId = String(body.TransID || body.transId || "").trim().slice(0, 48)
@@ -322,6 +329,22 @@ export async function handleC2BConfirmHealth(
 
 export async function handleC2BValidation(request: NextRequest) {
   try {
+    const { searchParams } = new URL(request.url)
+    const schema = sanitizeDbSchema(
+      readParamClean(searchParams, "schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+    )
+    const verify = await verifyIncomingDarajaWebhook(request, {
+      schema,
+      stationId: Number(readParamClean(searchParams, "station_id") || 0) || null,
+      channel: "c2b",
+    })
+    if (!verify.allowed) {
+      return NextResponse.json({
+        ResultCode: "C2B00016",
+        ResultDesc: "Unauthorized",
+      })
+    }
+
     const body = await parseIncomingBody(request)
     const amount = parseFloat(String(body.TransAmount ?? "1"))
     if (!Number.isFinite(amount) || amount <= 0) {
