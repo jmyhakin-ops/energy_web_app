@@ -16,6 +16,7 @@ import com.energyapp.data.remote.MpesaStkRequest
 import com.energyapp.data.remote.SupabaseRealtimeService
 import com.energyapp.data.remote.TransactionStatusEvent
 import com.energyapp.data.remote.models.FuelTypeResponse
+import com.energyapp.data.remote.models.NozzleMeterSnapshot
 import com.energyapp.data.remote.models.PumpShiftResponse
 import com.energyapp.data.remote.models.CreateSaleRequest
 import com.energyapp.data.remote.models.StartShiftBaseline
@@ -163,6 +164,8 @@ data class SalesUiState(
     val reconcileSuccess: String? = null,
     // Underground tank stock & refill telemetry per fuelTypeId
     val tankStockByFuelType: Map<Int, StartShiftBaseline> = emptyMap(),
+    // Live Start -> Running meter reading per pump (Nozzle A & Nozzle B)
+    val nozzleMetersByPumpId: Map<Int, NozzleMeterSnapshot> = emptyMap(),
     // Lock attendant to their assigned pump in Record Sale
     val isPumpLocked: Boolean = false,
     val isAssignedPumpFiltered: Boolean = false,
@@ -463,7 +466,10 @@ class SalesViewModel @Inject constructor(
                     )
                     
                     generateReceiptNumber(salesCount)
-                    selected?.let { refreshTankStockForPump(it, assignedStationId) }
+                    selected?.let {
+                        refreshTankStockForPump(it, assignedStationId)
+                        refreshNozzleMetersForPump(it)
+                    }
                     loadC2BTransactions(silent = true)
 
                     Log.d(TAG, "✅ Loaded ${attendantScopedPumps.size} pumps (locked=$shouldLockPump), ${fuelTypes.size} fuel types")
@@ -541,6 +547,7 @@ class SalesViewModel @Inject constructor(
         // Recalculate liters with new price
         calculateLiters(_uiState.value.amount)
         refreshTankStockForPump(pump, _uiState.value.assignedStationId)
+        refreshNozzleMetersForPump(pump)
         Log.d(TAG, "Pump selected: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}, Shift: ${pump.shiftName}, Price: ${pump.pricePerLiter}/L")
     }
 
@@ -550,8 +557,54 @@ class SalesViewModel @Inject constructor(
             selectedNozzle = clean,
             error = null
         )
+        _uiState.value.selectedPump?.let { p ->
+            if (_uiState.value.nozzleMetersByPumpId[p.pumpId] == null) {
+                refreshNozzleMetersForPump(p)
+            }
+        }
         val pName = _uiState.value.selectedPump?.pumpName ?: "Pump"
         Log.d(TAG, "🔫 Nozzle selected: $pName Nozzle $clean")
+    }
+
+    fun refreshActiveNozzleMeters() {
+        _uiState.value.selectedPump?.let { refreshNozzleMetersForPump(it) }
+    }
+
+    fun refreshNozzleMetersForPump(pump: Pump) {
+        val ftId = pump.fuelTypeId
+        val baselineFallback = ftId?.let { _uiState.value.tankStockByFuelType[it] }
+        viewModelScope.launch {
+            supabaseApiService.getLiveNozzleMeterSnapshot(
+                pumpShiftId = pump.currentShiftId,
+                pumpId = pump.pumpId,
+                attendantId = pump.attendantId ?: userId,
+                fallbackStartA = baselineFallback?.autoOpeningNozzle1 ?: 0.0,
+                fallbackStartB = baselineFallback?.autoOpeningNozzle2 ?: 0.0
+            ).onSuccess { snapshot ->
+                _uiState.value = _uiState.value.copy(
+                    nozzleMetersByPumpId = _uiState.value.nozzleMetersByPumpId + (pump.pumpId to snapshot)
+                )
+            }
+        }
+    }
+
+    private fun bumpLiveNozzleReading(pump: Pump, nozzleCode: String, soldLiters: Double) {
+        val shiftId = pump.currentShiftId ?: return
+        if (soldLiters <= 0.0) return
+        val isB = nozzleCode.trim().equals("B", ignoreCase = true)
+        val existing = _uiState.value.nozzleMetersByPumpId[pump.pumpId] ?: NozzleMeterSnapshot(pumpShiftId = shiftId)
+        val optimistic = if (isB) {
+            existing.copy(soldNozzleB = kotlin.math.round((existing.soldNozzleB + soldLiters) * 1000.0) / 1000.0)
+        } else {
+            existing.copy(soldNozzleA = kotlin.math.round((existing.soldNozzleA + soldLiters) * 1000.0) / 1000.0)
+        }
+        _uiState.value = _uiState.value.copy(
+            nozzleMetersByPumpId = _uiState.value.nozzleMetersByPumpId + (pump.pumpId to optimistic)
+        )
+        viewModelScope.launch {
+            supabaseApiService.recordNozzleSaleIncrement(shiftId, nozzleCode, soldLiters)
+            refreshNozzleMetersForPump(pump)
+        }
     }
 
     private fun refreshTankStockForPump(pump: Pump, stationId: Int) {
@@ -559,8 +612,21 @@ class SalesViewModel @Inject constructor(
         viewModelScope.launch {
             supabaseApiService.getStartShiftBaseline(stationId, pump.pumpId, ftId)
                 .onSuccess { baseline ->
+                    val currentSnapshot = _uiState.value.nozzleMetersByPumpId[pump.pumpId]
+                    val updatedMeters = if (currentSnapshot == null || (currentSnapshot.pumpShiftId == 0 && currentSnapshot.startNozzleA == 0.0 && currentSnapshot.startNozzleB == 0.0)) {
+                        _uiState.value.nozzleMetersByPumpId + (
+                            pump.pumpId to NozzleMeterSnapshot(
+                                pumpShiftId = pump.currentShiftId ?: 0,
+                                startNozzleA = baseline.autoOpeningNozzle1,
+                                startNozzleB = baseline.autoOpeningNozzle2
+                            )
+                        )
+                    } else {
+                        _uiState.value.nozzleMetersByPumpId
+                    }
                     _uiState.value = _uiState.value.copy(
-                        tankStockByFuelType = _uiState.value.tankStockByFuelType + (ftId to baseline)
+                        tankStockByFuelType = _uiState.value.tankStockByFuelType + (ftId to baseline),
+                        nozzleMetersByPumpId = updatedMeters
                     )
                 }
         }
@@ -991,6 +1057,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         lastPrintableReceipt = receiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
+                    bumpLiveNozzleReading(pump, _uiState.value.selectedNozzle, litersSold)
                     refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                     if (print58mmAfter) {
                         trigger58mmPrint(receiptPayload)
@@ -1273,6 +1340,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         lastPrintableReceipt = receiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
+                    bumpLiveNozzleReading(pump, _uiState.value.selectedNozzle, litersSold)
                     refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                     if (print58mmAfter) {
                         trigger58mmPrint(receiptPayload)
@@ -1504,6 +1572,10 @@ fun switchToFuelType(fuelTypeId: Int) {
                                     salesCount = _uiState.value.salesCount + 1,
                                     lastPrintableReceipt = stkReceiptPayload ?: _uiState.value.lastPrintableReceipt
                                 )
+                                activePump?.let {
+                                    bumpLiveNozzleReading(it, _uiState.value.selectedNozzle, _uiState.value.litersSold)
+                                    refreshTankStockForPump(it, _uiState.value.assignedStationId)
+                                }
                                 return@launch
                             }
 
@@ -1603,6 +1675,9 @@ fun switchToFuelType(fuelTypeId: Int) {
                     }
                     
                     val amount = _uiState.value.amount.toDoubleOrNull() ?: event.amount
+                    val soldL = _uiState.value.litersSold.takeIf { it > 0.0 }
+                        ?: _uiState.value.pricePerLiter.takeIf { it > 0.0 }?.let { amount / it }
+                        ?: 0.0
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
                         successMessage = "✅ M-Pesa Payment Successful!\n" +
@@ -1613,6 +1688,10 @@ fun switchToFuelType(fuelTypeId: Int) {
                         error = null,
                         salesCount = _uiState.value.salesCount + 1
                     )
+                    _uiState.value.selectedPump?.let { p ->
+                        bumpLiveNozzleReading(p, _uiState.value.selectedNozzle, soldL)
+                        refreshTankStockForPump(p, _uiState.value.assignedStationId)
+                    }
                 }
                 
                 is TransactionStatusEvent.Cancelled -> {
@@ -1689,12 +1768,19 @@ fun switchToFuelType(fuelTypeId: Int) {
                         } catch (e: Exception) { }
                     }
                     val amount = _uiState.value.amount.toDoubleOrNull() ?: 0.0
+                    val soldL = _uiState.value.litersSold.takeIf { it > 0.0 }
+                        ?: _uiState.value.pricePerLiter.takeIf { it > 0.0 }?.let { amount / it }
+                        ?: 0.0
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
                         successMessage = "✅ M-Pesa Payment Successful!\nReceipt: ${statusResult.mpesaReceiptNumber}",
                         mpesaReceipt = statusResult.mpesaReceiptNumber,
                         salesCount = _uiState.value.salesCount + 1
                     )
+                    _uiState.value.selectedPump?.let { p ->
+                        bumpLiveNozzleReading(p, _uiState.value.selectedNozzle, soldL)
+                        refreshTankStockForPump(p, _uiState.value.assignedStationId)
+                    }
                 }
                 1032 -> {
                     _uiState.value = _uiState.value.copy(
@@ -1742,12 +1828,19 @@ fun switchToFuelType(fuelTypeId: Int) {
                                 } catch (e: Exception) { }
                             }
                             val amount = _uiState.value.amount.toDoubleOrNull() ?: 0.0
+                            val soldL = _uiState.value.litersSold.takeIf { it > 0.0 }
+                                ?: _uiState.value.pricePerLiter.takeIf { it > 0.0 }?.let { amount / it }
+                                ?: 0.0
                             _uiState.value = _uiState.value.copy(
                                 isProcessing = false,
                                 successMessage = "✅ M-Pesa Payment Successful!\nReceipt: ${statusResult.mpesaReceiptNumber}",
                                 mpesaReceipt = statusResult.mpesaReceiptNumber,
                                 salesCount = _uiState.value.salesCount + 1
                             )
+                            _uiState.value.selectedPump?.let { p ->
+                                bumpLiveNozzleReading(p, _uiState.value.selectedNozzle, soldL)
+                                refreshTankStockForPump(p, _uiState.value.assignedStationId)
+                            }
                             return@launch
                         }
                         1032, 1, 1037 -> {
@@ -2734,6 +2827,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                 )
                 generateReceiptNumber(nextSalesCount)
                 if (fuelAmt > 0.0 && pump != null) {
+                    val combinedFuelLiters = if (pricePerLiter > 0.0) fuelAmt / pricePerLiter else 0.0
+                    bumpLiveNozzleReading(pump, state.selectedNozzle, combinedFuelLiters)
                     refreshTankStockForPump(pump, state.assignedStationId)
                 }
                 if (c2bTransaction != null) loadC2BTransactions()
@@ -2881,6 +2976,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     lastPrintableReceipt = receiptPayload
                 )
                 generateReceiptNumber(newSalesCount)
+                bumpLiveNozzleReading(pump, _uiState.value.selectedNozzle, totalLiters)
                 refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                 loadC2BTransactions()
                 if (print58mmAfter) {
@@ -3012,6 +3108,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         lastPrintableReceipt = c2bReceiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
+                    bumpLiveNozzleReading(pump, _uiState.value.selectedNozzle, litersSold)
                     refreshTankStockForPump(pump, _uiState.value.assignedStationId)
                     loadC2BTransactions()
                     if (print58mmAfter) {

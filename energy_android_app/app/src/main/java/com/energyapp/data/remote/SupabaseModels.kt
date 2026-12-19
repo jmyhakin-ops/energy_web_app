@@ -606,6 +606,28 @@ data class CloseShiftBaseline(
     val attendantExpensesDetail: String = ""
 )
 
+data class NozzleMeterSnapshot(
+    val pumpShiftId: Int = 0,
+    val startNozzleA: Double = 0.0,
+    val startNozzleB: Double = 0.0,
+    val soldNozzleA: Double = 0.0,
+    val soldNozzleB: Double = 0.0,
+    val rttNozzleA: Double = 0.0,
+    val rttNozzleB: Double = 0.0
+) {
+    val runningNozzleA: Double get() = startNozzleA + soldNozzleA + rttNozzleA
+    val runningNozzleB: Double get() = startNozzleB + soldNozzleB + rttNozzleB
+
+    fun startFor(nozzle: String): Double =
+        if (nozzle.trim().equals("B", ignoreCase = true)) startNozzleB else startNozzleA
+
+    fun runningFor(nozzle: String): Double =
+        if (nozzle.trim().equals("B", ignoreCase = true)) runningNozzleB else runningNozzleA
+
+    fun deltaFor(nozzle: String): Double =
+        if (nozzle.trim().equals("B", ignoreCase = true)) (soldNozzleB + rttNozzleB) else (soldNozzleA + rttNozzleA)
+}
+
 // ==================== Return Fuel to Tank (RTT / Pump Test / Excess) ====================
 data class FuelReturnRequest(
     @SerializedName("return_code")

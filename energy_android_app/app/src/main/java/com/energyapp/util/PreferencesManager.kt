@@ -127,6 +127,15 @@ class PreferencesManager @Inject constructor(
         syncPrefs.edit().putString("local_fuel_returns_$cachedDbSchema", json).apply()
     }
 
+    fun getLocalNozzleLiveJsonSync(pumpShiftId: Int): String? =
+        if (pumpShiftId > 0) syncPrefs.getString("nozzle_live_${cachedDbSchema}_$pumpShiftId", null) else null
+
+    fun saveLocalNozzleLiveJsonSync(pumpShiftId: Int, json: String) {
+        if (pumpShiftId > 0) {
+            syncPrefs.edit().putString("nozzle_live_${cachedDbSchema}_$pumpShiftId", json).apply()
+        }
+    }
+
     val dbSchema: Flow<String> = dataStore.data.map { preferences ->
         sanitizeSchema(preferences[DB_SCHEMA_KEY] ?: cachedDbSchema)
     }

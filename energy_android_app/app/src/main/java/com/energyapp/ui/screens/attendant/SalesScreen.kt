@@ -53,6 +53,7 @@ import com.energyapp.ui.components.ErrorDialog
 import com.energyapp.ui.components.LoadingDialog
 import com.energyapp.ui.theme.*
 import com.energyapp.ui.components.*
+import com.energyapp.data.remote.models.NozzleMeterSnapshot
 import com.energyapp.data.remote.models.PumpShiftResponse
 import com.energyapp.data.remote.models.StartShiftBaseline
 import com.energyapp.data.remote.models.formatExactPriceKes
@@ -148,17 +149,20 @@ fun SalesScreen(
                         )
                     }
 
-                    // 1. Slim One-Line Pump Dropdown (>1 pump) + Direct Nozzle [A] [B] Toggle Bar
+                    // 1. Slim One-Line Pump Dropdown (>1 pump) + Live Start/Running Meter + Direct Nozzle [A] [B] Toggle Bar
                     val activeTank = uiState.selectedPump?.fuelTypeId?.let { uiState.tankStockByFuelType[it] }
+                    val activeNozzleMeter = uiState.selectedPump?.let { uiState.nozzleMetersByPumpId[it.pumpId] }
                     FuelTypePumpSwitcher(
                         pumps = uiState.pumps,
                         selectedPump = uiState.selectedPump,
                         selectedNozzle = uiState.selectedNozzle,
                         tankStock = activeTank,
+                        nozzleMeter = activeNozzleMeter,
                         isLoading = uiState.isLoadingPumps,
                         isPumpLocked = uiState.isPumpLocked,
                         expandSignal = pumpExpandTrigger,
                         onRefreshPumps = { viewModel.loadPumps() },
+                        onRefreshNozzleMeter = { viewModel.refreshActiveNozzleMeters() },
                         onPumpSelect = { viewModel.selectPump(it) },
                         onNozzleSelect = { viewModel.selectNozzle(it) }
                     )
@@ -2096,17 +2100,30 @@ fun PaymentSuccessDialog(
     onDismiss: () -> Unit
 ) = SuccessDialog(message, receipt, receiptNumber, paymentMethod, onDismiss)
 
-// ==================== FUEL TYPE / PUMP SWITCHER (LOCKED TO ASSIGNED PUMP) ====================
+private fun formatNozzleMeterCompact(reading: Double): String {
+    if (!reading.isFinite() || reading <= 0.0) return "0.00"
+    val rounded3 = kotlin.math.round(reading * 1000.0) / 1000.0
+    val thousandths = kotlin.math.round(rounded3 * 1000.0).toLong() % 10L
+    return if (thousandths != 0L) {
+        String.format(java.util.Locale.US, "%.3f", rounded3)
+    } else {
+        String.format(java.util.Locale.US, "%.2f", kotlin.math.round(reading * 100.0) / 100.0)
+    }
+}
+
+// ==================== FUEL TYPE / PUMP SWITCHER (SLIM 1-LINE BAR + LIVE START/RUNNING NOZZLE METER) ====================
 @Composable
 fun FuelTypePumpSwitcher(
     pumps: List<Pump>,
     selectedPump: Pump?,
     selectedNozzle: String = "A",
     tankStock: StartShiftBaseline? = null,
+    nozzleMeter: NozzleMeterSnapshot? = null,
     isLoading: Boolean = false,
     isPumpLocked: Boolean = false,
     expandSignal: Int = 0,
     onRefreshPumps: () -> Unit = {},
+    onRefreshNozzleMeter: () -> Unit = {},
     onPumpSelect: (Pump) -> Unit,
     onNozzleSelect: (String) -> Unit = {}
 ) {
@@ -2134,11 +2151,11 @@ fun FuelTypePumpSwitcher(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Ultra-slim 1-line Pump selector (no price shown to save vertical space)
+            // 1. Left: Ultra-slim 1-line Pump selector (no price shown to keep single-line sleek)
             Box(modifier = Modifier.weight(1f)) {
                 Surface(
                     shape = RoundedCornerShape(9.dp),
@@ -2162,34 +2179,39 @@ fun FuelTypePumpSwitcher(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.LocalGasStation,
                             contentDescription = null,
                             tint = if (isPumpLocked) Color(0xFF059669) else Color(0xFF0A224E),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         val titleLine = when {
                             pumps.isNotEmpty() -> {
-                                val base = "${selectedPump?.pumpName ?: "Pump"} Nozzle $selectedNozzle"
+                                val base = if (nozzleMeter != null) {
+                                    selectedPump?.pumpName ?: "Pump"
+                                } else {
+                                    "${selectedPump?.pumpName ?: "Pump"} $selectedNozzle"
+                                }
                                 when {
                                     canSwitchPumps -> "$base ▾"
                                     isPumpLocked -> "$base 🔒"
                                     else -> base
                                 }
                             }
-                            isLoading -> "Loading pumps..."
-                            else -> "Refresh Pumps ↻"
+                            isLoading -> "Loading..."
+                            else -> "Refresh ↻"
                         }
                         Text(
                             text = titleLine,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color(0xFF0A224E),
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
@@ -2234,7 +2256,54 @@ fun FuelTypePumpSwitcher(
                 }
             }
 
-            // Right: Direct 1-tap [A] and [B] Nozzle Selector (slim 1-line row — NO dropdown)
+            // 2. Center: Slim Inline Start -> Running Nozzle Meter Pill (on the SAME single line)
+            if (pumps.isNotEmpty() && nozzleMeter != null) {
+                val runningReading = nozzleMeter.runningFor(selectedNozzle)
+                val soldDelta = nozzleMeter.deltaFor(selectedNozzle)
+                val isRunning = soldDelta > 0.004
+                val meterText = if (isRunning) {
+                    "Run ${formatNozzleMeterCompact(runningReading)}"
+                } else {
+                    "Start ${formatNozzleMeterCompact(runningReading)}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isRunning) Color(0xFFECFDF5) else Color(0xFFEFF6FF),
+                    border = BorderStroke(
+                        0.9.dp,
+                        if (isRunning) Color(0xFF6EE7B7) else Color(0xFFBFDBFE)
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onRefreshNozzleMeter() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (isRunning) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF10B981))
+                            )
+                        }
+                        Text(
+                            text = meterText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = if (isRunning) Color(0xFF047857) else Color(0xFF1E3A8A),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // 3. Right: Direct 1-tap [A] and [B] Nozzle Selector (slim 1-line row — NO dropdown)
             if (pumps.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(9.dp),
@@ -2256,14 +2325,16 @@ fun FuelTypePumpSwitcher(
                                     .clickable { onNozzleSelect(code) }
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = code,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = if (isNozzleActive) Color.White else Color(0xFF334155)
+                                        color = if (isNozzleActive) Color.White else Color(0xFF334155),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }

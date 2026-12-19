@@ -1837,6 +1837,171 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    private fun parseNozzleLivePair(notes: String?): Pair<Double, Double> {
+        if (notes.isNullOrBlank()) return Pair(0.0, 0.0)
+        return try {
+            val sIdx = notes.indexOf("[NOZZLE_LIVE]")
+            val eIdx = notes.indexOf("[/NOZZLE_LIVE]")
+            val raw = if (sIdx >= 0 && eIdx > sIdx) {
+                notes.substring(sIdx + "[NOZZLE_LIVE]".length, eIdx).trim()
+            } else if (notes.trim().startsWith("{")) {
+                notes.trim()
+            } else return Pair(0.0, 0.0)
+            val obj = org.json.JSONObject(raw)
+            val a = obj.optDouble("a", obj.optDouble("A", 0.0)).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+            val b = obj.optDouble("b", obj.optDouble("B", 0.0)).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+            Pair(a, b)
+        } catch (_: Exception) {
+            Pair(0.0, 0.0)
+        }
+    }
+
+    private fun upsertNozzleLiveInNotes(existingNotes: String?, soldA: Double, soldB: Double): String {
+        val cleaned = (existingNotes ?: "").replace(Regex("\\[NOZZLE_LIVE][\\s\\S]*?\\[/NOZZLE_LIVE]\\s*"), "").trim()
+        val payload = org.json.JSONObject().apply {
+            put("a", kotlin.math.round(soldA * 1000.0) / 1000.0)
+            put("b", kotlin.math.round(soldB * 1000.0) / 1000.0)
+        }.toString()
+        val tag = "[NOZZLE_LIVE]$payload[/NOZZLE_LIVE]"
+        return if (cleaned.isBlank()) tag else "$cleaned\n$tag"
+    }
+
+    /**
+     * Resolve live Start & Running meter readings for Nozzle A & Nozzle B on an active shift:
+     * Running = Opening Start + POS Sales on that nozzle (+ untagged sales on A) + RTT on that nozzle.
+     */
+    suspend fun getLiveNozzleMeterSnapshot(
+        pumpShiftId: Int?,
+        pumpId: Int,
+        attendantId: Int,
+        fallbackStartA: Double = 0.0,
+        fallbackStartB: Double = 0.0
+    ): Result<NozzleMeterSnapshot> = withContext(Dispatchers.IO) {
+        try {
+            if (pumpShiftId == null || pumpShiftId <= 0) {
+                return@withContext Result.success(
+                    NozzleMeterSnapshot(
+                        pumpShiftId = 0,
+                        startNozzleA = fallbackStartA,
+                        startNozzleB = fallbackStartB
+                    )
+                )
+            }
+            val shift = try {
+                api.getPumpShiftById("eq.$pumpShiftId").firstOrNull()
+            } catch (_: Exception) {
+                null
+            }
+            if (shift == null) {
+                return@withContext Result.success(
+                    NozzleMeterSnapshot(
+                        pumpShiftId = pumpShiftId,
+                        startNozzleA = fallbackStartA,
+                        startNozzleB = fallbackStartB
+                    )
+                )
+            }
+            val (openA, openB) = extractNozzlePairFromNotes(
+                notes = shift.handoverNotes,
+                tag = "OPEN_AUDIT",
+                preferredKeys = listOf("physicalMeter", "startMeter", "openingMeter", "openingReading", "autoMeter"),
+                fallbackTotal = shift.openingReading
+            )
+            val resolvedPrice = shift.fuelPricePerLiter?.takeIf { it > 0.0 } ?: 0.0
+            val shiftSales = try {
+                api.getSalesByPumpShift("eq.$pumpShiftId")
+            } catch (_: Exception) {
+                emptyList()
+            }.filter { s ->
+                val st = s.transactionStatus.uppercase(Locale.US)
+                st != "FAILED" && st != "CANCELLED" && st != "PENDING"
+            }
+            val dbPosLiters = shiftSales.sumOf { s ->
+                val ltrs = s.litersSold ?: 0.0
+                if (ltrs > 0.0) ltrs
+                else if (s.amount > 0.0 && resolvedPrice > 0.0) s.amount / resolvedPrice
+                else 0.0
+            }
+
+            val remoteLive = parseNozzleLivePair(shift.handoverNotes)
+            val localLive = parseNozzleLivePair(preferencesManager.getLocalNozzleLiveJsonSync(pumpShiftId))
+            var soldA = maxOf(remoteLive.first, localLive.first)
+            val soldB = maxOf(remoteLive.second, localLive.second)
+            val untrackedPosLiters = maxOf(0.0, dbPosLiters - (soldA + soldB))
+            if (untrackedPosLiters > 0.01) {
+                soldA += untrackedPosLiters
+            }
+
+            val effAttendant = if (attendantId > 0) attendantId else shift.attendantId
+            val openMs = parseIsoTimestampMs(shift.openingTime)
+            val shiftReturns = if (effAttendant > 0) {
+                (getFuelReturnsForAttendant(effAttendant).getOrNull() ?: emptyList()).filter { r ->
+                    val matchesShift = r.pumpShiftId == pumpShiftId
+                    val matchesPump = r.pumpShiftId == null &&
+                        (r.pumpId == null || r.pumpId == pumpId) &&
+                        (openMs <= 0L || parseIsoTimestampMs(r.returnTime ?: r.createdAt) >= openMs)
+                    matchesShift || matchesPump
+                }
+            } else {
+                emptyList()
+            }
+            val rttA = shiftReturns.filter { !it.nozzleCode.equals("B", ignoreCase = true) }.sumOf { it.litersReturned }
+            val rttB = shiftReturns.filter { it.nozzleCode.equals("B", ignoreCase = true) }.sumOf { it.litersReturned }
+
+            Result.success(
+                NozzleMeterSnapshot(
+                    pumpShiftId = pumpShiftId,
+                    startNozzleA = kotlin.math.round(openA * 1000.0) / 1000.0,
+                    startNozzleB = kotlin.math.round(openB * 1000.0) / 1000.0,
+                    soldNozzleA = kotlin.math.round(soldA * 1000.0) / 1000.0,
+                    soldNozzleB = kotlin.math.round(soldB * 1000.0) / 1000.0,
+                    rttNozzleA = kotlin.math.round(rttA * 1000.0) / 1000.0,
+                    rttNozzleB = kotlin.math.round(rttB * 1000.0) / 1000.0
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Error computing live nozzle snapshot: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Persist per-nozzle running sold liters immediately in local prefs and best-effort in DB pump_shifts.handover_notes.
+     */
+    suspend fun recordNozzleSaleIncrement(
+        pumpShiftId: Int,
+        nozzleCode: String,
+        litersSold: Double
+    ) = withContext(Dispatchers.IO) {
+        if (pumpShiftId <= 0 || litersSold <= 0.0) return@withContext
+        val isB = nozzleCode.trim().equals("B", ignoreCase = true)
+        val localPair = parseNozzleLivePair(preferencesManager.getLocalNozzleLiveJsonSync(pumpShiftId))
+        var nextA = localPair.first + (if (!isB) litersSold else 0.0)
+        var nextB = localPair.second + (if (isB) litersSold else 0.0)
+
+        val localJson = org.json.JSONObject().apply {
+            put("a", kotlin.math.round(nextA * 1000.0) / 1000.0)
+            put("b", kotlin.math.round(nextB * 1000.0) / 1000.0)
+        }.toString()
+        preferencesManager.saveLocalNozzleLiveJsonSync(pumpShiftId, localJson)
+
+        try {
+            val existingShift = api.getPumpShiftById("eq.$pumpShiftId").firstOrNull() ?: return@withContext
+            val remotePair = parseNozzleLivePair(existingShift.handoverNotes)
+            nextA = maxOf(nextA, remotePair.first + (if (!isB) litersSold else 0.0))
+            nextB = maxOf(nextB, remotePair.second + (if (isB) litersSold else 0.0))
+            val updatedJson = org.json.JSONObject().apply {
+                put("a", kotlin.math.round(nextA * 1000.0) / 1000.0)
+                put("b", kotlin.math.round(nextB * 1000.0) / 1000.0)
+            }.toString()
+            preferencesManager.saveLocalNozzleLiveJsonSync(pumpShiftId, updatedJson)
+            val updatedNotes = upsertNozzleLiveInNotes(existingShift.handoverNotes, nextA, nextB)
+            api.updatePumpShiftFields("eq.$pumpShiftId", mapOf("handover_notes" to updatedNotes))
+        } catch (_: Exception) {
+            // Local cache already saved safely
+        }
+    }
+
     /**
      * Auto-compute Start Shift opening meter, underground tank stock (last dip/shift close + refills - sales),
      * cash float, cumulative sales display, and unrounded retail rate for a selected pump.
@@ -2087,9 +2252,18 @@ class SupabaseApiService @Inject constructor(
                     "${it.description.take(18)} (${String.format(Locale.US, "%,.0f", it.amount)})"
                 }
 
+            val livePair = parseNozzleLivePair(shift.handoverNotes)
+            val localLivePair = parseNozzleLivePair(preferencesManager.getLocalNozzleLiveJsonSync(shift.pumpShiftId))
+            val liveB = maxOf(livePair.second, localLivePair.second)
+            val liveA = maxOf(livePair.first, localLivePair.first)
+            val splitNozzleBSales = if (liveB > 0.0 && liveB <= cleanPosLiters) liveB else 0.0
+            val splitNozzleASales = maxOf(0.0, cleanPosLiters - splitNozzleBSales)
+            val rttA = shiftReturns.filter { !it.nozzleCode.equals("B", ignoreCase = true) }.sumOf { it.litersReturned }
+            val rttB = shiftReturns.filter { it.nozzleCode.equals("B", ignoreCase = true) }.sumOf { it.litersReturned }
+
             val autoCloseMeter = kotlin.math.round((shift.openingReading + cleanPosLiters + rttLitersSum) * 100.0) / 100.0
-            val autoCloseNozzle1 = kotlin.math.round((openNozzle1 + cleanPosLiters + rttLitersSum) * 100.0) / 100.0
-            val autoCloseNozzle2 = kotlin.math.round(openNozzle2 * 100.0) / 100.0
+            val autoCloseNozzle1 = kotlin.math.round((openNozzle1 + splitNozzleASales + rttA) * 100.0) / 100.0
+            val autoCloseNozzle2 = kotlin.math.round((openNozzle2 + splitNozzleBSales + rttB) * 100.0) / 100.0
             val openDip = shift.openingDipstickReading ?: 0.0
             val expectedCloseDip = if (openDip > 0.0 || midShiftRefillSum > 0.0) {
                 maxOf(0.0, kotlin.math.round((openDip + midShiftRefillSum - cleanPosLiters) * 100.0) / 100.0)
