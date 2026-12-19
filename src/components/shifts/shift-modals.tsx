@@ -2520,29 +2520,33 @@ export function EndShiftModal({
     <button
       type="button"
       onClick={toggleModalTheme}
-      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 hover:bg-white/30 border border-white/35 text-[10.5px] font-extrabold text-white shadow-sm backdrop-blur-sm transition shrink-0"
-      title={isTheme2 ? "Switch to Theme 1 (Classic Executive)" : "Switch to Theme 2 (Vibrant Canopy Light)"}
+      className={
+        isTheme2
+          ? "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[10px] font-extrabold text-[#0A224E] shadow-xs transition shrink-0"
+          : "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 hover:bg-white/30 border border-white/35 text-[10px] font-extrabold text-white shadow-xs backdrop-blur-sm transition shrink-0"
+      }
+      title={isTheme2 ? "Switch to Theme 1 (Classic Executive)" : "Switch to Theme 2 (Canopy Light)"}
     >
-      <Palette className="w-3.5 h-3.5 text-yellow-300" />
-      <span>{isTheme2 ? "Theme 2 · Canopy" : "Theme 1 · Classic"}</span>
+      <Palette className={`w-3 h-3 ${isTheme2 ? "text-[#2563EB]" : "text-yellow-300"}`} />
+      <span>{isTheme2 ? "Theme 2" : "Theme 1"}</span>
     </button>
   )
 
   const renderFormBody = () => (
-      <form id="end-shift-form" onSubmit={handleSubmit} className={isTheme2 ? "p-4 sm:p-5 space-y-4 bg-[#f4f8ff]" : "p-5 sm:p-6 space-y-4"}>
+      <form id="end-shift-form" onSubmit={handleSubmit} className={isTheme2 ? "p-3 space-y-2.5 bg-[#f4f8ff]" : "p-4 space-y-3"}>
         {lastDraftSavedAt && (
-          <div className="rounded-xl bg-indigo-50/95 border border-indigo-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 text-indigo-900 font-bold">
-              <Save className="w-4 h-4 text-indigo-600 shrink-0" />
+          <div className="rounded-lg bg-indigo-50/95 border border-indigo-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+            <div className="flex items-center gap-1.5 text-indigo-900 font-bold">
+              <Save className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <span>
-                Saved Shift Draft Active ({new Date(lastDraftSavedAt).toLocaleString("en-KE", {
+                Draft Saved ({new Date(lastDraftSavedAt).toLocaleString("en-KE", {
                   timeZone: "Africa/Nairobi",
                   day: "2-digit",
                   month: "short",
                   hour: "2-digit",
                   minute: "2-digit",
                 })}{" "}
-                EAT) — all manual nozzle readings &amp; payments restored from DB. Shift is still <strong>OPEN</strong>.
+                EAT) — manual readings restored from DB (shift still <strong>OPEN</strong>).
               </span>
             </div>
             <button
@@ -2551,82 +2555,77 @@ export function EndShiftModal({
                 const ok = openPrintableCloseShiftReport(buildCloseReportData(false, null), false)
                 if (!ok) toast.error("Popup Blocked", "Allow browser popups to preview Printable Shift Summary Report")
               }}
-              className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-800 text-[10.5px] font-extrabold shrink-0 transition"
+              className="px-2 py-0.5 rounded bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-800 text-[10px] font-extrabold shrink-0 transition"
             >
-              Preview Draft Report
+              Preview Report
             </button>
           </div>
         )}
-        {/* THEME 2: 4 GLOSSY VIBRANT 3D KPI CARDS (PUMPS, FUEL DISPENSED, TOTAL SALES, AVG PER LITRE) */}
+        {/* THEME 2: COMPACT VIBRANT 4 KPI CARDS */}
         {isTheme2 && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="relative overflow-hidden rounded-2xl p-3.5 text-white shadow-[0_10px_24px_rgba(29,78,216,0.28)] border border-blue-300/40 bg-gradient-to-br from-[#0d47d9] via-[#1d63eb] to-[#0ea5e9]">
-              <div className="absolute -right-4 -top-4 w-20 h-20 rounded-full bg-white/15 blur-xl pointer-events-none" />
-              <div className="flex items-center gap-3 relative z-10">
-                <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
-                  <Fuel className="w-5 h-5 text-white" />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="relative overflow-hidden rounded-xl px-2.5 py-2 text-white shadow-sm border border-blue-300/40 bg-gradient-to-br from-[#0d47d9] via-[#1d63eb] to-[#0ea5e9]">
+              <div className="flex items-center gap-2 relative z-10">
+                <div className="w-7 h-7 rounded-lg bg-white/20 border border-white/25 flex items-center justify-center shrink-0">
+                  <Fuel className="w-3.5 h-3.5 text-white" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-blue-100 leading-tight">Total Pumps</p>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <span className="text-2xl font-black leading-none">{includedShifts.length}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-400/25 border border-emerald-200/50 text-[10px] font-black text-emerald-100">
-                      Active
+                  <p className="text-[9.5px] font-bold text-blue-100 leading-none">Total Pumps</p>
+                  <div className="flex items-center gap-1 mt-0.5">
+                    <span className="text-[15px] font-black leading-none">{includedShifts.length}</span>
+                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-400/30 border border-emerald-200/40 text-[8.5px] font-black text-emerald-50">
+                      {nozzleLines.length} Nz
                     </span>
                   </div>
-                  <p className="text-[10px] text-sky-100/90 font-semibold mt-0.5">{nozzleLines.length} Nozzles Assigned</p>
                 </div>
               </div>
             </div>
 
-            <div className="relative overflow-hidden rounded-2xl p-3.5 text-white shadow-[0_10px_24px_rgba(22,163,74,0.28)] border border-emerald-300/40 bg-gradient-to-br from-[#15803d] via-[#16a34a] to-[#22c55e]">
-              <div className="absolute -right-4 -top-4 w-20 h-20 rounded-full bg-white/15 blur-xl pointer-events-none" />
-              <div className="flex items-center gap-3 relative z-10">
-                <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
-                  <Droplet className="w-5 h-5 text-yellow-200" />
+            <div className="relative overflow-hidden rounded-xl px-2.5 py-2 text-white shadow-sm border border-emerald-300/40 bg-gradient-to-br from-[#15803d] via-[#16a34a] to-[#22c55e]">
+              <div className="flex items-center gap-2 relative z-10">
+                <div className="w-7 h-7 rounded-lg bg-white/20 border border-white/25 flex items-center justify-center shrink-0">
+                  <Droplet className="w-3.5 h-3.5 text-yellow-200" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-emerald-100 leading-tight">Total Fuel Dispensed</p>
-                  <p className="text-xl font-black font-mono leading-tight mt-0.5 truncate">
-                    {combinedFuelLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} Ltrs
+                  <p className="text-[9.5px] font-bold text-emerald-100 leading-none">Fuel Dispensed</p>
+                  <p className="text-[14px] font-black font-mono leading-tight mt-0.5 truncate">
+                    {combinedFuelLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                   </p>
-                  <p className="text-[10px] text-emerald-100/95 font-mono font-semibold mt-0.5">
-                    Auto POS+RTT: {totalAutoLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                  <p className="text-[9px] text-emerald-100 font-mono leading-none truncate">
+                    Auto: {totalAutoLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="relative overflow-hidden rounded-2xl p-3.5 text-white shadow-[0_10px_24px_rgba(217,119,6,0.28)] border border-amber-200/50 bg-gradient-to-br from-[#d97706] via-[#f59e0b] to-[#eab308]">
-              <div className="absolute -right-4 -top-4 w-20 h-20 rounded-full bg-white/20 blur-xl pointer-events-none" />
-              <div className="flex items-center gap-3 relative z-10">
-                <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
-                  <Banknote className="w-5 h-5 text-yellow-100" />
+            <div className="relative overflow-hidden rounded-xl px-2.5 py-2 text-white shadow-sm border border-amber-200/50 bg-gradient-to-br from-[#d97706] via-[#f59e0b] to-[#eab308]">
+              <div className="flex items-center gap-2 relative z-10">
+                <div className="w-7 h-7 rounded-lg bg-white/20 border border-white/25 flex items-center justify-center shrink-0">
+                  <Banknote className="w-3.5 h-3.5 text-yellow-100" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-amber-50 leading-tight">Total Sales</p>
-                  <p className="text-xl font-black font-mono leading-tight mt-0.5 truncate">
+                  <p className="text-[9.5px] font-bold text-amber-50 leading-none">Total Sales</p>
+                  <p className="text-[14px] font-black font-mono leading-tight mt-0.5 truncate">
                     {formatExactPrice(expectedTotalSales)}
                   </p>
-                  <p className="text-[10px] text-amber-50/95 font-mono font-semibold mt-0.5">
+                  <p className="text-[9px] text-amber-50 font-mono leading-none truncate">
                     Cash Var: {formatExactPrice(variance, { signed: true })}
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="relative overflow-hidden rounded-2xl p-3.5 text-white shadow-[0_10px_24px_rgba(124,58,237,0.28)] border border-purple-300/40 bg-gradient-to-br from-[#5b21b6] via-[#7c3aed] to-[#9333ea]">
-              <div className="absolute -right-4 -top-4 w-20 h-20 rounded-full bg-white/15 blur-xl pointer-events-none" />
-              <div className="flex items-center gap-3 relative z-10">
-                <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
-                  <TrendingUp className="w-5 h-5 text-purple-100" />
+            <div className="relative overflow-hidden rounded-xl px-2.5 py-2 text-white shadow-sm border border-purple-300/40 bg-gradient-to-br from-[#5b21b6] via-[#7c3aed] to-[#9333ea]">
+              <div className="flex items-center gap-2 relative z-10">
+                <div className="w-7 h-7 rounded-lg bg-white/20 border border-white/25 flex items-center justify-center shrink-0">
+                  <TrendingUp className="w-3.5 h-3.5 text-purple-100" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-purple-100 leading-tight">Avg. Per Litre</p>
-                  <p className="text-xl font-black font-mono leading-tight mt-0.5 truncate">
+                  <p className="text-[9.5px] font-bold text-purple-100 leading-none">Avg. Per Litre</p>
+                  <p className="text-[14px] font-black font-mono leading-tight mt-0.5 truncate">
                     {formatExactPrice(weightedAvgPrice)}
                   </p>
-                  <p className="text-[10px] text-purple-100/95 font-mono font-semibold mt-0.5">
+                  <p className="text-[9px] text-purple-100 font-mono leading-none truncate">
                     Meter Var: {totalMeterVarianceLiters >= 0 ? "+" : ""}{totalMeterVarianceLiters.toFixed(2)} L
                   </p>
                 </div>
@@ -2639,97 +2638,94 @@ export function EndShiftModal({
         <div
           className={
             isTheme2
-              ? "rounded-2xl bg-white border border-blue-200/90 text-slate-800 p-3.5 shadow-sm space-y-2.5"
-              : "rounded-2xl bg-gradient-to-r from-[#071b45] via-[#0c265c] to-[#065f46] text-white p-4 shadow-sm space-y-3"
+              ? "rounded-xl bg-white border border-blue-200/90 text-slate-800 px-3 py-2 shadow-xs space-y-1.5"
+              : "rounded-xl bg-gradient-to-r from-[#071b45] via-[#0c265c] to-[#065f46] text-white px-3.5 py-2.5 shadow-sm space-y-2"
           }
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className={
                   isTheme2
-                    ? "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-black uppercase"
-                    : "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-black uppercase"
+                    ? "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-800 text-[9.5px] font-black uppercase"
+                    : "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-[9.5px] font-black uppercase"
                 }
               >
-                {isNight ? <Moon className={`w-3 h-3 ${isTheme2 ? "text-indigo-600" : "text-indigo-200"}`} /> : <Sun className="w-3 h-3 text-amber-500" />}
+                {isNight ? <Moon className={`w-2.5 h-2.5 ${isTheme2 ? "text-indigo-600" : "text-indigo-200"}`} /> : <Sun className="w-2.5 h-2.5 text-amber-500" />}
                 {shiftWindowUpper} SHIFT
               </span>
-              <span className="text-xs font-black">{shift.attendant?.full_name}</span>
-              <span className={`text-[11px] ${isTheme2 ? "text-slate-500 font-semibold" : "text-sky-200"}`}>
-                · Time In: {startTimeStr} · Date: {shiftDateFormatted}
+              <span className="text-[11px] font-black">{shift.attendant?.full_name}</span>
+              <span className={`text-[10.5px] ${isTheme2 ? "text-slate-500 font-semibold" : "text-sky-200"}`}>
+                · In: {startTimeStr} · {shiftDateFormatted}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1 flex-wrap">
               <button
                 type="button"
                 onClick={() => loadShiftTelemetry(true)}
                 className={
                   isTheme2
-                    ? "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10.5px] font-extrabold transition"
-                    : "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/30 hover:bg-emerald-500/45 border border-emerald-300/40 text-[10px] font-bold transition"
+                    ? "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold transition"
+                    : "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/30 hover:bg-emerald-500/45 border border-emerald-300/40 text-[10px] font-bold transition"
                 }
                 title="Re-fetch fuel sales, Lubes, Gases, Credit invoices, Expenses & M-Pesa from Supabase"
               >
-                <RotateCcw className="w-3 h-3" /> Re-Sync All From DB
+                <RotateCcw className="w-2.5 h-2.5" /> Re-Sync DB
               </button>
               <button
                 type="button"
                 onClick={syncAllMetersToPos}
                 className={
                   isTheme2
-                    ? "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-[10.5px] font-extrabold transition"
-                    : "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-bold transition"
+                    ? "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-[10px] font-extrabold transition"
+                    : "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-bold transition"
                 }
                 title="Copy Automatic (POS + RTT) Stop Meter values into Manual Nozzle Stop fields"
               >
-                <Gauge className="w-3 h-3" /> Sync Manual = Auto (POS)
+                <Gauge className="w-2.5 h-2.5" /> Sync = Auto
               </button>
               <button
                 type="button"
                 onClick={clearManualStopMeters}
                 className={
                   isTheme2
-                    ? "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10.5px] font-extrabold transition"
-                    : "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/35 border border-amber-300/40 text-[10px] font-bold transition"
+                    ? "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-extrabold transition"
+                    : "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/35 border border-amber-300/40 text-[10px] font-bold transition"
                 }
                 title="Clear manual stop inputs so supervisor can type physical nozzle readings fresh"
               >
-                <Eraser className="w-3 h-3" /> Clear Manual Stops
+                <Eraser className="w-2.5 h-2.5" /> Clear Manual
               </button>
             </div>
           </div>
 
           {discoveredSiblings.length > 1 && (
-            <div className={`pt-2 border-t ${isTheme2 ? "border-slate-100" : "border-white/15"}`}>
-              <p className={`text-[10px] font-extrabold uppercase tracking-wider mb-1.5 ${isTheme2 ? "text-blue-700" : "text-emerald-200"}`}>
-                Attendant Active Pumps Included ({includedShifts.length}/{discoveredSiblings.length} Pumps · {nozzleLines.length} Nozzles):
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {discoveredSiblings.map((sib) => {
-                  const checked = selectedShiftIds.includes(sib.pump_shift_id)
-                  return (
-                    <button
-                      key={sib.pump_shift_id}
-                      type="button"
-                      onClick={() => toggleShiftIncluded(sib.pump_shift_id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-bold border transition ${
-                        checked
-                          ? isTheme2
-                            ? "bg-emerald-600 text-white border-emerald-500 shadow-sm"
-                            : "bg-emerald-500 text-white border-emerald-300 shadow-sm"
-                          : isTheme2
-                            ? "bg-slate-50 text-slate-600 border-slate-200 hover:bg-blue-50"
-                            : "bg-white/10 text-sky-100 border-white/20 hover:bg-white/20"
-                      }`}
-                    >
-                      <span>{checked ? "✓" : "+"}</span>
-                      <span>{sib.pump?.pump_name || `Pump #${sib.pump_id}`}</span>
-                      <span className="opacity-80 text-[9.5px]">(2 Nozzles · {sib.pump?.fuel_type?.fuel_name || "Fuel"})</span>
-                    </button>
-                  )
-                })}
-              </div>
+            <div className={`pt-1.5 border-t flex flex-wrap items-center gap-1.5 ${isTheme2 ? "border-slate-100" : "border-white/15"}`}>
+              <span className={`text-[9.5px] font-extrabold uppercase tracking-wider ${isTheme2 ? "text-blue-700" : "text-emerald-200"}`}>
+                Pumps ({includedShifts.length}/{discoveredSiblings.length}):
+              </span>
+              {discoveredSiblings.map((sib) => {
+                const checked = selectedShiftIds.includes(sib.pump_shift_id)
+                return (
+                  <button
+                    key={sib.pump_shift_id}
+                    type="button"
+                    onClick={() => toggleShiftIncluded(sib.pump_shift_id)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition ${
+                      checked
+                        ? isTheme2
+                          ? "bg-emerald-600 text-white border-emerald-500"
+                          : "bg-emerald-500 text-white border-emerald-300"
+                        : isTheme2
+                          ? "bg-slate-50 text-slate-600 border-slate-200 hover:bg-blue-50"
+                          : "bg-white/10 text-sky-100 border-white/20 hover:bg-white/20"
+                    }`}
+                  >
+                    <span>{checked ? "✓" : "+"}</span>
+                    <span>{sib.pump?.pump_name || `Pump #${sib.pump_id}`}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
         </div>
@@ -2738,52 +2734,37 @@ export function EndShiftModal({
         <div
           className={
             isTheme2
-              ? "bg-white rounded-2xl border border-blue-200/90 overflow-hidden shadow-[0_8px_28px_rgba(15,35,95,0.08)]"
-              : "bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm"
+              ? "bg-white rounded-xl border border-blue-200/90 overflow-hidden shadow-xs"
+              : "bg-white rounded-xl border border-slate-200/80 p-3 space-y-2 shadow-xs"
           }
         >
           <div
             className={
               isTheme2
-                ? "px-4 py-2.5 text-white flex flex-wrap items-center justify-between gap-2"
+                ? "px-3 py-1.5 bg-gradient-to-r from-[#eff6ff] via-[#f8fbff] to-[#e0f2fe] border-b border-blue-200/80 flex flex-wrap items-center justify-between gap-2"
                 : "flex flex-wrap items-center justify-between gap-2"
             }
-            style={isTheme2 ? { background: "linear-gradient(90deg, #0b225f 0%, #1d4ed8 65%, #0284c7 100%)" } : undefined}
           >
-            <h3 className={`text-xs font-black flex items-center gap-2 uppercase tracking-wide ${isTheme2 ? "text-white" : "text-slate-900"}`}>
-              <span className={isTheme2 ? "w-6 h-6 rounded-lg bg-amber-400/20 border border-amber-300/40 flex items-center justify-center" : ""}>
-                <Fuel className={`w-4 h-4 ${isTheme2 ? "text-amber-300" : "text-emerald-600"}`} />
-              </span>
+            <h3 className="text-[11px] font-black flex items-center gap-1.5 uppercase tracking-wide text-[#0A224E]">
+              <Fuel className="w-3.5 h-3.5 text-[#2563EB]" />
               1. Product, Pumps &amp; Dual-Nozzle Reading Sheet
             </h3>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {isTheme2 && (
-                <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-white text-[10px] font-extrabold">
+                <span className="px-2 py-0.5 rounded-full bg-white border border-blue-200 text-[#0A224E] text-[9.5px] font-extrabold">
                   {activePumpBadges}
                 </span>
               )}
-              <span
-                className={
-                  isTheme2
-                    ? "px-2.5 py-0.5 rounded-full bg-sky-400/25 border border-sky-200/40 text-sky-50 text-[10.5px] font-black font-mono"
-                    : "px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10.5px] font-black font-mono"
-                }
-              >
+              <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[9.5px] font-black font-mono">
                 {combinedFuelLiters.toLocaleString("en-KE", { maximumFractionDigits: 3 })} LTRS
               </span>
-              <span
-                className={
-                  isTheme2
-                    ? "px-2.5 py-0.5 rounded-full bg-emerald-400/30 border border-emerald-200/50 text-white text-[10.5px] font-black font-mono"
-                    : "px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-black font-mono"
-                }
-              >
-                FUEL TOTAL: {formatExactPrice(fuelTotal)}
+              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[9.5px] font-black font-mono">
+                FUEL: {formatExactPrice(fuelTotal)}
               </span>
             </div>
           </div>
 
-          <div className={isTheme2 ? "p-3.5 space-y-3" : "space-y-2.5"}>
+          <div className={isTheme2 ? "p-2.5 space-y-2" : "space-y-2"}>
             {groupedProductNozzles.map(([productName, lines]) => {
               const prodLiters = lines.reduce((s, l) => s + l.totalLiters, 0)
               const prodAutoLiters = lines.reduce((s, l) => s + (l.autoStopLiters ?? 0), 0)
@@ -2791,56 +2772,58 @@ export function EndShiftModal({
               const prodAmt = lines.reduce((s, l) => s + l.totalAmount, 0)
               const prodColor = lines[0]?.fuelColor || "#2563eb"
               return (
-                <div key={productName} className={`rounded-xl overflow-hidden border ${isTheme2 ? "border-blue-200/80 shadow-sm" : "border-slate-200"}`}>
+                <div key={productName} className={`rounded-lg overflow-hidden border ${isTheme2 ? "border-blue-200/80 shadow-xs" : "border-slate-200"}`}>
                   <div
-                    className={`px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-                      isTheme2 ? "bg-[#0d286b] text-white" : "bg-slate-900 text-white"
+                    className={`px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 text-[10px] ${
+                      isTheme2
+                        ? "bg-blue-50/90 text-[#0A224E] border-b border-blue-200/70"
+                        : "bg-slate-900 text-white"
                     }`}
                   >
-                    <span className="font-black tracking-wide flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full ring-2 ring-white/50" style={{ backgroundColor: prodColor }} />
-                      PRODUCT: {productName.toUpperCase()}
+                    <span className="font-black tracking-wide flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full ring-1 ring-white/70" style={{ backgroundColor: prodColor }} />
+                      {productName.toUpperCase()}
                     </span>
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
-                      <span className="text-sky-200">Manual: <strong>{prodLiters.toFixed(2)} L</strong></span>
-                      <span className="text-white/40">|</span>
-                      <span className="text-amber-200">Auto: <strong>{prodAutoLiters.toFixed(2)} L</strong></span>
-                      <span className="text-white/40">|</span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
+                      <span className={isTheme2 ? "text-blue-700" : "text-sky-200"}>Man: <strong>{prodLiters.toFixed(2)}L</strong></span>
+                      <span className={isTheme2 ? "text-slate-300" : "text-white/40"}>|</span>
+                      <span className={isTheme2 ? "text-indigo-700" : "text-amber-200"}>Auto: <strong>{prodAutoLiters.toFixed(2)}L</strong></span>
+                      <span className={isTheme2 ? "text-slate-300" : "text-white/40"}>|</span>
                       <span
-                        className={`px-1.5 py-0.5 rounded font-black ${
+                        className={`px-1 py-0.2 rounded font-black ${
                           Math.abs(prodVarLiters) <= 0.1
-                            ? "bg-emerald-500/30 text-emerald-200"
+                            ? isTheme2 ? "bg-emerald-100 text-emerald-800" : "bg-emerald-500/30 text-emerald-200"
                             : prodVarLiters > 0
-                              ? "bg-sky-500/35 text-sky-100"
-                              : "bg-rose-500/40 text-rose-100"
+                              ? isTheme2 ? "bg-blue-100 text-blue-800" : "bg-sky-500/35 text-sky-100"
+                              : isTheme2 ? "bg-rose-100 text-rose-800" : "bg-rose-500/40 text-rose-100"
                         }`}
                       >
-                        Var: {prodVarLiters >= 0 ? "+" : ""}{prodVarLiters.toFixed(2)} L
+                        Var: {prodVarLiters >= 0 ? "+" : ""}{prodVarLiters.toFixed(2)}L
                       </span>
-                      <span className="text-emerald-300 font-black">· {formatExactPrice(prodAmt)}</span>
+                      <span className={isTheme2 ? "text-emerald-700 font-black" : "text-emerald-300 font-black"}>· {formatExactPrice(prodAmt)}</span>
                     </div>
                   </div>
 
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[960px] text-xs">
+                    <table className="w-full min-w-[820px] text-[10.5px]">
                       <thead
                         className={
                           isTheme2
-                            ? "bg-[#11317e] text-[9.5px] font-extrabold text-sky-100 uppercase border-b border-blue-800/40"
-                            : "bg-slate-50 text-[9.5px] font-extrabold text-slate-500 uppercase border-b border-slate-200"
+                            ? "bg-[#f1f6ff] text-[8.5px] font-extrabold text-[#1e3a8a] uppercase border-b border-blue-200/80"
+                            : "bg-slate-50 text-[8.5px] font-extrabold text-slate-500 uppercase border-b border-slate-200"
                         }
                       >
                         <tr>
-                          <th className="py-2 px-2.5 text-left">PUMP / NOZZLE</th>
-                          <th className="py-2 px-2 text-left w-28">START *</th>
-                          <th className="py-2 px-2 text-left w-36">AUTO (POS) STOP</th>
-                          <th className="py-2 px-2 text-left w-32">MANUAL STOP *</th>
-                          <th className="py-2 px-2 text-right">DISPENSED (L)</th>
-                          <th className="py-2 px-2 text-center">VAR (MANUAL−AUTO)</th>
-                          <th className="py-2 px-2 text-left w-24">PRICE / L</th>
-                          <th className="py-2 px-2.5 text-right">TOTAL (KES)</th>
-                          <th className="py-2 px-2 text-center">STATUS</th>
-                          <th className="py-2 px-2 text-right w-14">SPLIT</th>
+                          <th className="py-1 px-2 text-left">PUMP / NOZZLE</th>
+                          <th className="py-1 px-1.5 text-left w-24">START *</th>
+                          <th className="py-1 px-1.5 text-left w-28">AUTO (POS)</th>
+                          <th className="py-1 px-1.5 text-left w-24">MANUAL *</th>
+                          <th className="py-1 px-1.5 text-right">LTRS</th>
+                          <th className="py-1 px-1.5 text-center">VAR (M−A)</th>
+                          <th className="py-1 px-1.5 text-left w-20">PRICE/L</th>
+                          <th className="py-1 px-2 text-right">TOTAL (KES)</th>
+                          <th className="py-1 px-1.5 text-center">ST</th>
+                          <th className="py-1 px-1.5 text-right w-12">SPLIT</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-blue-100/70">
@@ -2856,71 +2839,71 @@ export function EndShiftModal({
                           const stripeClass = isTheme2 && lineIdx % 2 === 1 ? "bg-[#f3f7ff]" : "bg-white"
                           return (
                             <tr key={rowKey} className={`${stripeClass} hover:bg-blue-50/60 transition-colors`}>
-                              <td className="py-2 px-2.5">
-                                <p className="font-black text-slate-800">
+                              <td className="py-1 px-2">
+                                <p className="font-black text-slate-800 leading-tight whitespace-nowrap">
                                   <span className="text-blue-700">{formatPumpNozzleName(nz.pumpName, nz.nozzleNumber || (lineIdx % 2 === 0 ? 1 : 2), nz.nozzleLabel)}</span>
                                 </p>
                                 {nz.nozzleNumber === 1 && !draftRow?.isSplit && (
-                                  <p className="text-[10px] text-slate-500 font-mono">
-                                    POS: {(posByShiftMap[nz.pumpShiftId]?.liters || 0).toFixed(2)} L ({posByShiftMap[nz.pumpShiftId]?.count || 0} tx)
+                                  <p className="text-[9px] text-slate-500 font-mono leading-tight">
+                                    POS: {(posByShiftMap[nz.pumpShiftId]?.liters || 0).toFixed(2)}L ({posByShiftMap[nz.pumpShiftId]?.count || 0})
                                   </p>
                                 )}
                               </td>
-                              <td className="py-2 px-2">
+                              <td className="py-1 px-1.5">
                                 <input
                                   type="text"
                                   inputMode="decimal"
                                   value={draftRow?.startMeterText ?? String(nz.startMeter)}
                                   onChange={(e) => updateNozzleDraft(rowKey, "startMeterText", e.target.value)}
-                                  className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono font-bold text-xs text-slate-700 focus:border-blue-500 outline-none"
+                                  className="w-full h-7 px-1.5 bg-slate-50 border border-slate-200 rounded-md font-mono font-bold text-[10.5px] text-slate-700 focus:border-blue-500 outline-none"
                                 />
                               </td>
-                              <td className="py-2 px-2">
-                                <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg bg-indigo-50/85 border border-indigo-200/80">
-                                  <div className="min-w-0">
-                                    <p className="font-mono font-black text-xs text-indigo-900 truncate">{autoClose.toLocaleString("en-KE", { maximumFractionDigits: 3 })}</p>
-                                    <p className="font-mono text-[9.5px] font-bold text-indigo-600">
-                                      Auto: {autoL.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                              <td className="py-1 px-1.5">
+                                <div className="flex items-center justify-between gap-1 h-7 px-1.5 rounded-md bg-indigo-50/90 border border-indigo-200/80">
+                                  <div className="min-w-0 leading-none">
+                                    <p className="font-mono font-black text-[10px] text-indigo-900 truncate">{autoClose.toLocaleString("en-KE", { maximumFractionDigits: 3 })}</p>
+                                    <p className="font-mono text-[8.5px] font-bold text-indigo-600">
+                                      {autoL.toLocaleString("en-KE", { maximumFractionDigits: 2 })}L
                                     </p>
                                   </div>
                                   <button
                                     type="button"
                                     onClick={() => copyAutoStopToNozzle(rowKey, autoClose)}
-                                    className="p-1 rounded bg-white hover:bg-indigo-600 text-indigo-600 hover:text-white border border-indigo-200 transition shrink-0"
-                                    title="Copy Auto (POS) Stop into Manual Nozzle Stop"
+                                    className="p-0.5 rounded bg-white hover:bg-indigo-600 text-indigo-600 hover:text-white border border-indigo-200 transition shrink-0"
+                                    title="Copy Auto (POS) Stop into Manual Stop"
                                   >
-                                    <Copy className="w-3 h-3" />
+                                    <Copy className="w-2.5 h-2.5" />
                                   </button>
                                 </div>
                               </td>
-                              <td className="py-2 px-2">
+                              <td className="py-1 px-1.5">
                                 <input
                                   type="text"
                                   inputMode="decimal"
                                   value={draftRow?.stopMeterText ?? String(nz.stopMeter)}
                                   onChange={(e) => updateNozzleDraft(rowKey, "stopMeterText", e.target.value)}
-                                  className={`w-full px-2 py-1.5 rounded-lg font-mono font-black text-xs outline-none transition ${
+                                  className={`w-full h-7 px-1.5 rounded-md font-mono font-black text-[10.5px] outline-none transition ${
                                     !hasManualInput
-                                      ? "bg-amber-50 border-2 border-amber-400 text-slate-900 focus:border-blue-600"
+                                      ? "bg-amber-50 border border-amber-400 text-slate-900 focus:border-blue-600"
                                       : Math.abs(varL) > 0.1
-                                        ? "bg-white border-2 border-amber-400 text-slate-900 focus:border-blue-600"
-                                        : "bg-[#f8faff] border-2 border-blue-400 text-slate-900 focus:border-emerald-500"
+                                        ? "bg-white border border-amber-400 text-slate-900 focus:border-blue-600"
+                                        : "bg-[#f8faff] border border-blue-400 text-slate-900 focus:border-emerald-500"
                                   }`}
-                                  placeholder="Enter manual stop"
+                                  placeholder="Manual stop"
                                 />
                               </td>
-                              <td className="py-2 px-2 text-right">
-                                <span className="inline-block px-2 py-1 rounded-lg bg-blue-50/90 font-mono font-black text-blue-700">
+                              <td className="py-1 px-1.5 text-right">
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-blue-50 font-mono font-black text-[10.5px] text-blue-700">
                                   {hasManualInput ? nz.totalLiters.toLocaleString("en-KE", { maximumFractionDigits: 3 }) : "—"}
                                 </span>
                               </td>
-                              <td className="py-2 px-2 text-center font-mono">
+                              <td className="py-1 px-1.5 text-center font-mono whitespace-nowrap">
                                 {!hasManualInput ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black">Pending</span>
+                                  <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-black">Pending</span>
                                 ) : (
-                                  <div className="inline-flex flex-col items-center">
+                                  <div className="inline-flex flex-col items-center leading-tight">
                                     <span
-                                      className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                                      className={`px-1.5 py-0.2 rounded-full text-[9px] font-black border ${
                                         rowStatus === "OK" || rowStatus === "N/A"
                                           ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                           : varL > 0
@@ -2928,65 +2911,65 @@ export function EndShiftModal({
                                             : "bg-rose-50 text-rose-700 border-rose-200"
                                       }`}
                                     >
-                                      {varL >= 0 ? "+" : ""}{varL.toFixed(2)} L
+                                      {varL >= 0 ? "+" : ""}{varL.toFixed(2)}L
                                     </span>
                                     {Math.abs(varKes) >= 0.5 && (
-                                      <span className={`text-[9.5px] font-extrabold mt-0.5 ${varL >= 0 ? "text-blue-700" : "text-rose-600"}`}>
-                                        {varKes >= 0 ? "+" : "−"}KES {Math.abs(varKes).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                      <span className={`text-[8.5px] font-extrabold ${varL >= 0 ? "text-blue-700" : "text-rose-600"}`}>
+                                        {varKes >= 0 ? "+" : "−"}{Math.abs(varKes).toLocaleString("en-KE", { maximumFractionDigits: 0 })}
                                       </span>
                                     )}
                                   </div>
                                 )}
                               </td>
-                              <td className="py-2 px-2">
+                              <td className="py-1 px-1.5">
                                 <input
                                   type="text"
                                   inputMode="decimal"
                                   value={draftRow?.priceText ?? String(nz.pricePerLiter)}
                                   onChange={(e) => updateNozzleDraft(rowKey, "priceText", e.target.value)}
-                                  className="w-full px-2 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg font-mono font-bold text-xs text-slate-800 focus:border-emerald-500 outline-none"
+                                  className="w-full h-7 px-1.5 bg-[#f8faff] border border-slate-200 rounded-md font-mono font-bold text-[10.5px] text-slate-800 focus:border-emerald-500 outline-none"
                                 />
                               </td>
-                              <td className="py-2 px-2.5 text-right font-mono font-black text-emerald-600">
+                              <td className="py-1 px-2 text-right font-mono font-black text-[10.5px] text-emerald-600 whitespace-nowrap">
                                 {nz.totalAmount.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
-                              <td className="py-2 px-2 text-center">
+                              <td className="py-1 px-1.5 text-center">
                                 {rowStatus === "OK" ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-black shadow-sm">
-                                    <CheckCircle className="w-3 h-3" /> OK
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-black">
+                                    OK
                                   </span>
                                 ) : rowStatus === "N/A" ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-black">
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[9px] font-black">
                                     N/A
                                   </span>
                                 ) : (
                                   <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-white text-[10px] font-black shadow-sm ${
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-white text-[9px] font-black ${
                                       varL > 0 ? "bg-amber-500" : "bg-rose-600"
                                     }`}
                                   >
-                                    <AlertTriangle className="w-3 h-3" /> VAR
+                                    VAR
                                   </span>
                                 )}
                               </td>
-                              <td className="py-2 px-2 text-right">
+                              <td className="py-1 px-1.5 text-right">
                                 {draftRow?.isSplit ? (
                                   <button
                                     type="button"
                                     onClick={() => removeNozzleSplit(rowKey)}
-                                    className="p-1 text-rose-500 hover:text-rose-700"
+                                    className="p-0.5 text-rose-500 hover:text-rose-700"
                                     title="Remove price split row"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-3 h-3" />
                                   </button>
                                 ) : (
                                   <button
                                     type="button"
                                     onClick={() => addPriceSplitForNozzle(nz)}
-                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-100 text-[9.5px] font-bold text-slate-700 hover:text-blue-700"
+                                    className="px-1 py-0.5 rounded bg-slate-100 hover:bg-blue-100 text-[9px] font-bold text-slate-700 hover:text-blue-700"
                                     title="Split meter reading for mid-shift price change"
                                   >
-                                    +Split
+                                    +Spl
                                   </button>
                                 )}
                               </td>
@@ -3000,9 +2983,9 @@ export function EndShiftModal({
               )
             })}
 
-            {/* HANDY METER VARIANCE INTELLIGENCE BAR (MANUAL PHYSICAL METER VS AUTO POS) */}
+            {/* COMPACT METER VARIANCE INTELLIGENCE BAR */}
             <div
-              className={`rounded-xl p-3 border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+              className={`rounded-lg px-2.5 py-1.5 border flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 ${
                 isMeterBalanced
                   ? "bg-emerald-50/90 border-emerald-200"
                   : isMeterGain
@@ -3010,10 +2993,10 @@ export function EndShiftModal({
                     : "bg-rose-50/90 border-rose-200"
               }`}
             >
-              <div className="space-y-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
                       isMeterBalanced
                         ? "bg-emerald-600 text-white"
                         : isMeterGain
@@ -3021,59 +3004,36 @@ export function EndShiftModal({
                           : "bg-rose-600 text-white"
                     }`}
                   >
-                    {isMeterBalanced ? <CheckCircle className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
-                    {isMeterBalanced
-                      ? "Meter Variance Intelligence · Synchronized"
-                      : isMeterGain
-                        ? "Meter Gain · Manual Exceeds Auto POS"
-                        : "Meter Short · Auto POS Exceeds Manual"}
+                    {isMeterBalanced ? <CheckCircle className="w-2.5 h-2.5" /> : <AlertTriangle className="w-2.5 h-2.5" />}
+                    {isMeterBalanced ? "Meter Synced" : isMeterGain ? "Meter Gain" : "Meter Short"}
                   </span>
-                  <span className="text-[11px] font-mono font-black text-slate-800">
-                    Manual {combinedFuelLiters.toFixed(2)} L vs Auto {totalAutoLiters.toFixed(2)} L ={" "}
+                  <span className="text-[10px] font-mono font-black text-slate-800">
+                    Man {combinedFuelLiters.toFixed(2)}L vs Auto {totalAutoLiters.toFixed(2)}L ={" "}
                     <span className={isMeterBalanced ? "text-emerald-700" : isMeterGain ? "text-blue-700" : "text-rose-700"}>
-                      {totalMeterVarianceLiters >= 0 ? "+" : ""}{totalMeterVarianceLiters.toFixed(2)} L (
+                      {totalMeterVarianceLiters >= 0 ? "+" : ""}{totalMeterVarianceLiters.toFixed(2)}L (
                       {totalMeterVarianceKes >= 0 ? "+" : "−"}KES {Math.abs(totalMeterVarianceKes).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                     </span>
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-600 leading-snug">
+                <p className="text-[9.5px] text-slate-600 leading-tight">
                   {isMeterBalanced
-                    ? "Physical manual pump nozzle totals match live POS fuel sales (+ RTT) within ±0.10 L calibration tolerance."
+                    ? "Manual pump nozzle totals match live POS fuel sales (+ RTT) within ±0.10 L tolerance."
                     : isMeterGain
-                      ? `Physical dispenser totalizer recorded +${totalMeterVarianceLiters.toFixed(2)} L more than POS tickets — check unrecorded cash/credit dockets${c2bStationUnlinkedHint.count > 0 ? `, ${c2bStationUnlinkedHint.count} unlinked C2B M-Pesa receipt(s) (${formatCurrency(c2bStationUnlinkedHint.total)})` : ""}, or unlogged RTT test draws.`
-                      : `POS tickets exceed physical nozzle totalizers by ${Math.abs(totalMeterVarianceLiters).toFixed(2)} L — verify Start/Stop digits on manual nozzles or check for duplicate/wrong-pump POS entries.`}
+                      ? `Physical meter recorded +${totalMeterVarianceLiters.toFixed(2)} L above POS — check unrecorded cash/credit dockets${c2bStationUnlinkedHint.count > 0 ? `, ${c2bStationUnlinkedHint.count} unlinked C2B (${formatCurrency(c2bStationUnlinkedHint.total)})` : ""}, or unlogged RTT.`
+                      : `POS tickets exceed physical meter by ${Math.abs(totalMeterVarianceLiters).toFixed(2)} L — verify manual digits or duplicate POS entries.`}
                 </p>
-                {pumpReconciliationSummary.length > 1 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {pumpReconciliationSummary.map((pr) => (
-                      <span
-                        key={pr.pumpShiftId}
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                          Math.abs(pr.diffL) <= 0.1
-                            ? "bg-emerald-100/80 border-emerald-200 text-emerald-800"
-                            : "bg-white border-amber-300 text-amber-900"
-                        }`}
-                      >
-                        {pr.pumpName}: {pr.manualL.toFixed(1)}L vs {pr.autoL.toFixed(1)}L ({pr.diffL >= 0 ? "+" : ""}{pr.diffL.toFixed(2)}L)
-                      </span>
-                    ))}
-                  </div>
-                )}
               </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const note = `Meter Var: ${totalMeterVarianceLiters >= 0 ? "+" : ""}${totalMeterVarianceLiters.toFixed(2)} L (${totalMeterVarianceKes >= 0 ? "+" : "-"}KES ${Math.abs(totalMeterVarianceKes).toFixed(2)}) | Cash Var: ${formatExactPrice(variance, { signed: true })}`
-                    setHandoverNotes((prev) => (prev.trim() ? `${prev.trim()} | ${note}` : note))
-                    toast.success("Added to Remarks", "Meter & cash variance breakdown attached to Remarks")
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[10.5px] font-extrabold text-slate-700 shadow-xs transition"
-                >
-                  + Add Variance Note
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const note = `Meter Var: ${totalMeterVarianceLiters >= 0 ? "+" : ""}${totalMeterVarianceLiters.toFixed(2)} L (${totalMeterVarianceKes >= 0 ? "+" : "-"}KES ${Math.abs(totalMeterVarianceKes).toFixed(2)}) | Cash Var: ${formatExactPrice(variance, { signed: true })}`
+                  setHandoverNotes((prev) => (prev.trim() ? `${prev.trim()} | ${note}` : note))
+                  toast.success("Added to Remarks", "Meter & cash variance attached to Remarks")
+                }}
+                className="px-2 py-1 rounded-md bg-white hover:bg-slate-50 border border-slate-300 text-[9.5px] font-extrabold text-slate-700 shrink-0 transition"
+              >
+                + Variance Note
+              </button>
             </div>
           </div>
         </div>
@@ -3103,20 +3063,20 @@ export function EndShiftModal({
         </div>
 
         {/* 3. RTT (RETURN TO TANK) & EXPECTED TOTAL SALES + DIPSTICK ROW */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          <div className="lg:col-span-7 bg-white rounded-2xl border border-orange-200/80 p-4 space-y-2.5 shadow-sm">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+          <div className="lg:col-span-7 bg-white rounded-xl border border-orange-200/80 p-3 space-y-2 shadow-xs">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                <Truck className="w-4 h-4 text-orange-600" /> 3. RTT (Return To Tank) &amp; Tank Dipstick
+              <h3 className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
+                <Truck className="w-3.5 h-3.5 text-orange-600" /> 3. RTT (Return To Tank) &amp; Tank Dipstick
                 {rttEventsCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200 text-[9.5px] font-extrabold">
-                    {rttEventsCount} Mobile RTT Loaded
+                  <span className="px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200 text-[9px] font-extrabold">
+                    {rttEventsCount} RTT
                   </span>
                 )}
               </h3>
               {hasDipComparison && (
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-black font-mono ${
+                  className={`px-2 py-0.5 rounded-full text-[9px] font-black font-mono ${
                     Math.abs(tankVarianceLiters) < 5 ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
                   }`}
                 >
@@ -3124,9 +3084,9 @@ export function EndShiftModal({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               <div>
-                <label className="block text-[9.5px] font-bold text-orange-700 mb-1">RTT Liters</label>
+                <label className="block text-[9px] font-bold text-orange-700 mb-0.5">RTT Liters</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -3134,12 +3094,12 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setRttLitersText(e.target.value)
                   }}
-                  className="w-full px-2.5 py-1.5 bg-orange-50/40 border border-orange-200 rounded-xl text-xs font-black font-mono outline-none focus:border-orange-500"
+                  className="w-full h-7 px-2 bg-orange-50/40 border border-orange-200 rounded-md text-[11px] font-black font-mono outline-none focus:border-orange-500"
                   placeholder="0"
                 />
               </div>
               <div>
-                <label className="block text-[9.5px] font-bold text-orange-700 mb-1">RTT Price/L</label>
+                <label className="block text-[9px] font-bold text-orange-700 mb-0.5">RTT Price/L</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -3147,11 +3107,11 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setRttPriceText(e.target.value)
                   }}
-                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-blue-500"
+                  className="w-full h-7 px-2 bg-[#f8faff] border border-slate-200 rounded-md text-[11px] font-bold font-mono outline-none focus:border-blue-500"
                 />
               </div>
               <div>
-                <label className="block text-[9.5px] font-bold text-emerald-700 mb-1">Close Dip (L)</label>
+                <label className="block text-[9px] font-bold text-emerald-700 mb-0.5">Close Dip (L)</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -3160,11 +3120,11 @@ export function EndShiftModal({
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingDipText(e.target.value)
                   }}
                   placeholder={expectedClosingDip > 0 ? String(expectedClosingDip) : "Optional"}
-                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-emerald-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-emerald-500"
+                  className="w-full h-7 px-2 bg-[#f8faff] border border-emerald-200 rounded-md text-[11px] font-bold font-mono outline-none focus:border-emerald-500"
                 />
               </div>
               <div>
-                <label className="block text-[9.5px] font-bold text-teal-700 mb-1">Close Float</label>
+                <label className="block text-[9px] font-bold text-teal-700 mb-0.5">Close Float</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -3172,56 +3132,62 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingFloatText(e.target.value)
                   }}
-                  className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-teal-200 rounded-xl text-xs font-bold font-mono outline-none focus:border-teal-500"
+                  className="w-full h-7 px-2 bg-[#f8faff] border border-teal-200 rounded-md text-[11px] font-bold font-mono outline-none focus:border-teal-500"
                 />
               </div>
             </div>
-            <p className="text-[10.5px] text-slate-500">
+            <p className="text-[9.5px] text-slate-500">
               RTT Deduction: <strong className="text-orange-700 font-mono">−{formatExactPrice(rttAmount)}</strong>
               {(shift.opening_dipstick_reading || 0) > 0 && (
-                <> · Open Dip: <strong>{shift.opening_dipstick_reading} L</strong> (+{midShiftRefillsLiters} L refills) → Expected Close: <strong>{expectedClosingDip} L</strong></>
+                <> · Open Dip: <strong>{shift.opening_dipstick_reading} L</strong> (+{midShiftRefillsLiters} L) → Exp Close: <strong>{expectedClosingDip} L</strong></>
               )}
             </p>
           </div>
 
-          <div className="lg:col-span-5 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-700 to-emerald-700 text-white p-4 shadow-md flex flex-col justify-between">
+          <div
+            className={
+              isTheme2
+                ? "lg:col-span-5 rounded-xl bg-gradient-to-br from-[#eff6ff] via-[#f0f9ff] to-[#ecfdf5] border border-blue-200 text-[#0A224E] p-3 shadow-xs flex flex-col justify-between"
+                : "lg:col-span-5 rounded-xl bg-gradient-to-br from-blue-600 via-indigo-700 to-emerald-700 text-white p-3 shadow-sm flex flex-col justify-between"
+            }
+          >
             <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-sky-200">
+              <p className={`text-[9.5px] font-black uppercase tracking-wider ${isTheme2 ? "text-[#1D4ED8]" : "text-sky-200"}`}>
                 Expected Total Sales (Fuel + Lubes + Gases − RTT)
               </p>
-              <p className="text-2xl font-black font-mono mt-1">{formatExactPrice(expectedTotalSales)}</p>
+              <p className="text-xl font-black font-mono mt-0.5">{formatExactPrice(expectedTotalSales)}</p>
             </div>
-            <div className="grid grid-cols-4 gap-1.5 pt-2.5 mt-2 border-t border-white/20 text-[10px] font-mono">
-              <div><span className="block text-sky-200 text-[9px]">FUEL</span>{fuelTotal.toLocaleString()}</div>
-              <div><span className="block text-sky-200 text-[9px]">+LUBES</span>{lubesTotal.toLocaleString()}</div>
-              <div><span className="block text-sky-200 text-[9px]">+GASES</span>{gasesTotal.toLocaleString()}</div>
-              <div><span className="block text-amber-200 text-[9px]">−RTT</span>{rttAmount.toLocaleString()}</div>
+            <div className={`grid grid-cols-4 gap-1.5 pt-2 mt-1.5 border-t text-[9.5px] font-mono ${isTheme2 ? "border-blue-200/80" : "border-white/20"}`}>
+              <div><span className={`block text-[8.5px] ${isTheme2 ? "text-slate-500" : "text-sky-200"}`}>FUEL</span><strong>{fuelTotal.toLocaleString()}</strong></div>
+              <div><span className={`block text-[8.5px] ${isTheme2 ? "text-slate-500" : "text-sky-200"}`}>+LUBES</span><strong>{lubesTotal.toLocaleString()}</strong></div>
+              <div><span className={`block text-[8.5px] ${isTheme2 ? "text-slate-500" : "text-sky-200"}`}>+GASES</span><strong>{gasesTotal.toLocaleString()}</strong></div>
+              <div><span className={`block text-[8.5px] ${isTheme2 ? "text-orange-600" : "text-amber-200"}`}>−RTT</span><strong>{rttAmount.toLocaleString()}</strong></div>
             </div>
           </div>
         </div>
 
         {/* 4. PAYMENTS RECONCILIATION (INVOICES, M-PESA, VISA, EXPENSES, CASH COINS + NOTES) */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
+        <div className="bg-white rounded-xl border border-slate-200/80 p-3 space-y-2 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-black text-slate-900 flex items-center gap-1.5 uppercase tracking-wide">
-              <DollarSign className="w-4 h-4 text-emerald-600" /> 4. Payments Reconciliation &amp; Cash Drawer Count
+            <h3 className="text-[11px] font-black text-slate-900 flex items-center gap-1.5 uppercase tracking-wide">
+              <DollarSign className="w-3.5 h-3.5 text-emerald-600" /> 4. Payments Reconciliation &amp; Cash Drawer Count
             </h3>
             {loadingTelemetry ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-600">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Syncing POS, Lubes, Gases &amp; C2B...
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600">
+                <Loader2 className="w-3 h-3 animate-spin" /> Syncing POS, Lubes, Gases &amp; C2B...
               </span>
             ) : c2bStationUnlinkedHint.count > 0 ? (
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">
-                Notice: {c2bStationUnlinkedHint.count} unlinked C2B receipt(s) ({formatCurrency(c2bStationUnlinkedHint.total)}) on station
+              <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[9.5px] font-bold text-amber-800">
+                {c2bStationUnlinkedHint.count} unlinked C2B ({formatCurrency(c2bStationUnlinkedHint.total)})
               </span>
             ) : null}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
             {/* Invoices Total (Credit) */}
-            <div className="p-3 rounded-xl bg-purple-50/50 border border-purple-200/80 space-y-1">
-              <label className="flex items-center gap-1 text-[10px] font-black uppercase text-purple-800">
-                <Receipt className="w-3.5 h-3.5" /> Invoices Total (Credit)
+            <div className="p-2 rounded-lg bg-purple-50/50 border border-purple-200/80 space-y-0.5">
+              <label className="flex items-center gap-1 text-[9px] font-black uppercase text-purple-800">
+                <Receipt className="w-3 h-3" /> Invoices Total (Credit)
               </label>
               <input
                 type="text"
@@ -3230,14 +3196,14 @@ export function EndShiftModal({
                 onChange={(e) => {
                   if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setInvoicesText(e.target.value)
                 }}
-                className="w-full px-3 py-2 bg-white border border-purple-200 rounded-lg font-mono font-black text-sm text-purple-900 outline-none focus:border-purple-500"
+                className="w-full h-7 px-2 bg-white border border-purple-200 rounded-md font-mono font-black text-[11.5px] text-purple-900 outline-none focus:border-purple-500"
               />
             </div>
 
             {/* M-Pesa Total */}
-            <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200/80 space-y-1">
-              <label className="flex items-center gap-1 text-[10px] font-black uppercase text-emerald-800">
-                <Smartphone className="w-3.5 h-3.5" /> M-Pesa Total
+            <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-200/80 space-y-0.5">
+              <label className="flex items-center gap-1 text-[9px] font-black uppercase text-emerald-800">
+                <Smartphone className="w-3 h-3" /> M-Pesa Total
               </label>
               <input
                 type="text"
@@ -3246,16 +3212,16 @@ export function EndShiftModal({
                 onChange={(e) => {
                   if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setMpesaText(e.target.value)
                 }}
-                className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg font-mono font-black text-sm text-emerald-900 outline-none focus:border-emerald-500"
+                className="w-full h-7 px-2 bg-white border border-emerald-200 rounded-md font-mono font-black text-[11.5px] text-emerald-900 outline-none focus:border-emerald-500"
               />
             </div>
 
             {/* Visa Card */}
-            <div className="p-3 rounded-xl bg-blue-50/50 border border-blue-200/80 space-y-1">
-              <label className="flex items-center gap-1 text-[10px] font-black uppercase text-blue-800">
-                <CreditCard className="w-3.5 h-3.5" /> Visa (Detail &amp; Total)
+            <div className="p-2 rounded-lg bg-blue-50/50 border border-blue-200/80 space-y-0.5">
+              <label className="flex items-center gap-1 text-[9px] font-black uppercase text-blue-800">
+                <CreditCard className="w-3 h-3" /> Visa (Detail &amp; Total)
               </label>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-1">
                 <input
                   type="text"
                   value={visaDetailText}
@@ -3266,7 +3232,7 @@ export function EndShiftModal({
                     if (sum > 0) setVisaTotalText(String(sum))
                   }}
                   placeholder="e.g. 800"
-                  className="px-2.5 py-2 bg-white border border-blue-200 rounded-lg font-mono text-xs outline-none focus:border-blue-500"
+                  className="h-7 px-2 bg-white border border-blue-200 rounded-md font-mono text-[10.5px] outline-none focus:border-blue-500"
                 />
                 <input
                   type="text"
@@ -3275,16 +3241,16 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setVisaTotalText(e.target.value)
                   }}
-                  className="px-2.5 py-2 bg-white border border-blue-200 rounded-lg font-mono font-black text-sm text-blue-900 outline-none focus:border-blue-500"
+                  className="h-7 px-2 bg-white border border-blue-200 rounded-md font-mono font-black text-[11.5px] text-blue-900 outline-none focus:border-blue-500"
                 />
               </div>
             </div>
 
             {/* Expenses */}
-            <div className="p-3 rounded-xl bg-rose-50/50 border border-rose-200/80 space-y-1">
+            <div className="p-2 rounded-lg bg-rose-50/50 border border-rose-200/80 space-y-0.5">
               <div className="flex items-center justify-between gap-1">
-                <label className="flex items-center gap-1 text-[10px] font-black uppercase text-rose-800">
-                  <ArrowDownRight className="w-3.5 h-3.5" /> Expenses (e.g. 100 + 60)
+                <label className="flex items-center gap-1 text-[9px] font-black uppercase text-rose-800">
+                  <ArrowDownRight className="w-3 h-3" /> Expenses (100+60)
                 </label>
                 {stationExpenseHint.total > 0 && (
                   <button
@@ -3296,14 +3262,14 @@ export function EndShiftModal({
                       setExpensesDetailText(combinedDetail)
                       setExpensesTotalText(String(combinedTotal))
                     }}
-                    className="text-[9.5px] font-black text-rose-700 hover:underline"
+                    className="text-[9px] font-black text-rose-700 hover:underline"
                     title="Import station petty cash expenses logged during this shift window"
                   >
-                    +Import DB ({formatCurrency(stationExpenseHint.total)})
+                    +DB ({formatCurrency(stationExpenseHint.total)})
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-1">
                 <input
                   type="text"
                   value={expensesDetailText}
@@ -3314,7 +3280,7 @@ export function EndShiftModal({
                     if (sum > 0 || v.trim() === "") setExpensesTotalText(String(sum))
                   }}
                   placeholder="100 + 60"
-                  className="px-2.5 py-2 bg-white border border-rose-200 rounded-lg font-mono text-xs outline-none focus:border-rose-500"
+                  className="h-7 px-2 bg-white border border-rose-200 rounded-md font-mono text-[10.5px] outline-none focus:border-rose-500"
                 />
                 <input
                   type="text"
@@ -3323,16 +3289,16 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setExpensesTotalText(e.target.value)
                   }}
-                  className="px-2.5 py-2 bg-white border border-rose-200 rounded-lg font-mono font-black text-sm text-rose-900 outline-none focus:border-rose-500"
+                  className="h-7 px-2 bg-white border border-rose-200 rounded-md font-mono font-black text-[11.5px] text-rose-900 outline-none focus:border-rose-500"
                 />
               </div>
             </div>
 
             {/* Cash Coins + Notes = Cash Total */}
-            <div className="md:col-span-2 p-3 rounded-xl bg-amber-50/60 border border-amber-200/90 space-y-1">
+            <div className="md:col-span-2 p-2 rounded-lg bg-amber-50/60 border border-amber-200/90 space-y-0.5">
               <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-1 text-[10px] font-black uppercase text-amber-900">
-                  <Coins className="w-3.5 h-3.5" /> Cash Count: Coins + Notes = Total ({formatExactPrice(cashTotal)})
+                <label className="flex items-center gap-1 text-[9px] font-black uppercase text-amber-900">
+                  <Coins className="w-3 h-3" /> Cash Count: Coins + Notes ({formatExactPrice(cashTotal)})
                 </label>
                 {expectedCashAfterNonCash > 0 && (
                   <button
@@ -3341,15 +3307,15 @@ export function EndShiftModal({
                       const coins = parseFloat(cashCoinsText) || 0
                       setCashNotesText(String(Math.max(0, Number((expectedCashAfterNonCash - coins).toFixed(2)))))
                     }}
-                    className="text-[10px] font-black text-emerald-700 hover:underline"
+                    className="text-[9.5px] font-black text-emerald-700 hover:underline"
                   >
-                    Fill Expected Cash ({formatExactPrice(expectedCashAfterNonCash)})
+                    Fill Exp ({formatExactPrice(expectedCashAfterNonCash)})
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 <div>
-                  <span className="text-[9.5px] font-bold text-slate-500 block">Cash - Coins</span>
+                  <span className="text-[8.5px] font-bold text-slate-500 block leading-tight">Coins</span>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -3357,12 +3323,12 @@ export function EndShiftModal({
                     onChange={(e) => {
                       if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setCashCoinsText(e.target.value)
                     }}
-                    placeholder="e.g. 275"
-                    className="w-full px-2.5 py-1.5 bg-white border border-amber-200 rounded-lg font-mono font-black text-sm text-slate-900 outline-none focus:border-amber-500"
+                    placeholder="275"
+                    className="w-full h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
                   />
                 </div>
                 <div>
-                  <span className="text-[9.5px] font-bold text-slate-500 block">Cash - Notes</span>
+                  <span className="text-[8.5px] font-bold text-slate-500 block leading-tight">Notes</span>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -3370,33 +3336,33 @@ export function EndShiftModal({
                     onChange={(e) => {
                       if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setCashNotesText(e.target.value)
                     }}
-                    placeholder="e.g. 18350"
-                    className="w-full px-2.5 py-1.5 bg-white border border-amber-200 rounded-lg font-mono font-black text-sm text-slate-900 outline-none focus:border-amber-500"
+                    placeholder="18350"
+                    className="w-full h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
                   />
                 </div>
-                <div className="bg-white rounded-lg border border-amber-300 px-2.5 py-1.5 flex flex-col justify-center">
-                  <span className="text-[9.5px] font-bold text-amber-800 uppercase">Cash Total</span>
-                  <span className="font-mono font-black text-sm text-slate-900">{formatExactPrice(cashTotal)}</span>
+                <div className="bg-white rounded-md border border-amber-300 px-2 py-0.5 flex flex-col justify-center">
+                  <span className="text-[8.5px] font-bold text-amber-800 uppercase leading-tight">Cash Total</span>
+                  <span className="font-mono font-black text-[11.5px] text-slate-900 leading-tight">{formatExactPrice(cashTotal)}</span>
                 </div>
               </div>
             </div>
           </div>
 
           {/* ACTUAL VS EXPECTED BAR */}
-          <div className="rounded-xl p-3 bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="rounded-lg px-2.5 py-1.5 bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
               <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase block">Expected Total Sales</span>
-                <span className="font-mono font-black text-slate-900 text-sm">{formatExactPrice(expectedTotalSales)}</span>
+                <span className="text-[9px] font-bold text-slate-400 uppercase block leading-tight">Expected Total</span>
+                <span className="font-mono font-black text-slate-900 text-xs">{formatExactPrice(expectedTotalSales)}</span>
               </div>
               <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase block">Actual Total Sales</span>
-                <span className="font-mono font-black text-blue-700 text-sm">{formatExactPrice(actualTotalSales)}</span>
+                <span className="text-[9px] font-bold text-slate-400 uppercase block leading-tight">Actual Total</span>
+                <span className="font-mono font-black text-blue-700 text-xs">{formatExactPrice(actualTotalSales)}</span>
               </div>
             </div>
 
             <div
-              className={`px-3.5 py-1.5 rounded-full flex items-center gap-2 border text-xs font-black font-mono ${
+              className={`px-2.5 py-1 rounded-full flex items-center gap-1.5 border text-[10.5px] font-black font-mono ${
                 isCashShortage
                   ? "bg-rose-50 border-rose-200 text-rose-700"
                   : isCashSurplus
@@ -3405,11 +3371,11 @@ export function EndShiftModal({
               }`}
             >
               {isCashShortage ? (
-                <ArrowDownRight size={15} />
+                <ArrowDownRight size={13} />
               ) : isCashSurplus ? (
-                <ArrowUpRight size={15} />
+                <ArrowUpRight size={13} />
               ) : (
-                <CheckCircle size={15} />
+                <CheckCircle size={13} />
               )}
               <span>
                 {isCashShortage ? "SHORTAGE" : isCashSurplus ? "SURPLUS" : "BALANCED"}:{" "}
@@ -3420,38 +3386,38 @@ export function EndShiftModal({
         </div>
 
         {/* 5. SIGN-OFF METADATA & REMARKS */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 shadow-sm">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="bg-white rounded-xl border border-slate-200/80 p-3 space-y-2 shadow-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">Time Out (Printed on Sheet)</label>
+              <label className="block text-[9.5px] font-black uppercase text-slate-600 mb-0.5">Time Out (Printed on Sheet)</label>
               <input
                 type="text"
                 value={timeOutText}
                 onChange={(e) => setTimeOutText(e.target.value)}
                 placeholder="e.g. 7:30 AM"
-                className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                className="w-full h-7 px-2.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-bold outline-none focus:border-blue-500"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-600 mb-1">Checked By (Supervisor / Manager)</label>
+              <label className="block text-[9.5px] font-black uppercase text-slate-600 mb-0.5">Checked By (Supervisor / Manager)</label>
               <input
                 type="text"
                 value={checkedByText}
                 onChange={(e) => setCheckedByText(e.target.value)}
                 placeholder="Supervisor name (optional)"
-                className="w-full px-3 py-2 bg-[#f8faff] border border-slate-200 rounded-xl text-xs font-bold outline-none focus:border-blue-500"
+                className="w-full h-7 px-2.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-bold outline-none focus:border-blue-500"
               />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-black text-slate-800 flex items-center gap-1.5 mb-1">
-              <FileText className="w-4 h-4 text-slate-500" /> Remarks / Variance Notes
+            <label className="block text-[10.5px] font-black text-slate-800 flex items-center gap-1 mb-0.5">
+              <FileText className="w-3.5 h-3.5 text-slate-500" /> Remarks / Variance Notes
             </label>
             <textarea
               value={handoverNotes}
               onChange={(e) => setHandoverNotes(e.target.value)}
               rows={2}
-              className="w-full px-3.5 py-2 bg-[#f8faff] border border-slate-200 rounded-xl focus:border-blue-500 outline-none text-xs font-medium resize-none"
+              className="w-full px-2.5 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg focus:border-blue-500 outline-none text-[11px] font-medium resize-none"
               placeholder="Record nozzle observations, voucher details, or variance explanation..."
             />
           </div>
@@ -3484,190 +3450,211 @@ export function EndShiftModal({
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose()
         }}
-        className="fixed inset-0 z-[120] bg-slate-950/55 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5 transition-opacity duration-150"
+        className="fixed inset-0 z-[120] bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3 transition-opacity duration-150"
       >
-        <div className="bg-[#f4f8ff] rounded-[28px] border-2 border-white shadow-[0_32px_90px_rgba(3,30,105,0.42)] w-full max-w-6xl overflow-hidden max-h-[94vh] flex flex-col">
-          {/* THEME 2: VIBRANT CANOPY HEADER WITH STATION ARTWORK & SPEED RIBBON */}
-          <div
-            className="relative overflow-hidden shrink-0 text-white no-print"
-            style={{ background: "linear-gradient(120deg, #003399 0%, #0066eb 48%, #0ea5e9 100%)" }}
-          >
-            {/* Blended Petrol Station Canopy Artwork */}
-            <div className="pointer-events-none absolute inset-y-0 right-0 w-[48%] hidden sm:block">
-              <img
-                src="/images/alphaplus-canopy.png"
-                alt="Station Canopy"
-                className="w-full h-full object-cover object-center opacity-75 mix-blend-lighten"
-              />
-              <div
-                className="absolute inset-0"
-                style={{
-                  background:
-                    "linear-gradient(90deg, rgba(0,75,212,0.96) 0%, rgba(0,96,228,0.65) 38%, rgba(14,165,233,0.12) 100%)",
-                }}
-              />
-            </div>
+        <div className="bg-[#f4f8ff] rounded-2xl border border-blue-200 shadow-[0_24px_70px_rgba(10,34,78,0.34)] w-full max-w-[980px] overflow-hidden max-h-[91vh] flex flex-col">
+          {/* EXACT LOGIN PAGE CANOPY HEADER (CRISP WHITE + /images/alphaplus-canopy.png + BLUE WAVE SVG) */}
+          <div className="relative w-full bg-white shrink-0 overflow-hidden no-print">
+            {/* Right-Aligned Daytime AlphaPlus Station Canopy Artwork (matches /login exactly) */}
+            <img
+              src="/images/alphaplus-canopy.png"
+              alt="AlphaPlus Fuel Station Canopy"
+              className="hidden sm:block pointer-events-none select-none absolute right-2 sm:right-4 bottom-2 h-[58px] sm:h-[66px] w-auto object-contain opacity-95"
+            />
 
-            <div className="relative z-10 px-5 sm:px-7 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-12 h-12 rounded-full bg-white/15 border-2 border-cyan-300/70 shadow-[0_0_24px_rgba(56,189,248,0.55)] flex items-center justify-center shrink-0">
-                  <Fuel className="w-6 h-6 text-white" />
+            <div className="relative z-10 px-3.5 sm:px-5 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
+              {/* Left: Login 3D Nozzle Emblem inside Signature Blue Sweep Ring + Title */}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative w-10 h-10 flex items-center justify-center rounded-full shrink-0">
+                  <svg viewBox="0 0 80 80" className="absolute inset-0 w-full h-full" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="closeShiftNozzleArc" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor="#0A3D91" />
+                        <stop offset="45%" stopColor="#1D4ED8" />
+                        <stop offset="100%" stopColor="#38BDF8" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M 22 68 A 32 32 0 1 1 56 12"
+                      fill="none"
+                      stroke="url(#closeShiftNozzleArc)"
+                      strokeWidth="8"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <img
+                    src="/images/ic-nozzle-gold.png"
+                    alt="Fuel Nozzle"
+                    className="relative z-10 w-6 h-6 object-contain translate-x-0.5"
+                  />
                 </div>
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">
-                      Close Shift &amp; <span className="text-yellow-300">Summary</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="text-sm sm:text-base font-black tracking-tight text-[#0A224E] leading-tight">
+                      Close Shift &amp; <span className="text-[#2563EB]">Summary</span>
                     </h2>
-                    <span className="px-2.5 py-0.5 rounded-full bg-white/20 border border-white/30 text-[10px] font-black uppercase">
-                      {nozzleLines.length} Nozzle{nozzleLines.length === 1 ? "" : "s"} · {durationHrs}h {durationMins}m
+                    <span className="px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#1D4ED8] text-[9px] font-black uppercase">
+                      {nozzleLines.length} Nz · {durationHrs}h {durationMins}m
                     </span>
                   </div>
-                  <p className="text-xs sm:text-sm font-bold text-blue-50 mt-0.5 truncate uppercase tracking-wide">
-                    {shift.station?.station_name || "Station"} — {shiftWindowUpper} SHIFT · {shift.attendant?.full_name || "Attendant"}
+                  <p className="text-[10.5px] font-bold text-[#0F2B5B] truncate leading-tight mt-0.5">
+                    {shift.station?.station_name || "Station"} · {shiftWindowUpper} SHIFT · {shift.attendant?.full_name || "Attendant"}
                   </p>
-                  <p className="text-[11px] text-cyan-100 font-semibold flex items-center gap-1.5 mt-0.5">
-                    <Clock className="w-3.5 h-3.5 text-yellow-300 shrink-0" />
-                    <span>
-                      Shift Time: {startTimeStr} – {timeOutText} &nbsp;|&nbsp; Date: {shiftDateFormatted}
-                    </span>
+                  <p className="text-[9.5px] font-semibold text-[#1D4ED8] flex items-center gap-1 leading-tight">
+                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                    {startTimeStr} – {timeOutText} · {shiftDateFormatted}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+              {/* Right Controls (pushed left of canopy image on larger screens) */}
+              <div className="flex items-center gap-1.5 shrink-0 sm:mr-36 md:mr-40">
                 {themeToggleBtn}
                 <button
                   type="button"
                   onClick={onClose}
                   aria-label="Close modal"
-                  className="w-9 h-9 rounded-full bg-[#062266]/75 hover:bg-[#062266] border border-white/40 flex items-center justify-center text-white shadow-md transition"
+                  className="w-7 h-7 rounded-full bg-slate-100 hover:bg-rose-50 hover:text-rose-600 border border-slate-200 flex items-center justify-center text-slate-600 transition"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Signature Canopy Speed Stripe Ribbon */}
-            <div className="h-1.5 w-full bg-gradient-to-r from-[#e11d48] via-[#ffffff] to-[#16a34a]" />
+            {/* Exact Login Signature Smooth Blue Bottom Curve Wave */}
+            <svg
+              viewBox="0 0 1440 44"
+              preserveAspectRatio="none"
+              className="relative z-10 w-full h-3 block pointer-events-none select-none"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="closeShiftHeaderWave" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#0A4FD3" />
+                  <stop offset="35%" stopColor="#2563EB" />
+                  <stop offset="70%" stopColor="#38BDF8" />
+                  <stop offset="100%" stopColor="#1D4ED8" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M 0 31 C 400 4, 890 25, 1440 11 L 1440 44 L 0 44 Z"
+                fill="url(#closeShiftHeaderWave)"
+              />
+              <path
+                d="M 0 35 C 430 12, 930 30, 1440 18"
+                fill="none"
+                stroke="#93C5FD"
+                strokeOpacity="0.6"
+                strokeWidth="2.5"
+              />
+            </svg>
           </div>
 
           {/* Scrollable Body */}
           <div className="min-h-0 flex-1 overflow-y-auto">{renderFormBody()}</div>
 
-          {/* Sticky Bright Footer matching Theme 2 */}
-          <div className="px-4 sm:px-6 py-3 bg-white border-t border-blue-100 space-y-2.5 shrink-0 no-print relative">
-            <div className="rounded-2xl bg-emerald-50/90 border border-emerald-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-3 font-bold text-slate-700">
-                <span className="flex items-center gap-1.5">
-                  <CheckCircle className="w-4 h-4 text-emerald-600" />
-                  Expected Sales: <span className="font-black text-slate-900 font-mono">{formatExactPrice(expectedTotalSales)}</span>
-                  <span className="text-emerald-600 font-black">✓</span>
-                </span>
-                <span className="text-emerald-300">|</span>
-                <span className="flex items-center gap-1">
-                  Variance:{" "}
-                  <span className={`font-black font-mono ${isCashShortage ? "text-rose-600" : isCashSurplus ? "text-blue-700" : "text-emerald-700"}`}>
-                    {formatExactPrice(variance, { signed: true })}
-                  </span>
-                  {!isCashShortage && !isCashSurplus && <span className="text-emerald-600 font-black">✓</span>}
-                </span>
-                <span className="text-emerald-300">|</span>
-                <span className="flex items-center gap-1">
-                  Meter Var:{" "}
-                  <span className={`font-black font-mono ${isMeterBalanced ? "text-emerald-700" : isMeterGain ? "text-blue-700" : "text-rose-600"}`}>
-                    {totalMeterVarianceLiters >= 0 ? "+" : ""}{totalMeterVarianceLiters.toFixed(2)} L
-                  </span>
-                </span>
-              </div>
-
+          {/* Single-Row Sleek Compact Footer */}
+          <div className="px-3.5 py-2 bg-white border-t border-blue-100 flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
+            <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-bold text-slate-700">
+              <span>
+                Exp: <strong className="font-mono text-slate-900">{formatExactPrice(expectedTotalSales)}</strong>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span>
+                Cash:{" "}
+                <strong className={`font-mono ${isCashShortage ? "text-rose-600" : isCashSurplus ? "text-blue-700" : "text-emerald-700"}`}>
+                  {formatExactPrice(variance, { signed: true })}
+                </strong>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span>
+                Meter:{" "}
+                <strong className={`font-mono ${isMeterBalanced ? "text-emerald-700" : isMeterGain ? "text-blue-700" : "text-rose-600"}`}>
+                  {totalMeterVarianceLiters >= 0 ? "+" : ""}{totalMeterVarianceLiters.toFixed(2)}L
+                </strong>
+              </span>
               <button
                 type="button"
                 role="switch"
                 aria-checked={autoPrintOnClose}
                 onClick={() => setAutoPrintOnClose((prev) => !prev)}
-                className="inline-flex items-center gap-2 text-[11.5px] font-black text-slate-800 cursor-pointer select-none"
+                className="inline-flex items-center gap-1 text-[10px] font-extrabold text-slate-700 cursor-pointer select-none ml-1"
+                title="Print Shift Summary Report automatically on close"
               >
-                <Printer className="w-3.5 h-3.5 text-slate-600" />
-                <span>Print Shift Summary on Close</span>
+                <Printer className="w-3 h-3 text-slate-500" />
+                <span>Print</span>
                 <span
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
                     autoPrintOnClose ? "bg-emerald-500" : "bg-slate-300"
                   }`}
                 >
                   <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                      autoPrintOnClose ? "translate-x-4.5" : "translate-x-1"
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                      autoPrintOnClose ? "translate-x-3.5" : "translate-x-0.5"
                     }`}
                   />
                 </span>
               </button>
+              {lastDraftSavedAt && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[9px] font-extrabold">
+                  Saved{" "}
+                  {new Date(lastDraftSavedAt).toLocaleTimeString("en-KE", {
+                    timeZone: "Africa/Nairobi",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {lastDraftSavedAt && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10.5px] font-extrabold">
-                    <Save className="w-3 h-3" />
-                    Draft Saved{" "}
-                    {new Date(lastDraftSavedAt).toLocaleTimeString("en-KE", {
-                      timeZone: "Africa/Nairobi",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}{" "}
-                    EAT · Shift Still Open
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
-                <button
-                  type="button"
-                  disabled={savingDraft || loading}
-                  onClick={() => handleSaveDraft(false)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 text-indigo-800 text-xs font-extrabold shadow-xs disabled:opacity-60 transition"
-                  title="Save all manual nozzle readings, splits, payments, RTT, dipstick & remarks to DB without closing the shift"
-                >
-                  {savingDraft ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  Save Draft
-                </button>
-                <button
-                  type="button"
-                  disabled={savingDraft || loading}
-                  onClick={() => handleSaveDraft(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 text-xs font-extrabold shadow-xs disabled:opacity-60 transition"
-                  title="Save all fields & manual readings to DB, then open Shift Summary Report preview before closing"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Save &amp; Preview
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (showConfirm) setShowConfirm(false)
-                    else onClose()
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold shadow-xs transition"
-                >
-                  <X className="w-3.5 h-3.5" /> {showConfirm ? "Go Back" : "Cancel"}
-                </button>
-                <button
-                  type="submit"
-                  form="end-shift-form"
-                  disabled={loading || savingDraft}
-                  className="inline-flex items-center gap-2 px-5 py-2 rounded-full text-white text-xs font-black shadow-[0_6px_22px_rgba(22,163,74,0.42)] hover:brightness-105 disabled:opacity-60 transition"
-                  style={{
-                    background: showConfirm
-                      ? "linear-gradient(135deg, #dc2626 0%, #e11d48 100%)"
-                      : "linear-gradient(135deg, #16a34a 0%, #22c55e 100%)",
-                  }}
-                >
-                  {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
-                  <span>
-                    {showConfirm
-                      ? `Confirm Close (${nozzleLines.length} Nozzle${nozzleLines.length === 1 ? "" : "s"})`
-                      : "Review & Close Shift"}
-                  </span>
-                </button>
-              </div>
+            <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+              <button
+                type="button"
+                disabled={savingDraft || loading}
+                onClick={() => handleSaveDraft(false)}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-extrabold disabled:opacity-60 transition"
+                title="Save all manual nozzle readings & fields to DB without closing"
+              >
+                {savingDraft ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                Save Draft
+              </button>
+              <button
+                type="button"
+                disabled={savingDraft || loading}
+                onClick={() => handleSaveDraft(true)}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 text-[10.5px] font-extrabold disabled:opacity-60 transition"
+                title="Save to DB and open Shift Summary preview before closing"
+              >
+                <Printer className="w-3 h-3" /> Save &amp; Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (showConfirm) setShowConfirm(false)
+                  else onClose()
+                }}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[10.5px] font-bold transition"
+              >
+                {showConfirm ? "Back" : "Cancel"}
+              </button>
+              <button
+                type="submit"
+                form="end-shift-form"
+                disabled={loading || savingDraft}
+                className="inline-flex items-center gap-1 h-7 px-3 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
+                style={{
+                  background: showConfirm
+                    ? "linear-gradient(135deg, #dc2626 0%, #e11d48 100%)"
+                    : "linear-gradient(135deg, #16a34a 0%, #22c55e 100%)",
+                }}
+              >
+                {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle className="w-3 h-3" />}
+                <span>
+                  {showConfirm
+                    ? `Confirm (${nozzleLines.length})`
+                    : "Review & Close"}
+                </span>
+              </button>
             </div>
           </div>
         </div>
