@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 object RetrofitClient {
 
     // *** SUPABASE EDGE FUNCTIONS ***
-    private const val BASE_URL = MpesaConfig.SUPABASE_FUNCTIONS_URL
+    private val BASE_URL: String get() = MpesaConfig.SUPABASE_FUNCTIONS_URL
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BODY

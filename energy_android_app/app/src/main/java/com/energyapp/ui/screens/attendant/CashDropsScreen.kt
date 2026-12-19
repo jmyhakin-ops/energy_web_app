@@ -467,26 +467,30 @@ fun CashDropsScreen(
                                 }
                             }
                             if (uiState.remainingCashWithAttendant > 0.0) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Surface(
                                     shape = RoundedCornerShape(50),
                                     color = AuroraSoftBlue,
                                     border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                                    modifier = Modifier.clickable {
-                                        cashNowCoinsInput = "0"
-                                        cashNowNotesInput = java.math.BigDecimal
-                                            .valueOf(uiState.remainingCashWithAttendant)
-                                            .stripTrailingZeros()
-                                            .toPlainString()
-                                    }
+                                    modifier = Modifier
+                                        .wrapContentWidth(unbounded = true)
+                                        .requiredWidthIn(min = 92.dp)
+                                        .clickable {
+                                            cashNowCoinsInput = "0"
+                                            cashNowNotesInput = java.math.BigDecimal
+                                                .valueOf(uiState.remainingCashWithAttendant)
+                                                .stripTrailingZeros()
+                                                .toPlainString()
+                                        }
                                 ) {
                                     Text(
-                                        text = "↻ Fill Expected",
-                                        fontSize = 10.5.sp,
+                                        text = "↻ Fill Auto",
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = AuroraBlue,
                                         maxLines = 1,
                                         softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
                             }

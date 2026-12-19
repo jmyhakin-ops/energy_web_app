@@ -1,6 +1,7 @@
 package com.energyapp.data.remote
 
 import android.util.Log
+import com.energyapp.BuildConfig
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.annotations.SerializedName
@@ -62,26 +63,35 @@ class SupabaseRealtimeService @Inject constructor() {
     private val TAG = "SupabaseRealtime"
     
     companion object {
-        private const val SUPABASE_URL = "modpjabqnuhdlykmqmwk.supabase.co"
-        private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
-        
-        // Realtime WebSocket URL
-        private const val REALTIME_URL = "wss://$SUPABASE_URL/realtime/v1/websocket?apikey=$SUPABASE_ANON_KEY&vsn=1.0.0"
-        
+        private val SUPABASE_HOST: String
+            get() = BuildConfig.SUPABASE_URL
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .trimEnd('/')
+        private val SUPABASE_ANON_KEY: String get() = BuildConfig.SUPABASE_ANON_KEY
+
+        // Realtime WebSocket URL derived from centralized BuildConfig
+        private val REALTIME_URL: String
+            get() = "wss://$SUPABASE_HOST/realtime/v1/websocket?apikey=$SUPABASE_ANON_KEY&vsn=1.0.0"
+
         // Heartbeat interval (30 seconds)
         private const val HEARTBEAT_INTERVAL_MS = 30000L
-        
+
         // Maximum wait time for transaction confirmation (90 seconds)
         private const val MAX_WAIT_TIME_MS = 90000L
     }
-    
+
     private val gson = Gson()
     private val okHttpClient = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .addInterceptor(HttpLoggingInterceptor { message ->
             Log.d(TAG, "WS: $message")
-        }.apply { level = HttpLoggingInterceptor.Level.BASIC })
+        }.apply {
+            redactHeader("apikey")
+            redactHeader("Authorization")
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
+        })
         .build()
     
     private var webSocket: WebSocket? = null

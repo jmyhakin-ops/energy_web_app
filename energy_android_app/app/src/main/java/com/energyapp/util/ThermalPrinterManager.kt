@@ -36,7 +36,9 @@ data class ThermalReceiptLine(
     val name: String,
     val quantityText: String,
     val unitPrice: Double,
-    val lineTotal: Double
+    val lineTotal: Double,
+    val taxCategory: ReceiptTaxCategory? = null,
+    val vatRatePct: Double? = null
 )
 
 data class ThermalReceiptData(
@@ -62,7 +64,35 @@ data class ThermalReceiptData(
     val todayDebtAmount: Double = 0.0,
     val totalOutstandingDebt: Double? = null,
     val taxCategory: ReceiptTaxCategory = ReceiptTaxCategory.FUEL,
+    val showVatBreakdown: Boolean? = null,
+    val vehicleReg: String = "",
+    val qrVerificationUrl: String = "",
     val dateTimeMillis: Long = System.currentTimeMillis()
+)
+
+data class ShiftXReportPumpLine(
+    val pumpLabel: String,
+    val openingLiters: Double
+)
+
+data class ShiftXReportData(
+    val stationName: String = "ALPHA ENERGY STATION",
+    val stationCode: String = "",
+    val attendantName: String = "",
+    val shiftLabel: String = "Day Shift",
+    val activePumps: List<ShiftXReportPumpLine> = emptyList(),
+    val fuelSales: Double = 0.0,
+    val lubesSales: Double = 0.0,
+    val gasesSales: Double = 0.0,
+    val mpesaSales: Double = 0.0,
+    val cashSales: Double = 0.0,
+    val visaSales: Double = 0.0,
+    val creditSales: Double = 0.0,
+    val cashDropsTotal: Double = 0.0,
+    val expensesTotal: Double = 0.0,
+    val rttOffsetTotal: Double = 0.0,
+    val remainingCashInHand: Double = 0.0,
+    val generatedAtMillis: Long = System.currentTimeMillis()
 )
 
 data class BluetoothPrinterDevice(
@@ -91,6 +121,7 @@ data class PrinterUiState(
     val pairedPrinters: List<BluetoothPrinterDevice> = emptyList(),
     val savedPrinterName: String? = null,
     val pendingReceipt: ThermalReceiptData? = null,
+    val pendingXReport: ShiftXReportData? = null,
     val needsBluetoothPermission: Boolean = false
 )
 
@@ -112,11 +143,15 @@ class ThermalPrinterManager @Inject constructor(
         private const val KEY_SAVED_NAME = "saved_printer_name"
         private const val KEY_VAT_RATE = "vat_rate_pct_v2"
         private const val DEFAULT_VAT_RATE_PCT = 8.0f
+        private const val KEY_VAT_FUEL_RATE = "vat_rate_fuel_opt"
+        private const val KEY_VAT_LUBES_RATE = "vat_rate_lubes_opt"
+        private const val KEY_VAT_GASES_RATE = "vat_rate_gases_opt"
         private const val KEY_VAT_FUEL = "vat_enabled_fuel"
         private const val KEY_VAT_LUBES = "vat_enabled_lubes"
         private const val KEY_VAT_GASES = "vat_enabled_gases"
         private const val KEY_KRA_PIN = "station_kra_pin"
         private const val KEY_COMPANY_HEADER = "receipt_company_header"
+        private const val KEY_SHOW_VAT_BREAKDOWN = "show_vat_breakdown"
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -170,10 +205,25 @@ class ThermalPrinterManager @Inject constructor(
             .apply()
     }
 
-    // ==================== 8% VAT INCLUSIVE LOCAL PREFERENCES ====================
+    // ==================== VAT INCLUSIVE PREFERENCES (DB-SYNCED + PER-CATEGORY) ====================
 
     fun getVatRatePct(): Double =
         prefs.getFloat(KEY_VAT_RATE, DEFAULT_VAT_RATE_PCT).toDouble().coerceIn(0.0, 50.0)
+
+    fun getOptionalCategoryVatRate(category: ReceiptTaxCategory): Double? {
+        val key = when (category) {
+            ReceiptTaxCategory.FUEL -> KEY_VAT_FUEL_RATE
+            ReceiptTaxCategory.LUBES -> KEY_VAT_LUBES_RATE
+            ReceiptTaxCategory.GASES -> KEY_VAT_GASES_RATE
+        }
+        val stored = prefs.getFloat(key, -1f)
+        return if (stored in 0.0f..50.0f) stored.toDouble() else null
+    }
+
+    fun getVatRateFor(category: ReceiptTaxCategory): Double {
+        if (!isVatEnabledFor(category)) return 0.0
+        return (getOptionalCategoryVatRate(category) ?: getVatRatePct()).coerceIn(0.0, 50.0)
+    }
 
     fun isVatEnabledFor(category: ReceiptTaxCategory): Boolean {
         return when (category) {
@@ -182,6 +232,8 @@ class ThermalPrinterManager @Inject constructor(
             ReceiptTaxCategory.GASES -> prefs.getBoolean(KEY_VAT_GASES, true)
         }
     }
+
+    fun isShowVatBreakdown(): Boolean = prefs.getBoolean(KEY_SHOW_VAT_BREAKDOWN, true)
 
     fun getKraPin(): String = prefs.getString(KEY_KRA_PIN, "")?.trim()?.uppercase(Locale.US).orEmpty()
 
@@ -193,17 +245,41 @@ class ThermalPrinterManager @Inject constructor(
         vatEnabledGases: Boolean,
         kraPin: String,
         companyHeader: String,
-        vatRatePct: Double = getVatRatePct()
+        vatRatePct: Double = getVatRatePct(),
+        fuelVatRatePct: Double? = getOptionalCategoryVatRate(ReceiptTaxCategory.FUEL),
+        lubesVatRatePct: Double? = getOptionalCategoryVatRate(ReceiptTaxCategory.LUBES),
+        gasesVatRatePct: Double? = getOptionalCategoryVatRate(ReceiptTaxCategory.GASES),
+        showVatBreakdown: Boolean = isShowVatBreakdown()
     ) {
         val safeRate = vatRatePct.coerceIn(0.0, 50.0).toFloat()
-        prefs.edit()
-            .putFloat(KEY_VAT_RATE, safeRate)
-            .putBoolean(KEY_VAT_FUEL, vatEnabledFuel)
-            .putBoolean(KEY_VAT_LUBES, vatEnabledLubes)
-            .putBoolean(KEY_VAT_GASES, vatEnabledGases)
-            .putString(KEY_KRA_PIN, kraPin.trim().uppercase(Locale.US))
-            .putString(KEY_COMPANY_HEADER, companyHeader.trim())
-            .apply()
+        prefs.edit().apply {
+            putFloat(KEY_VAT_RATE, safeRate)
+            putFloat(KEY_VAT_FUEL_RATE, fuelVatRatePct?.coerceIn(0.0, 50.0)?.toFloat() ?: -1f)
+            putFloat(KEY_VAT_LUBES_RATE, lubesVatRatePct?.coerceIn(0.0, 50.0)?.toFloat() ?: -1f)
+            putFloat(KEY_VAT_GASES_RATE, gasesVatRatePct?.coerceIn(0.0, 50.0)?.toFloat() ?: -1f)
+            putBoolean(KEY_VAT_FUEL, vatEnabledFuel)
+            putBoolean(KEY_VAT_LUBES, vatEnabledLubes)
+            putBoolean(KEY_VAT_GASES, vatEnabledGases)
+            putBoolean(KEY_SHOW_VAT_BREAKDOWN, showVatBreakdown)
+            putString(KEY_KRA_PIN, kraPin.trim().uppercase(Locale.US))
+            putString(KEY_COMPANY_HEADER, companyHeader.trim())
+            apply()
+        }
+    }
+
+    fun syncFromRemoteTaxSettings(remote: com.energyapp.data.remote.models.TaxSettingsResponse) {
+        saveTaxPreferences(
+            vatEnabledFuel = remote.vatEnabledFuel,
+            vatEnabledLubes = remote.vatEnabledLubes,
+            vatEnabledGases = remote.vatEnabledGases,
+            kraPin = remote.kraPin,
+            companyHeader = remote.companyDisplayName,
+            vatRatePct = remote.vatRatePct,
+            fuelVatRatePct = remote.fuelVatRatePct,
+            lubesVatRatePct = remote.lubesVatRatePct,
+            gasesVatRatePct = remote.gasesVatRatePct,
+            showVatBreakdown = remote.showVatBreakdownOnReceipts
+        )
     }
 
     private fun getBluetoothAdapter(): BluetoothAdapter? {
@@ -316,6 +392,31 @@ class ThermalPrinterManager @Inject constructor(
     suspend fun printReceipt58mm(
         receipt: ThermalReceiptData,
         overrideAddress: String? = null
+    ): ThermalPrintResult {
+        val escPosPayload = buildEscPos58mmBytes(receipt)
+        return sendPayloadToPairedPrinter(
+            escPosPayload = escPosPayload,
+            successLabel = "58mm receipt",
+            overrideAddress = overrideAddress
+        )
+    }
+
+    suspend fun printShiftXReport58mm(
+        report: ShiftXReportData,
+        overrideAddress: String? = null
+    ): ThermalPrintResult {
+        val escPosPayload = buildShiftXReport58mmBytes(report)
+        return sendPayloadToPairedPrinter(
+            escPosPayload = escPosPayload,
+            successLabel = "58mm Shift X-Report",
+            overrideAddress = overrideAddress
+        )
+    }
+
+    private suspend fun sendPayloadToPairedPrinter(
+        escPosPayload: ByteArray,
+        successLabel: String,
+        overrideAddress: String? = null
     ): ThermalPrintResult = withContext(Dispatchers.IO) {
         if (!hasBluetoothPermissions()) {
             return@withContext ThermalPrintResult(
@@ -354,13 +455,12 @@ class ThermalPrinterManager @Inject constructor(
             )
         }
 
-        val escPosPayload = buildEscPos58mmBytes(receipt)
         val printErr = sendBytesToBluetoothPrinter(adapter, target.address, escPosPayload)
         if (printErr == null) {
             savePrinter(target.address, target.name)
             return@withContext ThermalPrintResult(
                 success = true,
-                message = "58mm receipt printed on ${target.name}",
+                message = "$successLabel printed on ${target.name}",
                 printerName = target.name,
                 printerAddress = target.address
             )
@@ -566,6 +666,9 @@ class ThermalPrinterManager @Inject constructor(
         wrapText("Sold To: ${receipt.customerName.ifBlank { "Walk-in Customer" }}", LINE_WIDTH).forEach {
             line(it)
         }
+        if (receipt.vehicleReg.isNotBlank()) {
+            line(twoCol("Vehicle:", receipt.vehicleReg.trim().uppercase(Locale.US).take(18)))
+        }
 
         bold(true)
         line(twoCol("Pay Mode:", receipt.paymentMethodLabel.uppercase(Locale.US)))
@@ -634,20 +737,75 @@ class ThermalPrinterManager @Inject constructor(
             }
         }
 
-        // 7. VAT INCLUSIVE BREAKDOWN (8% Default)
-        val vatRate = getVatRatePct()
-        if (isVatEnabledFor(receipt.taxCategory) && vatRate > 0.0 && receipt.totalAmount > 0.0) {
-            val divisor = 1.0 + (vatRate / 100.0)
-            val netAmt = round((receipt.totalAmount / divisor) * 100.0) / 100.0
-            val vatAmt = round((receipt.totalAmount - netAmt) * 100.0) / 100.0
-            val rateLabel = if (vatRate % 1.0 == 0.0) vatRate.toInt().toString() else String.format(Locale.US, "%.1f", vatRate)
-            line(dashLine)
-            line("Prices Inclusive of $rateLabel% VAT")
-            line(twoCol("Vatable Net:", "KES ${fmtMoney(netAmt)}"))
-            line(twoCol("VAT ($rateLabel%):", "KES ${fmtMoney(vatAmt)}"))
+        // 7. VAT INCLUSIVE BREAKDOWN (Supports Uniform & Mixed Combined-Sale Category Rates)
+        val shouldPrintVat = receipt.showVatBreakdown ?: isShowVatBreakdown()
+        if (shouldPrintVat && receipt.totalAmount > 0.0) {
+            val groupedRates = linkedMapOf<Double, Double>()
+            var exemptGross = 0.0
+            effectiveItems.forEach { item ->
+                if (item.lineTotal > 0.0) {
+                    val lineCat = item.taxCategory ?: receipt.taxCategory
+                    val resolvedRate = if (isVatEnabledFor(lineCat)) {
+                        (item.vatRatePct ?: getVatRateFor(lineCat)).coerceIn(0.0, 50.0)
+                    } else {
+                        0.0
+                    }
+                    if (resolvedRate > 0.0) {
+                        val key = round(resolvedRate * 100.0) / 100.0
+                        groupedRates[key] = (groupedRates[key] ?: 0.0) + item.lineTotal
+                    } else {
+                        exemptGross += item.lineTotal
+                    }
+                }
+            }
+
+            if (groupedRates.isNotEmpty()) {
+                line(dashLine)
+                if (groupedRates.size == 1 && exemptGross <= 0.01) {
+                    val onlyRate = groupedRates.keys.first()
+                    val rateGross = groupedRates.values.first()
+                    val divisor = 1.0 + (onlyRate / 100.0)
+                    val netAmt = round((rateGross / divisor) * 100.0) / 100.0
+                    val vatAmt = round((rateGross - netAmt) * 100.0) / 100.0
+                    val rateLabel = if (onlyRate % 1.0 == 0.0) onlyRate.toInt().toString() else String.format(Locale.US, "%.1f", onlyRate)
+                    line("Prices Inclusive of $rateLabel% VAT")
+                    line(twoCol("Vatable Net:", "KES ${fmtMoney(netAmt)}"))
+                    line(twoCol("VAT ($rateLabel%):", "KES ${fmtMoney(vatAmt)}"))
+                } else {
+                    line("VAT Summary (Tax Inclusive)")
+                    var totalVatSum = 0.0
+                    groupedRates.entries.sortedBy { it.key }.forEach { (rate, rateGross) ->
+                        val divisor = 1.0 + (rate / 100.0)
+                        val netAmt = round((rateGross / divisor) * 100.0) / 100.0
+                        val vatAmt = round((rateGross - netAmt) * 100.0) / 100.0
+                        totalVatSum += vatAmt
+                        val rateLabel = if (rate % 1.0 == 0.0) rate.toInt().toString() else String.format(Locale.US, "%.1f", rate)
+                        line(twoCol("Net ($rateLabel%):", "KES ${fmtMoney(netAmt)}"))
+                        line(twoCol("VAT ($rateLabel%):", "KES ${fmtMoney(vatAmt)}"))
+                    }
+                    if (exemptGross > 0.01) {
+                        line(twoCol("Zero/Exempt:", "KES ${fmtMoney(exemptGross)}"))
+                    }
+                    bold(true)
+                    line(twoCol("Total VAT:", "KES ${fmtMoney(totalVatSum)}"))
+                    bold(false)
+                }
+            } else if (exemptGross > 0.01) {
+                line(dashLine)
+                line(twoCol("VAT Exempt:", "KES ${fmtMoney(exemptGross)}"))
+            }
         }
 
-        // 8. FOOTER
+        // 8. ESC/POS QR CODE VERIFICATION BLOCK (eTIMS / Digital Verification)
+        if (receipt.qrVerificationUrl.isNotBlank()) {
+            line(dashLine)
+            center()
+            line("SCAN TO VERIFY RECEIPT")
+            appendEscPosQrCode(out, receipt.qrVerificationUrl.trim(), moduleSize = 5)
+            line("")
+        }
+
+        // 9. FOOTER
         line(eqLine)
         center()
         bold(true)
@@ -665,6 +823,136 @@ class ThermalPrinterManager @Inject constructor(
         cmd(0x1D, 0x56, 0x42, 0x03)
 
         return out.toByteArray()
+    }
+
+    /**
+     * Generates raw ESC/POS bytes for an Attendant Mid-Shift / Pre-Close 58mm X-Report.
+     */
+    fun buildShiftXReport58mmBytes(report: ShiftXReportData): ByteArray {
+        val out = ByteArrayOutputStream()
+        val cp437 = runCatching { Charset.forName("CP437") }.getOrDefault(Charsets.US_ASCII)
+        val dashLine = "-".repeat(LINE_WIDTH)
+        val eqLine = "=".repeat(LINE_WIDTH)
+
+        fun cmd(vararg bytes: Int) {
+            for (b in bytes) out.write(b)
+        }
+        fun text(str: String) {
+            out.write(
+                str.replace("•", "-").replace("→", "->").replace("—", "-").replace("–", "-")
+                    .toByteArray(cp437)
+            )
+        }
+        fun line(str: String = "") = text(str + "\n")
+        fun center() = cmd(0x1B, 0x61, 0x01)
+        fun left() = cmd(0x1B, 0x61, 0x00)
+        fun bold(on: Boolean) = cmd(0x1B, 0x45, if (on) 1 else 0)
+        fun doubleHeight(on: Boolean) = cmd(0x1D, 0x21, if (on) 0x01 else 0x00)
+
+        cmd(0x1B, 0x40)
+        cmd(0x1B, 0x74, 0x00)
+
+        center()
+        bold(true)
+        doubleHeight(true)
+        wrapText(report.stationName.ifBlank { "ALPHA ENERGY STATION" }.uppercase(Locale.US), LINE_WIDTH).forEach {
+            line(it)
+        }
+        doubleHeight(false)
+        val effectiveKra = getKraPin()
+        if (effectiveKra.isNotBlank()) line("PIN: $effectiveKra")
+        line(eqLine)
+        line("*** SHIFT X-REPORT (AUDIT) ***")
+        bold(false)
+        line(dashLine)
+
+        left()
+        line(twoCol("Attendant:", report.attendantName.ifBlank { "Staff" }.take(20)))
+        line(twoCol("Shift:", report.shiftLabel))
+        line(twoCol("Printed:", formatNairobiDateTime(report.generatedAtMillis)))
+
+        if (report.activePumps.isNotEmpty()) {
+            line(dashLine)
+            bold(true)
+            line(twoCol("OPEN PUMPS", "START METER"))
+            bold(false)
+            report.activePumps.forEach { p ->
+                line(twoCol(p.pumpLabel.take(18), "${fmtMoney(p.openingLiters)} L"))
+            }
+        }
+
+        val grossAllSales = report.mpesaSales + report.cashSales + report.visaSales +
+            report.creditSales + report.lubesSales + report.gasesSales
+        line(dashLine)
+        bold(true)
+        line("SHIFT COLLECTIONS BREAKDOWN")
+        bold(false)
+        line(twoCol("M-Pesa Sales:", "KES ${fmtMoney(report.mpesaSales)}"))
+        line(twoCol("Cash Sales:", "KES ${fmtMoney(report.cashSales)}"))
+        line(twoCol("Visa / Card:", "KES ${fmtMoney(report.visaSales)}"))
+        line(twoCol("Credit Dispatches:", "KES ${fmtMoney(report.creditSales)}"))
+        line(twoCol("Lubricants:", "KES ${fmtMoney(report.lubesSales)}"))
+        line(twoCol("LPG Gases:", "KES ${fmtMoney(report.gasesSales)}"))
+        bold(true)
+        line(twoCol("GROSS TOTAL:", "KES ${fmtMoney(grossAllSales)}"))
+        bold(false)
+
+        line(dashLine)
+        bold(true)
+        line("CASH CUSTODY & RECONCILE")
+        bold(false)
+        line(twoCol("Gross Cash:", "KES ${fmtMoney(report.cashSales)}"))
+        line(twoCol("- Office Drops:", "KES ${fmtMoney(report.cashDropsTotal)}"))
+        line(twoCol("- Shift OPEX:", "KES ${fmtMoney(report.expensesTotal)}"))
+        if (report.rttOffsetTotal > 0.01) {
+            line(twoCol("- RTT Offsets:", "KES ${fmtMoney(report.rttOffsetTotal)}"))
+        }
+        line(dashLine)
+        bold(true)
+        doubleHeight(true)
+        line(twoCol("CASH IN HAND:", "KES ${fmtMoney(report.remainingCashInHand)}"))
+        doubleHeight(false)
+        bold(false)
+
+        line(dashLine)
+        line("Attendant Sign: ________________")
+        line("Supervisor Sign: _______________")
+        line("")
+        line("AlphaPlus Forecourt Audit")
+        line("")
+        line("")
+        line("")
+        cmd(0x1D, 0x56, 0x42, 0x03)
+        return out.toByteArray()
+    }
+
+    /**
+     * Emits standard ESC/POS QR Code Model 2 commands (`GS ( k` functions 165/167/169/180/181).
+     * Supported natively on P58E / XPrinter / ZJiang 58mm thermal heads without bitmap memory overhead.
+     */
+    private fun appendEscPosQrCode(
+        out: ByteArrayOutputStream,
+        qrContent: String,
+        moduleSize: Int = 5
+    ) {
+        val dataBytes = qrContent.toByteArray(Charsets.UTF_8)
+        if (dataBytes.isEmpty() || dataBytes.size > 700) return
+        val clampedSize = moduleSize.coerceIn(3, 8)
+
+        // Select Model 2: GS ( k pL=4 pH=0 cn=49 fn=65 n1=50 n2=0
+        out.write(byteArrayOf(0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00))
+        // Set module size: GS ( k pL=3 pH=0 cn=49 fn=67 n
+        out.write(byteArrayOf(0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, clampedSize.toByte()))
+        // Set error correction level M (49): GS ( k pL=3 pH=0 cn=49 fn=69 n
+        out.write(byteArrayOf(0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31))
+        // Store data: GS ( k pL pH cn=49 fn=80 m=48 data...
+        val len = dataBytes.size + 3
+        val pL = (len and 0xFF).toByte()
+        val pH = ((len shr 8) and 0xFF).toByte()
+        out.write(byteArrayOf(0x1D, 0x28, 0x6B, pL, pH, 0x31, 0x50, 0x30))
+        out.write(dataBytes)
+        // Print QR symbol: GS ( k pL=3 pH=0 cn=49 fn=81 m=48
+        out.write(byteArrayOf(0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30))
     }
 
     private fun twoCol(left: String, right: String): String {
@@ -721,44 +1009,70 @@ class ThermalPrinterManager @Inject constructor(
         current: PrinterUiState,
         receipt: ThermalReceiptData,
         overrideAddress: String? = null
-    ): PrinterUiState {
-        val result = printReceipt58mm(receipt, overrideAddress)
-        return when {
-            result.success -> current.copy(
-                isPrintingReceipt = false,
-                lastPrintableReceipt = receipt,
-                statusMessage = result.message,
-                statusIsError = false,
-                savedPrinterName = result.printerName ?: getSavedPrinterName(),
-                pendingReceipt = null,
-                showPickerDialog = false
-            )
-            result.needsPermission -> current.copy(
-                isPrintingReceipt = false,
-                lastPrintableReceipt = receipt,
-                needsBluetoothPermission = true,
-                pendingReceipt = receipt,
-                statusMessage = result.message,
-                statusIsError = true
-            )
-            result.needsPrinterSelection -> current.copy(
-                isPrintingReceipt = false,
-                lastPrintableReceipt = receipt,
-                showPickerDialog = true,
-                pairedPrinters = getPairedPrinters().getOrElse { emptyList() },
-                savedPrinterName = getSavedPrinterName(),
-                pendingReceipt = receipt,
-                statusMessage = result.message,
-                statusIsError = true
-            )
-            else -> current.copy(
-                isPrintingReceipt = false,
-                lastPrintableReceipt = receipt,
-                statusMessage = result.message,
-                statusIsError = true,
-                savedPrinterName = getSavedPrinterName()
-            )
-        }
+    ): PrinterUiState = mapPrintResultToState(
+        current = current,
+        result = printReceipt58mm(receipt, overrideAddress),
+        lastReceipt = receipt,
+        pendingReceiptOnWait = receipt,
+        pendingXReportOnWait = null
+    )
+
+    suspend fun executePrintXReport(
+        current: PrinterUiState,
+        report: ShiftXReportData,
+        overrideAddress: String? = null
+    ): PrinterUiState = mapPrintResultToState(
+        current = current,
+        result = printShiftXReport58mm(report, overrideAddress),
+        lastReceipt = current.lastPrintableReceipt,
+        pendingReceiptOnWait = null,
+        pendingXReportOnWait = report
+    )
+
+    private fun mapPrintResultToState(
+        current: PrinterUiState,
+        result: ThermalPrintResult,
+        lastReceipt: ThermalReceiptData?,
+        pendingReceiptOnWait: ThermalReceiptData?,
+        pendingXReportOnWait: ShiftXReportData?
+    ): PrinterUiState = when {
+        result.success -> current.copy(
+            isPrintingReceipt = false,
+            lastPrintableReceipt = lastReceipt,
+            statusMessage = result.message,
+            statusIsError = false,
+            savedPrinterName = result.printerName ?: getSavedPrinterName(),
+            pendingReceipt = null,
+            pendingXReport = null,
+            showPickerDialog = false
+        )
+        result.needsPermission -> current.copy(
+            isPrintingReceipt = false,
+            lastPrintableReceipt = lastReceipt,
+            needsBluetoothPermission = true,
+            pendingReceipt = pendingReceiptOnWait,
+            pendingXReport = pendingXReportOnWait,
+            statusMessage = result.message,
+            statusIsError = true
+        )
+        result.needsPrinterSelection -> current.copy(
+            isPrintingReceipt = false,
+            lastPrintableReceipt = lastReceipt,
+            showPickerDialog = true,
+            pairedPrinters = getPairedPrinters().getOrElse { emptyList() },
+            savedPrinterName = getSavedPrinterName(),
+            pendingReceipt = pendingReceiptOnWait,
+            pendingXReport = pendingXReportOnWait,
+            statusMessage = result.message,
+            statusIsError = true
+        )
+        else -> current.copy(
+            isPrintingReceipt = false,
+            lastPrintableReceipt = lastReceipt,
+            statusMessage = result.message,
+            statusIsError = true,
+            savedPrinterName = getSavedPrinterName()
+        )
     }
 
     fun openPickerState(current: PrinterUiState): PrinterUiState {

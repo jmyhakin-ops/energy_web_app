@@ -2,6 +2,7 @@ package com.energyapp.ui.screens.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.energyapp.data.remote.SupabaseApiService
 import com.energyapp.ui.theme.ThemeMode
 import com.energyapp.util.BluetoothPrinterDevice
 import com.energyapp.util.PreferencesManager
@@ -29,7 +30,8 @@ data class SettingsUiState(
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferencesManager: PreferencesManager,
-    private val thermalPrinterManager: ThermalPrinterManager
+    private val thermalPrinterManager: ThermalPrinterManager,
+    private val supabaseApiService: SupabaseApiService
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -47,6 +49,24 @@ class SettingsViewModel @Inject constructor(
 
     init {
         loadThemePreference()
+        syncRemoteTaxSettings()
+    }
+
+    private fun syncRemoteTaxSettings() {
+        viewModelScope.launch {
+            val remote = supabaseApiService.fetchStationTaxSettings(0) ?: return@launch
+            thermalPrinterManager.syncFromRemoteTaxSettings(remote)
+            _uiState.update {
+                it.copy(
+                    vatRatePct = thermalPrinterManager.getVatRatePct(),
+                    vatFuelEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.FUEL),
+                    vatLubesEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.LUBES),
+                    vatGasesEnabled = thermalPrinterManager.isVatEnabledFor(ReceiptTaxCategory.GASES),
+                    kraPin = thermalPrinterManager.getKraPin(),
+                    companyHeader = thermalPrinterManager.getCompanyHeader()
+                )
+            }
+        }
     }
 
     private fun loadThemePreference() {
@@ -84,15 +104,32 @@ class SettingsViewModel @Inject constructor(
         vatRatePct: Double = _uiState.value.vatRatePct
     ) {
         val safeRate = vatRatePct.coerceIn(0.0, 50.0)
-        thermalPrinterManager.saveTaxPreferencesState(vatFuel, vatLubes, vatGases, kraPin, companyHeader, safeRate)
+        val cleanPin = kraPin.trim().uppercase()
+        val cleanHeader = companyHeader.trim()
+        thermalPrinterManager.saveTaxPreferencesState(vatFuel, vatLubes, vatGases, cleanPin, cleanHeader, safeRate)
         _uiState.update {
             it.copy(
                 vatRatePct = safeRate,
                 vatFuelEnabled = vatFuel,
                 vatLubesEnabled = vatLubes,
                 vatGasesEnabled = vatGases,
-                kraPin = kraPin.uppercase(),
-                companyHeader = companyHeader
+                kraPin = cleanPin,
+                companyHeader = cleanHeader
+            )
+        }
+        viewModelScope.launch {
+            supabaseApiService.pushStationTaxSettings(
+                stationId = 0,
+                vatRatePct = safeRate,
+                vatEnabledFuel = vatFuel,
+                vatEnabledLubes = vatLubes,
+                vatEnabledGases = vatGases,
+                kraPin = cleanPin,
+                companyDisplayName = cleanHeader,
+                fuelVatRatePct = thermalPrinterManager.getOptionalCategoryVatRate(ReceiptTaxCategory.FUEL),
+                lubesVatRatePct = thermalPrinterManager.getOptionalCategoryVatRate(ReceiptTaxCategory.LUBES),
+                gasesVatRatePct = thermalPrinterManager.getOptionalCategoryVatRate(ReceiptTaxCategory.GASES),
+                showVatBreakdown = thermalPrinterManager.isShowVatBreakdown()
             )
         }
     }

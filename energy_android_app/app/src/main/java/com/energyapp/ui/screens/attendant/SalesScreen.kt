@@ -414,15 +414,38 @@ fun SalesScreen(
     }
 
     if (uiState.showCreditDialog) {
-        CreditSaleDialog(
+        val grossTotal = if (uiState.hasCombinedItems) uiState.combinedGrandTotal else (uiState.amount.toDoubleOrNull() ?: 0.0)
+        com.energyapp.ui.components.EnterpriseCreditSaleModal(
+            title = "Customer Credit Sale",
+            subtitle = if (uiState.hasCombinedItems) "Dispatch Fuel + Lubes + Gas on credit" else "Record fuel issued on customer credit",
             customerName = uiState.creditCustomerName,
+            selectedCustomerId = uiState.selectedCreditCustomerId,
             onCustomerNameChange = viewModel::onCreditCustomerNameChange,
             creditCustomers = uiState.creditCustomers,
             onSelectCustomer = viewModel::selectCreditCustomer,
-            amount = uiState.amount,
+            amountText = uiState.amount,
             onAmountChange = viewModel::onAmountChange,
-            litersSold = uiState.litersSold,
-            combinedTotal = if (uiState.hasCombinedItems) uiState.combinedGrandTotal else null,
+            amountEditable = !uiState.hasCombinedItems,
+            rightSummaryLabel = if (uiState.hasCombinedItems) "Combo Total" else "Volume",
+            rightSummaryValue = if (uiState.hasCombinedItems) {
+                "KES ${String.format(java.util.Locale.US, "%,.0f", uiState.combinedGrandTotal)}"
+            } else {
+                "${String.format(java.util.Locale.US, "%.2f", uiState.litersSold)} L"
+            },
+            grossTotalAmount = grossTotal,
+            paidUpfrontText = uiState.creditPaidUpfrontText,
+            onPaidUpfrontChange = viewModel::onCreditPaidUpfrontChange,
+            upfrontMethod = uiState.creditUpfrontMethod,
+            onUpfrontMethodChange = viewModel::onCreditUpfrontMethodChange,
+            upfrontMpesaCode = uiState.creditUpfrontMpesaCode,
+            onUpfrontMpesaCodeChange = viewModel::onCreditUpfrontMpesaCodeChange,
+            vehicleReg = uiState.creditVehicleReg,
+            onVehicleRegChange = viewModel::onCreditVehicleRegChange,
+            driverOrLpo = uiState.creditDriverOrLpo,
+            onDriverOrLpoChange = viewModel::onCreditDriverOrLpoChange,
+            allowOverLimitOverride = uiState.allowOverCreditLimitOverride,
+            onToggleOverLimitOverride = viewModel::toggleAllowOverCreditLimit,
+            isProcessing = uiState.isProcessing,
             onConfirm = { viewModel.processCreditPayment(print58mmAfter = false) },
             onConfirmAndPrint = { viewModel.processCreditPayment(print58mmAfter = true) },
             onDismiss = viewModel::toggleCreditDialog

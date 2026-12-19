@@ -5,8 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.energyapp.data.remote.*
 import com.energyapp.data.remote.models.*
+import com.energyapp.util.BluetoothPrinterDevice
 import com.energyapp.util.CreditorC2BFilter
 import com.energyapp.util.PreferencesManager
+import com.energyapp.util.PrinterUiState
+import com.energyapp.util.ShiftXReportData
+import com.energyapp.util.ShiftXReportPumpLine
+import com.energyapp.util.ThermalPrinterManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -121,7 +126,9 @@ data class AttendantDashboardUiState(
     // Close shift RTT auto-deduction
     val closingRttLiters: String = "0",
     val closingRttReturnTankLiters: String = "0",
-    val closingRttPrice: Double = 0.0
+    val closingRttPrice: Double = 0.0,
+    // 58mm Shift X-Report Thermal Printer state
+    val printer: PrinterUiState = PrinterUiState()
 ) {
     /** Backward-compat: first active shift (for the ShiftStatusCard display) */
     val activeShift: PumpShiftResponse? get() = activeShifts.firstOrNull()
@@ -144,7 +151,8 @@ data class AttendantDashboardUiState(
 @HiltViewModel
 class AttendantDashboardViewModel @Inject constructor(
     private val apiService: SupabaseApiService,
-    private val preferencesManager: PreferencesManager
+    private val preferencesManager: PreferencesManager,
+    private val thermalPrinterManager: ThermalPrinterManager
 ) : ViewModel() {
 
     companion object {
@@ -1745,5 +1753,137 @@ class AttendantDashboardViewModel @Inject constructor(
             cal.set(java.util.Calendar.MILLISECOND, 0)
         }
         return dateFormatter.format(cal.time)
+    }
+
+    // ==================== 58MM SHIFT X-REPORT PRINTING ====================
+
+    fun requiredBluetoothPermissions(): Array<String> = thermalPrinterManager.requiredBluetoothPermissions()
+
+    fun printShiftXReport58mm(attendantNameFallback: String = "") {
+        viewModelScope.launch {
+            val st = _uiState.value
+            val resolvedName = attendantNameFallback.ifBlank {
+                preferencesManager.fullName.firstOrNull().orEmpty()
+            }.ifBlank { "Attendant" }
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val shiftLabel = if (hour in 6..17) "Day Shift" else "Night Shift"
+            val pumpLines = st.activeShifts.map { sh ->
+                val pName = st.pumps.find { it.pumpId == sh.pumpId }?.pumpName ?: "Pump ${sh.pumpId}"
+                ShiftXReportPumpLine(pumpLabel = pName, openingLiters = sh.openingReading)
+            }
+            apiService.fetchStationTaxSettings(st.assignedStationId)?.let { remoteTax ->
+                thermalPrinterManager.syncFromRemoteTaxSettings(remoteTax)
+            }
+            val report = ShiftXReportData(
+                stationName = st.assignedStationName.ifBlank { "ALPHA ENERGY STATION" },
+                attendantName = resolvedName,
+                shiftLabel = shiftLabel,
+                activePumps = pumpLines,
+                fuelSales = st.totalMpesaSales + st.totalCashSales + st.totalVisaCardSales + st.totalCreditSales,
+                lubesSales = st.totalLubesSold,
+                gasesSales = st.totalGasesSold,
+                mpesaSales = st.totalMpesaSales,
+                cashSales = st.totalCashSales,
+                visaSales = st.totalVisaCardSales,
+                creditSales = st.totalCreditSales,
+                cashDropsTotal = st.totalCashDroppedToday,
+                expensesTotal = st.totalExpensesToday,
+                rttOffsetTotal = st.cashOffsetRttToday,
+                remainingCashInHand = st.remainingCashWithAttendant
+            )
+            triggerXReportPrint(report)
+        }
+    }
+
+    private fun triggerXReportPrint(report: ShiftXReportData, overrideAddress: String? = null) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    printer = it.printer.copy(
+                        isPrintingReceipt = true,
+                        statusMessage = "Printing 58mm Shift X-Report...",
+                        statusIsError = false
+                    )
+                )
+            }
+            val nextPrinter = thermalPrinterManager.executePrintXReport(_uiState.value.printer, report, overrideAddress)
+            _uiState.update { it.copy(printer = nextPrinter) }
+        }
+    }
+
+    fun openPrinterPicker() {
+        _uiState.update { it.copy(printer = thermalPrinterManager.openPickerState(it.printer)) }
+    }
+
+    fun refreshPairedPrinters() {
+        _uiState.update { it.copy(printer = thermalPrinterManager.refreshPickerState(it.printer)) }
+    }
+
+    fun closePrinterPicker() {
+        _uiState.update { it.copy(printer = it.printer.copy(showPickerDialog = false, pendingXReport = null)) }
+    }
+
+    fun selectPrinterAndPrintXReport(device: BluetoothPrinterDevice) {
+        thermalPrinterManager.savePrinter(device.address, device.name)
+        val pendingReport = _uiState.value.printer.pendingXReport
+        _uiState.update {
+            it.copy(
+                printer = it.printer.copy(
+                    savedPrinterName = device.name,
+                    pairedPrinters = thermalPrinterManager.getPairedPrinters().getOrElse { _uiState.value.printer.pairedPrinters }
+                )
+            )
+        }
+        if (pendingReport != null) {
+            triggerXReportPrint(pendingReport, device.address)
+        } else {
+            _uiState.update {
+                it.copy(printer = it.printer.copy(statusMessage = "Default P58E printer: ${device.name}", statusIsError = false, showPickerDialog = false))
+            }
+        }
+    }
+
+    fun testPrintP58E() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(printer = it.printer.copy(isPrintingReceipt = true)) }
+            val nextPrinter = thermalPrinterManager.executeTestPrint(_uiState.value.printer, _uiState.value.assignedStationName)
+            _uiState.update { it.copy(printer = nextPrinter) }
+        }
+    }
+
+    fun clearSavedPrinter() {
+        thermalPrinterManager.clearSavedPrinter()
+        _uiState.update {
+            it.copy(
+                printer = it.printer.copy(
+                    savedPrinterName = null,
+                    pairedPrinters = thermalPrinterManager.getPairedPrinters().getOrElse { emptyList() },
+                    statusMessage = "Saved printer cleared.",
+                    statusIsError = false
+                )
+            )
+        }
+    }
+
+    fun dismissPrinterStatus() {
+        _uiState.update { it.copy(printer = it.printer.copy(statusMessage = null, statusIsError = false)) }
+    }
+
+    fun onBluetoothPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(printer = it.printer.copy(needsBluetoothPermission = false)) }
+        if (granted) {
+            val pending = _uiState.value.printer.pendingXReport
+            if (pending != null) triggerXReportPrint(pending) else openPrinterPicker()
+        } else {
+            _uiState.update {
+                it.copy(
+                    printer = it.printer.copy(
+                        pendingXReport = null,
+                        statusMessage = "Bluetooth permission required for 58mm Shift X-Report printing.",
+                        statusIsError = true
+                    )
+                )
+            }
+        }
     }
 }

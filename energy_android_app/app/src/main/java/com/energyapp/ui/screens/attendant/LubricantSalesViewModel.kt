@@ -83,7 +83,17 @@ data class LubricantSalesUiState(
     val assignedMpesaTill: String = "",
     val assignedMpesaShortcode: String = "",
     val pendingPrintAfterReconcile: Boolean = false,
-    val printer: PrinterUiState = PrinterUiState()
+    val printer: PrinterUiState = PrinterUiState(),
+    // Standalone Lubes Credit Sale state
+    val showCreditDialog: Boolean = false,
+    val creditCustomerName: String = "",
+    val selectedCreditCustomerId: Int? = null,
+    val creditPaidUpfrontText: String = "",
+    val creditUpfrontMethod: String = "cash",
+    val creditUpfrontMpesaCode: String = "",
+    val creditVehicleReg: String = "",
+    val creditDriverOrLpo: String = "",
+    val allowOverCreditLimitOverride: Boolean = false
 ) {
     val cartTotalAmount: Double get() = cartItems.sumOf { it.lineTotal }
     val cartTotalUnits: Int get() = cartItems.sumOf { it.quantity }
@@ -192,6 +202,13 @@ class LubricantSalesViewModel @Inject constructor(
                         recentSales = recent,
                         isLoading = false
                     )
+                }
+                // Sync Web VAT/Tax & KRA PIN settings for accurate thermal receipts
+                supabaseApiService.fetchStationTaxSettings(_uiState.value.assignedStationId)?.let { remoteTax ->
+                    thermalPrinterManager.syncFromRemoteTaxSettings(remoteTax)
+                }
+                supabaseApiService.getCreditCustomers().getOrNull()?.let { custs ->
+                    _uiState.update { it.copy(creditCustomers = custs) }
                 }
                 loadC2BTransactions()
             } catch (e: Exception) {
@@ -425,6 +442,10 @@ class LubricantSalesViewModel @Inject constructor(
 
     private fun tryLinkOrPromptReconciliation(c2b: C2BTransactionResponse, print58mmAfter: Boolean) {
         val state = _uiState.value
+        if (state.isProcessing) {
+            Log.d(TAG, "⚠️ Ignoring duplicate tryLinkOrPromptReconciliation tap while processing")
+            return
+        }
         if (state.cartItems.isEmpty()) {
             _uiState.update {
                 it.copy(error = "Tap one or more lubricant cards below to add them to the Cart before linking M-Pesa")
@@ -496,6 +517,7 @@ class LubricantSalesViewModel @Inject constructor(
     }
 
     fun confirmSplitMpesaPlusCash() {
+        if (_uiState.value.isProcessing) return
         val pending = _uiState.value.pendingC2BReconciliation ?: return
         val printAfter = _uiState.value.pendingPrintAfterReconcile
         if (!pending.isUnderpayment) {
@@ -523,6 +545,7 @@ class LubricantSalesViewModel @Inject constructor(
 
     fun recordCashCartSale(print58mmAfter: Boolean = false) {
         val state = _uiState.value
+        if (state.isProcessing) return
         if (state.isSplitMode) {
             linkC2BPaymentToCart(print58mmAfter)
             return
@@ -539,6 +562,205 @@ class LubricantSalesViewModel @Inject constructor(
             includeCashSplitBalance = false,
             print58mmAfter = print58mmAfter
         )
+    }
+
+    // ==================== STANDALONE CREDIT SALE (LUBRICANTS) ====================
+
+    fun openCreditDialog() {
+        if (_uiState.value.cartItems.isEmpty()) {
+            _uiState.update { it.copy(error = "Add lubricant items to the Cart first before recording Credit Sale.") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                showCreditDialog = true,
+                creditPaidUpfrontText = "",
+                creditUpfrontMpesaCode = "",
+                creditVehicleReg = "",
+                creditDriverOrLpo = "",
+                allowOverCreditLimitOverride = false,
+                error = null
+            )
+        }
+        viewModelScope.launch {
+            supabaseApiService.getCreditCustomers().getOrNull()?.let { custs ->
+                _uiState.update { it.copy(creditCustomers = custs) }
+            }
+        }
+    }
+
+    fun dismissCreditDialog() {
+        _uiState.update { it.copy(showCreditDialog = false) }
+    }
+
+    fun onCreditCustomerNameChange(name: String) {
+        _uiState.update { it.copy(creditCustomerName = name, selectedCreditCustomerId = null) }
+    }
+
+    fun selectCreditCustomer(customer: CreditCustomerResponse) {
+        _uiState.update {
+            it.copy(
+                creditCustomerName = customer.customerName,
+                selectedCreditCustomerId = customer.creditCustomerId
+            )
+        }
+    }
+
+    fun onCreditPaidUpfrontChange(v: String) = _uiState.update { it.copy(creditPaidUpfrontText = v) }
+    fun onCreditUpfrontMethodChange(m: String) = _uiState.update { it.copy(creditUpfrontMethod = m) }
+    fun onCreditUpfrontMpesaCodeChange(c: String) = _uiState.update { it.copy(creditUpfrontMpesaCode = c.uppercase(Locale.US)) }
+    fun onCreditVehicleRegChange(r: String) = _uiState.update { it.copy(creditVehicleReg = r.uppercase(Locale.US)) }
+    fun onCreditDriverOrLpoChange(v: String) = _uiState.update { it.copy(creditDriverOrLpo = v) }
+    fun toggleAllowOverCreditLimit(allow: Boolean) = _uiState.update { it.copy(allowOverCreditLimitOverride = allow) }
+
+    fun recordCreditCartSale(print58mmAfter: Boolean = false) {
+        val state = _uiState.value
+        if (state.isProcessing) return
+        if (state.cartItems.isEmpty()) {
+            _uiState.update { it.copy(showCreditDialog = false, error = "Cart is empty.") }
+            return
+        }
+        val custName = state.creditCustomerName.trim()
+        if (custName.isEmpty()) {
+            _uiState.update { it.copy(error = "Select or enter a credit customer name.") }
+            return
+        }
+        val grossTotal = state.cartTotalAmount
+        val paidUpfront = (state.creditPaidUpfrontText.trim().toDoubleOrNull() ?: 0.0).coerceIn(0.0, grossTotal)
+        val upfrontMethod = state.creditUpfrontMethod
+        val upfrontCode = state.creditUpfrontMpesaCode.trim().takeIf { it.isNotBlank() }
+        if (paidUpfront > 0.01 && upfrontMethod == "mpesa" && (upfrontCode?.length ?: 0) < 4) {
+            _uiState.update { it.copy(error = "Enter upfront M-Pesa code (min 4 characters).") }
+            return
+        }
+        val netDebt = maxOf(0.0, round((grossTotal - paidUpfront) * 100.0) / 100.0)
+        val selCust = state.creditCustomers.find { it.creditCustomerId == state.selectedCreditCustomerId }
+        val limit = selCust?.creditLimit ?: 0.0
+        val curBal = selCust?.outstandingBalance ?: 0.0
+        if (limit > 0.0 && netDebt > 0.01 && curBal + netDebt > limit + 0.01 && !state.allowOverCreditLimitOverride) {
+            _uiState.update { it.copy(error = "Credit limit exceeded. Collect more upfront or approve Manager Override.") }
+            return
+        }
+
+        val vehicleReg = state.creditVehicleReg.trim().takeIf { it.isNotBlank() }
+        val driverOrLpo = state.creditDriverOrLpo.trim().takeIf { it.isNotBlank() }
+        val customerTag = buildString {
+            append("CR:${custName.take(18)}")
+            if (!vehicleReg.isNullOrBlank()) append("|${vehicleReg.take(10)}")
+        }
+        val saleLines = state.cartItems.map { item ->
+            LubricantCartSaleLine(
+                lubricant = item.lubricant,
+                quantity = item.quantity,
+                lineTotalAmount = round(item.lineTotal * 100.0) / 100.0,
+                paymentMethod = "credit",
+                mpesaReceipt = customerTag,
+                deductStockUnits = item.quantity
+            )
+        }
+        val summaryNames = state.cartItems.joinToString(", ") { "${it.quantity}× ${it.lubricant.lubricantName}" }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessing = true, showCreditDialog = false, error = null) }
+            val result = supabaseApiService.recordLubricantCartSale(
+                lines = saleLines,
+                paymentMethod = "credit",
+                stationId = state.assignedStationId,
+                attendantId = state.loggedInUserId,
+                c2bTransaction = null,
+                markC2BLinked = false
+            )
+            if (result.isSuccess) {
+                val outcome = result.getOrThrow()
+                val saleRef = "LUBE-CR${outcome.firstSaleId ?: System.currentTimeMillis().toString().takeLast(4)}"
+                val debtRes = supabaseApiService.addCreditSaleDebt(
+                    customerId = state.selectedCreditCustomerId,
+                    customerIdentifier = custName,
+                    amountAdded = netDebt,
+                    paidUpfront = paidUpfront,
+                    upfrontMethod = upfrontMethod,
+                    upfrontReference = upfrontCode,
+                    receiptNo = saleRef,
+                    vehicleReg = vehicleReg,
+                    driverOrLpo = driverOrLpo,
+                    receivedByName = state.loggedInUserName.ifBlank { "Attendant #${state.loggedInUserId}" }
+                )
+                val updatedBalance = debtRes.getOrNull()
+                PosSoundPlayer.playPaymentLinkedSuccessChime()
+
+                val stockSummary = outcome.updatedStockByLubricantId.entries.joinToString(" · ") { (id, stock) ->
+                    val code = state.cartItems.find { it.lubricant.lubricantId == id }?.lubricant?.lubricantCode ?: "#$id"
+                    "$code: $stock left"
+                }
+                val station = cachedStations.firstOrNull { it.stationId == state.assignedStationId }
+                val address = listOfNotNull(station?.physicalAddress?.takeIf { it.isNotBlank() }, station?.city?.takeIf { it.isNotBlank() })
+                    .joinToString(", ")
+                val receiptPayload = ThermalReceiptData(
+                    receiptNumber = saleRef,
+                    stationName = state.assignedStationName.ifBlank { station?.stationName ?: "ALPHA ENERGY STATION" },
+                    stationCode = station?.stationCode.orEmpty(),
+                    stationAddress = address,
+                    stationPhone = station?.stationPhone?.trim().orEmpty(),
+                    mpesaTill = state.assignedMpesaTill.ifBlank { state.assignedMpesaShortcode },
+                    attendantName = state.loggedInUserName.ifBlank { "Attendant #${state.loggedInUserId}" },
+                    pumpOrCounterLabel = "Lubricants Counter",
+                    paymentMethodLabel = if (paidUpfront > 0.01) "CREDIT (${upfrontMethod.uppercase(Locale.US)} PARTIAL)" else "CREDIT SALE",
+                    isCreditSale = true,
+                    mpesaReceiptCode = if (paidUpfront > 0.01 && upfrontMethod == "mpesa") upfrontCode else null,
+                    customerName = custName,
+                    items = state.cartItems.map { item ->
+                        ThermalReceiptLine(
+                            name = item.lubricant.lubricantName,
+                            quantityText = "${item.quantity}x",
+                            unitPrice = item.lubricant.sellingPrice,
+                            lineTotal = item.lineTotal
+                        )
+                    },
+                    totalAmount = grossTotal,
+                    creditPaidAmount = paidUpfront,
+                    todayDebtAmount = netDebt,
+                    totalOutstandingDebt = updatedBalance,
+                    taxCategory = ReceiptTaxCategory.LUBES,
+                    vehicleReg = vehicleReg.orEmpty(),
+                    qrVerificationUrl = "https://energy-web-app-sage.vercel.app/verify?rcp=${saleRef}&amt=${String.format(Locale.US, "%.2f", grossTotal)}"
+                )
+                val msg = buildString {
+                    append("Lubricants Credit Sale Recorded!\nCustomer: $custName\n$summaryNames\nTotal: KES ${String.format(Locale.US, "%,.0f", grossTotal)}")
+                    if (paidUpfront > 0.01) append("\nPaid Upfront ($upfrontMethod): KES ${String.format(Locale.US, "%,.0f", paidUpfront)} • Debt: KES ${String.format(Locale.US, "%,.0f", netDebt)}")
+                    if (updatedBalance != null) append("\nUpdated Balance: KES ${String.format(Locale.US, "%,.2f", updatedBalance)}")
+                    append("\n$stockSummary")
+                }
+                _uiState.update { prev ->
+                    val patchedLubricants = prev.lubricants.map { lub ->
+                        outcome.updatedStockByLubricantId[lub.lubricantId]?.let { lub.copy(stockQuantity = it) } ?: lub
+                    }
+                    prev.copy(
+                        isProcessing = false,
+                        lubricants = patchedLubricants,
+                        cartItems = emptyList(),
+                        creditPaidUpfrontText = "",
+                        creditUpfrontMpesaCode = "",
+                        creditVehicleReg = "",
+                        creditDriverOrLpo = "",
+                        allowOverCreditLimitOverride = false,
+                        successMessage = msg,
+                        lastMpesaReceipt = saleRef,
+                        lastSaleRef = saleRef,
+                        lastPaymentMethod = PaymentMethod.CREDIT,
+                        printer = prev.printer.copy(lastPrintableReceipt = receiptPayload)
+                    )
+                }
+                if (print58mmAfter) trigger58mmPrint(receiptPayload)
+                loadInitialData()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        error = supabaseApiService.friendlyNetworkError(result.exceptionOrNull())
+                    )
+                }
+            }
+        }
     }
 
     private fun allocateCartLines(
@@ -615,6 +837,10 @@ class LubricantSalesViewModel @Inject constructor(
         print58mmAfter: Boolean = false
     ) {
         val state = _uiState.value
+        if (state.isProcessing) {
+            Log.d(TAG, "⚠️ Ignoring duplicate submitCartSale tap while already processing")
+            return
+        }
         if (state.cartItems.isEmpty()) {
             _uiState.update { it.copy(error = "Cart is empty. Tap lubricant product cards to add items.") }
             return
@@ -688,7 +914,8 @@ class LubricantSalesViewModel @Inject constructor(
                     totalAmount = totalSoldAmount,
                     cashSupplementAmount = cashBalanceAmount,
                     mpesaPaidAmount = c2b?.amount ?: 0.0,
-                    taxCategory = ReceiptTaxCategory.LUBES
+                    taxCategory = ReceiptTaxCategory.LUBES,
+                    qrVerificationUrl = "https://energy-web-app-sage.vercel.app/verify?rcp=${saleRef}&amt=${String.format(Locale.US, "%.2f", totalSoldAmount)}"
                 )
                 val msg = when {
                     c2b != null && includeCashSplitBalance ->
@@ -725,11 +952,23 @@ class LubricantSalesViewModel @Inject constructor(
                 }
                 loadInitialData()
             } else {
+                val rawErr = result.exceptionOrNull()?.message.orEmpty()
+                val friendlyErr = if (rawErr.contains("already", ignoreCase = true)) {
+                    rawErr
+                } else {
+                    supabaseApiService.friendlyNetworkError(result.exceptionOrNull())
+                }
+                val wasAlreadyClaimed = rawErr.contains("already linked", ignoreCase = true) ||
+                    rawErr.contains("already claimed", ignoreCase = true)
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
-                        error = result.exceptionOrNull()?.message ?: "Failed to save lubricant cart"
+                        selectedC2BTransaction = if (wasAlreadyClaimed) null else it.selectedC2BTransaction,
+                        error = friendlyErr
                     )
+                }
+                if (wasAlreadyClaimed) {
+                    loadC2BTransactions(silent = true)
                 }
             }
         }

@@ -23,6 +23,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 // ==================== Retrofit Interface ====================
 interface SupabaseApi {
@@ -348,12 +349,12 @@ interface SupabaseApi {
         @Query("order") order: String = "created_at.desc"
     ): List<SaleResponse>
 
-    // Fast query — get only the latest sale (1 record) to extract receipt number
+    // Fast query — scan recent sales to compute collision-safe next sequential receipt number
     @GET("sales")
     suspend fun getLatestSale(
         @Query("select") select: String = "sale_id,sale_id_no",
         @Query("order") order: String = "sale_id.desc",
-        @Query("limit") limit: Int = 1
+        @Query("limit") limit: Int = 30
     ): List<SaleResponse>
 
     @GET("sales")
@@ -440,6 +441,13 @@ interface SupabaseApi {
     @PATCH("c2b_transactions")
     suspend fun linkC2BTransaction(
         @Query("id") transactionId: String,
+        @Query("is_linked") isLinkedFilter: String = "eq.false",
+        @Body updateData: Map<String, @JvmSuppressWildcards Any?>
+    ): List<C2BTransactionResponse>
+
+    @PATCH("c2b_transactions")
+    suspend fun patchC2BTransactionUnconditional(
+        @Query("id") transactionId: String,
         @Body updateData: Map<String, @JvmSuppressWildcards Any?>
     ): List<C2BTransactionResponse>
 
@@ -455,6 +463,11 @@ interface SupabaseApi {
         @Query("credit_customer_id") creditCustomerId: String,
         @Body updateData: Map<String, @JvmSuppressWildcards Any?>
     ): List<CreditCustomerResponse>
+
+    @POST("credit_payments")
+    suspend fun createCreditPayment(
+        @Body payment: Map<String, @JvmSuppressWildcards Any?>
+    ): List<Map<String, @JvmSuppressWildcards Any?>>
 
     // ==================== Lubricants & Lubricant Sales ====================
     @GET("lubricants")
@@ -549,6 +562,34 @@ interface SupabaseApi {
         @Query("order") order: String = "return_time.desc",
         @Query("limit") limit: Int = 100
     ): List<FuelReturnResponse>
+
+    // ==================== Station Tax & VAT Config Sync ====================
+    @GET("tax_settings")
+    suspend fun getTaxSettings(
+        @Query("station_id") stationIdFilter: String = "in.(0)",
+        @Query("order") order: String = "station_id.desc",
+        @Query("limit") limit: Int = 1
+    ): List<TaxSettingsResponse>
+
+    @Headers("Prefer: resolution=merge-duplicates,return=representation")
+    @POST("tax_settings")
+    suspend fun upsertTaxSettings(
+        @Query("on_conflict") onConflict: String = "station_id",
+        @Body payload: Map<String, @JvmSuppressWildcards Any?>
+    ): List<TaxSettingsResponse>
+
+    // ==================== Underground Tanks & App Settings Sync ====================
+    @GET("underground_tanks")
+    suspend fun getUndergroundTanks(
+        @Query("order") order: String = "tank_id.asc"
+    ): List<UndergroundTankResponse>
+
+    @GET("app_settings")
+    suspend fun getAppSettings(
+        @Query("station_id") stationIdFilter: String = "in.(0)",
+        @Query("order") order: String = "station_id.desc",
+        @Query("limit") limit: Int = 1
+    ): List<AppSettingsResponse>
 }
 
 // ==================== Data Models ====================
@@ -841,12 +882,12 @@ class SupabaseApiService @Inject constructor(
     private val c2bApi: SupabaseApi
 
     companion object {
-        private const val SUPABASE_URL = "https://modpjabqnuhdlykmqmwk.supabase.co/rest/v1/"
-        private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
+        private val SUPABASE_URL: String get() = "${BuildConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/"
+        private val SUPABASE_ANON_KEY: String get() = BuildConfig.SUPABASE_ANON_KEY
 
-        // Live Safaricom Daraja Till Webhook Host (where real-time Till callbacks land)
-        private const val C2B_SUPABASE_URL = "https://pxcdaivlvltmdifxietb.supabase.co/rest/v1/"
-        private const val C2B_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
+        // Live Safaricom Daraja Till Webhook Host (centralized in Gradle BuildConfig)
+        private val C2B_SUPABASE_URL: String get() = BuildConfig.C2B_SUPABASE_URL
+        private val C2B_SUPABASE_ANON_KEY: String get() = BuildConfig.C2B_SUPABASE_ANON_KEY
     }
 
     init {
@@ -876,6 +917,10 @@ class SupabaseApiService @Inject constructor(
         }
 
         val httpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .addInterceptor(authInterceptor)
             .addInterceptor(loggingInterceptor)
             .build()
@@ -905,6 +950,10 @@ class SupabaseApiService @Inject constructor(
         }
 
         val c2bHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .addInterceptor(c2bAuthInterceptor)
             .addInterceptor(loggingInterceptor)
             .build()
@@ -1013,6 +1062,28 @@ class SupabaseApiService @Inject constructor(
             Log.e(TAG, "❌ Login failed")
             Result.failure(Exception("Login failed: ${e.message}"))
         }
+    }
+
+    /**
+     * Authenticates a License Administrator strictly against live Supabase users_new
+     * (eliminates hardcoded plaintext backdoor credentials from compiled APKs).
+     */
+    suspend fun authenticateLicenseAdmin(username: String, password: String): Result<UserResponse> = withContext(Dispatchers.IO) {
+        val loginRes = login(username, password)
+        if (loginRes.isFailure) return@withContext loginRes
+        val user = loginRes.getOrThrow()
+        val normalizedRole = user.roleName?.trim()?.lowercase(Locale.US).orEmpty()
+        val isSuperAdmin = normalizedRole.contains("super") ||
+            normalizedRole == "admin" ||
+            normalizedRole == "director" ||
+            user.roleId == 1 ||
+            user.roleId == 5
+        if (!isSuperAdmin) {
+            return@withContext Result.failure(
+                Exception("Access denied: Super Admin or Admin credentials required.")
+            )
+        }
+        Result.success(user)
     }
 
     private fun validatePassword(plainPassword: String, hashedPassword: String?): Boolean {
@@ -2621,6 +2692,93 @@ class SupabaseApiService @Inject constructor(
         }
     }
 
+    fun friendlyNetworkError(e: Throwable?): String {
+        val msg = e?.message?.trim().orEmpty()
+        return when {
+            e is java.net.UnknownHostException || e is java.net.ConnectException ->
+                "No internet connection — verify station Wi-Fi or mobile data before linking M-Pesa C2B"
+            e is java.net.SocketTimeoutException ->
+                "Network timed out on forecourt — verify internet signal and tap Retry"
+            msg.contains("Unable to resolve host", ignoreCase = true) ->
+                "No internet connection — verify station Wi-Fi or mobile data before saving"
+            msg.contains("timeout", ignoreCase = true) ->
+                "Connection timed out — please retry"
+            else -> msg.ifBlank { "Network operation failed" }
+        }
+    }
+
+    /**
+     * Fetch synced Tax & VAT Configuration from Supabase `tax_settings` (graceful when table not migrated yet).
+     */
+    suspend fun fetchStationTaxSettings(stationId: Int = 0): TaxSettingsResponse? = withContext(Dispatchers.IO) {
+        try {
+            val filter = if (stationId > 0) "in.($stationId,0)" else "in.(0)"
+            api.getTaxSettings(stationIdFilter = filter).firstOrNull()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun pushStationTaxSettings(
+        stationId: Int = 0,
+        vatRatePct: Double,
+        vatEnabledFuel: Boolean,
+        vatEnabledLubes: Boolean,
+        vatEnabledGases: Boolean,
+        kraPin: String,
+        companyDisplayName: String,
+        fuelVatRatePct: Double? = null,
+        lubesVatRatePct: Double? = null,
+        gasesVatRatePct: Double? = null,
+        showVatBreakdown: Boolean = true
+    ): Result<TaxSettingsResponse?> = withContext(Dispatchers.IO) {
+        try {
+            val nowIso = java.time.Instant.now().toString()
+            val payload = mutableMapOf<String, Any?>(
+                "station_id" to maxOf(0, stationId),
+                "vat_rate_pct" to vatRatePct.coerceIn(0.0, 50.0),
+                "fuel_vat_rate_pct" to fuelVatRatePct?.coerceIn(0.0, 50.0),
+                "lubes_vat_rate_pct" to lubesVatRatePct?.coerceIn(0.0, 50.0),
+                "gases_vat_rate_pct" to gasesVatRatePct?.coerceIn(0.0, 50.0),
+                "vat_enabled_fuel" to vatEnabledFuel,
+                "vat_enabled_lubes" to vatEnabledLubes,
+                "vat_enabled_gases" to vatEnabledGases,
+                "kra_pin" to kraPin.trim().uppercase(Locale.US),
+                "company_display_name" to companyDisplayName.trim().ifBlank { "ALPHA ENERGY PETROLEUM GROUP" },
+                "show_vat_breakdown_on_receipts" to showVatBreakdown,
+                "updated_at" to nowIso
+            )
+            val saved = api.upsertTaxSettings(payload = payload).firstOrNull()
+            Result.success(saved)
+        } catch (e: Exception) {
+            Log.w(TAG, "Tax settings DB sync skipped: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetch normalized Underground Tanks + Calibration Charts when `underground_tanks` table exists.
+     */
+    suspend fun fetchUndergroundTanks(): List<UndergroundTankResponse> = withContext(Dispatchers.IO) {
+        try {
+            api.getUndergroundTanks()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Fetch centralized App Settings & EPRA wet-stock tolerances when `app_settings` table exists.
+     */
+    suspend fun fetchAppSettings(stationId: Int = 0): AppSettingsResponse? = withContext(Dispatchers.IO) {
+        try {
+            val filter = if (stationId > 0) "in.($stationId,0)" else "in.(0)"
+            api.getAppSettings(stationIdFilter = filter).firstOrNull()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ==================== Sales Methods ====================
     suspend fun createSale(request: CreateSaleRequest): Result<SaleResponse> = withContext(Dispatchers.IO) {
         try {
@@ -2797,22 +2955,31 @@ class SupabaseApiService @Inject constructor(
     }
 
     /**
-     * Fast method to get the latest sales count for receipt number generation.
-     * Only fetches 1 record (the latest sale) and extracts the number from sale_id_no.
-     * Returns the numeric part of the latest receipt (e.g., "RCP-00045" → 45).
+     * Scan latest sales rows cleanly to determine highest sequential receipt number.
+     * Ignores fallback timestamp receipts (e.g. RCP-SC849201) and combo suffixes (e.g. RCP-00023FM)
+     * from dragging down the sequence below `max(sale_id)`.
      */
     suspend fun getLatestSalesCount(): Result<Int> = withContext(Dispatchers.IO) {
         try {
-            val latestSales = api.getLatestSale()
+            val latestSales = api.getLatestSale(limit = 30)
             if (latestSales.isEmpty()) {
                 Log.d(TAG, "📝 No sales found—starting from 0")
                 Result.success(0)
             } else {
-                val latestReceipt = latestSales.first().saleIdNo  // e.g., "RCP-00045"
-                val numberPart = latestReceipt.replace(Regex("[^0-9]"), "")  // → "00045"
-                val count = numberPart.toIntOrNull() ?: 0
-                Log.d(TAG, "📝 Latest receipt: $latestReceipt → count: $count")
-                Result.success(count)
+                val strictSeqRegex = Regex("^RCP-(\\d{1,6})(?:[A-Z]{1,3})?$", RegexOption.IGNORE_CASE)
+                var maxRcpNum = 0
+                var maxSaleId = 0
+                latestSales.forEach { row ->
+                    if (row.saleId > maxSaleId) maxSaleId = row.saleId
+                    val m = strictSeqRegex.matchEntire(row.saleIdNo.trim())
+                    val n = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (n != null && n < 500_000 && n > maxRcpNum) {
+                        maxRcpNum = n
+                    }
+                }
+                val resolved = maxOf(maxRcpNum, maxSaleId)
+                Log.d(TAG, "📝 Receipt baseline computed: maxRcp=$maxRcpNum, maxSaleId=$maxSaleId → $resolved")
+                Result.success(resolved)
             }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error fetching latest sales count: ${e.message}")
@@ -2834,16 +3001,25 @@ class SupabaseApiService @Inject constructor(
     }
 
     /**
-     * Increment a credit customer's outstanding_balance in Supabase when a credit sale is recorded.
+     * Increment a credit customer's outstanding_balance in Supabase when a credit sale is recorded,
+     * optionally logging a partial upfront Cash/M-Pesa deposit to credit_payments.
      * Re-reads the live customer record first so concurrent payments/sales aren't overwritten.
      */
     suspend fun addCreditSaleDebt(
         customerId: Int?,
         customerIdentifier: String,
-        amountAdded: Double
+        amountAdded: Double,
+        paidUpfront: Double = 0.0,
+        upfrontMethod: String = "cash",
+        upfrontReference: String? = null,
+        receiptNo: String = "",
+        vehicleReg: String? = null,
+        driverOrLpo: String? = null,
+        receivedByName: String = "Pump Attendant"
     ): Result<Double> = withContext(Dispatchers.IO) {
         try {
-            if (amountAdded <= 0.0) return@withContext Result.success(0.0)
+            val safeNetDebt = maxOf(0.0, kotlin.math.round(amountAdded * 100.0) / 100.0)
+            val safeUpfront = maxOf(0.0, kotlin.math.round(paidUpfront * 100.0) / 100.0)
 
             val normalizedInput = customerIdentifier.trim()
             val normalizedDigits = normalizedInput.replace(Regex("[^0-9]"), "")
@@ -2860,8 +3036,35 @@ class SupabaseApiService @Inject constructor(
                 Exception("Customer '$normalizedInput' is not registered in credit_customers")
             )
 
+            // Record partial upfront payment if collected at the pump
+            if (safeUpfront > 0.0) {
+                val noteParts = buildList {
+                    add("UPFRONT")
+                    if (receiptNo.isNotBlank()) add(receiptNo)
+                    if (!vehicleReg.isNullOrBlank()) add("REG:${vehicleReg.trim().uppercase(Locale.US)}")
+                    if (!driverOrLpo.isNullOrBlank()) add("LPO:${driverOrLpo.trim()}")
+                }
+                val paymentRow = mapOf(
+                    "credit_customer_id" to matched.creditCustomerId,
+                    "amount" to safeUpfront,
+                    "payment_method" to upfrontMethod.trim().lowercase(Locale.US).ifBlank { "cash" },
+                    "reference_number" to upfrontReference?.trim()?.takeIf { it.isNotBlank() }?.uppercase(Locale.US),
+                    "notes" to noteParts.joinToString("|"),
+                    "received_by" to receivedByName.trim().ifBlank { "Pump Attendant" }
+                )
+                try {
+                    api.createCreditPayment(paymentRow)
+                } catch (e: Exception) {
+                    Log.w(TAG, "⚠️ Upfront credit_payments log skipped: ${e.message}")
+                }
+            }
+
             val previousBalance = matched.outstandingBalance ?: 0.0
-            val newBalance = previousBalance + amountAdded
+            if (safeNetDebt <= 0.0) {
+                return@withContext Result.success(previousBalance)
+            }
+
+            val newBalance = kotlin.math.round((previousBalance + safeNetDebt) * 100.0) / 100.0
             val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
                 timeZone = java.util.TimeZone.getTimeZone("UTC")
             }.format(java.util.Date())
@@ -2876,7 +3079,7 @@ class SupabaseApiService @Inject constructor(
             val savedBalance = updated.firstOrNull()?.outstandingBalance ?: newBalance
             Log.d(
                 TAG,
-                "✅ Updated credit debt for ${matched.customerName.trim()} (#${matched.creditCustomerId}): $previousBalance -> $savedBalance"
+                "✅ Updated credit debt for ${matched.customerName.trim()} (#${matched.creditCustomerId}): $previousBalance -> $savedBalance (upfront=$safeUpfront)"
             )
             Result.success(savedBalance)
         } catch (e: retrofit2.HttpException) {
@@ -3665,70 +3868,145 @@ class SupabaseApiService @Inject constructor(
     }
 
     /**
-     * Link a C2B transaction to either a fuel sale (non-null saleId) or a lubricant sale (null saleId to avoid fuel FK clash).
+     * Atomically claim an unlinked M-Pesa C2B transaction BEFORE creating any sales/stock writes.
+     * Uses PostgREST conditional filter `id=eq.<id>&is_linked=eq.false` + `Prefer: return=representation`,
+     * so concurrent taps from two phones guarantee at most ONE phone claims the transaction.
+     */
+    suspend fun atomicClaimC2BTransaction(
+        transactionId: Int,
+        linkedBy: Int
+    ): Result<C2BTransactionResponse> = withContext(Dispatchers.IO) {
+        try {
+            val nowIso = java.time.Instant.now().toString()
+            val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
+            Log.d(TAG, "🔒 Atomic claim attempt C2B#$transactionId (schema=${preferencesManager.getDbSchemaSync()})...")
+
+            var claimedRow: C2BTransactionResponse? = null
+            var claimedOnC2bApi = false
+
+            if (!isIsolatedTenant) {
+                val c2bUpdate = mapOf<String, Any?>(
+                    "is_linked" to true,
+                    "linked_at" to nowIso
+                )
+                val c2bRows = c2bApi.linkC2BTransaction(
+                    transactionId = "eq.$transactionId",
+                    isLinkedFilter = "eq.false",
+                    updateData = c2bUpdate
+                )
+                if (c2bRows.isEmpty()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("⛔ This M-Pesa payment was already linked by another attendant! Refreshing queue.")
+                    )
+                }
+                claimedRow = c2bRows.first()
+                claimedOnC2bApi = true
+            }
+
+            val modpUpdate = buildMap<String, Any?> {
+                put("is_linked", true)
+                put("linked_at", nowIso)
+                put("linked_by", linkedBy)
+            }
+            val apiRows = try {
+                api.linkC2BTransaction(
+                    transactionId = "eq.$transactionId",
+                    isLinkedFilter = "eq.false",
+                    updateData = modpUpdate
+                )
+            } catch (e: Exception) {
+                if (claimedOnC2bApi) {
+                    try {
+                        c2bApi.patchC2BTransactionUnconditional(
+                            transactionId = "eq.$transactionId",
+                            updateData = mapOf("is_linked" to false, "linked_at" to null)
+                        )
+                    } catch (_: Exception) {}
+                }
+                throw e
+            }
+
+            if (isIsolatedTenant && apiRows.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalStateException("⛔ This M-Pesa payment was already linked by another attendant! Refreshing queue.")
+                )
+            }
+
+            Result.success(apiRows.firstOrNull() ?: claimedRow ?: C2BTransactionResponse(
+                id = transactionId,
+                mpesaReceipt = "",
+                phone = null,
+                amount = 0.0,
+                transactionTime = null,
+                accountReference = null,
+                customerName = null,
+                isLinked = true,
+                linkedSaleId = null,
+                linkedAt = nowIso,
+                linkedBy = linkedBy,
+                stationId = null,
+                createdAt = null
+            ))
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Atomic C2B claim failed: ${e.message}")
+            Result.failure(Exception(friendlyNetworkError(e), e))
+        }
+    }
+
+    /**
+     * Compensating release when a downstream sale write fails after claiming a C2B payment.
+     */
+    suspend fun releaseC2BClaim(transactionId: Int) = withContext(Dispatchers.IO) {
+        val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
+        val releasePayload = mapOf<String, Any?>(
+            "is_linked" to false,
+            "linked_at" to null,
+            "linked_by" to null,
+            "linked_sale_id" to null
+        )
+        if (!isIsolatedTenant) {
+            runCatching {
+                c2bApi.patchC2BTransactionUnconditional(
+                    transactionId = "eq.$transactionId",
+                    updateData = mapOf("is_linked" to false, "linked_at" to null)
+                )
+            }
+        }
+        runCatching {
+            api.patchC2BTransactionUnconditional(
+                transactionId = "eq.$transactionId",
+                updateData = releasePayload
+            )
+        }
+        Log.w(TAG, "↩️ Released C2B claim #$transactionId after downstream save failure")
+    }
+
+    /**
+     * Attach newly inserted fuel sale_id onto an already-claimed C2B row.
+     */
+    suspend fun attachSaleIdToClaimedC2B(transactionId: Int, saleId: Int?) = withContext(Dispatchers.IO) {
+        if (saleId == null) return@withContext
+        runCatching {
+            api.patchC2BTransactionUnconditional(
+                transactionId = "eq.$transactionId",
+                updateData = mapOf("linked_sale_id" to saleId)
+            )
+        }
+    }
+
+    /**
+     * Legacy-compatible helper: attempts atomic conditional claim and attaches optional saleId.
      */
     private suspend fun markC2BTransactionLinked(
         transactionId: Int,
         saleId: Int?,
         linkedBy: Int
     ): Result<C2BTransactionResponse> = withContext(Dispatchers.IO) {
-        try {
-            val nowIso = java.time.Instant.now().toString()
-            val isIsolatedTenant = preferencesManager.getDbSchemaSync() != "public"
-            Log.d(TAG, "Linking C2B transaction $transactionId (fuelSaleId=$saleId, schema=${preferencesManager.getDbSchemaSync()})...")
-            // 1. Mark linked on live Daraja host (c2bApi) ONLY on default public schema
-            val c2bUpdate = mapOf<String, Any?>(
-                "is_linked" to true,
-                "linked_at" to nowIso
-            )
-            val c2bResult = if (isIsolatedTenant) {
-                emptyList()
-            } else {
-                try {
-                    c2bApi.linkC2BTransaction("eq.$transactionId", c2bUpdate)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Error linking on c2bApi: ${e.message}")
-                    emptyList()
-                }
-            }
-            // 2. Also mark linked on main project (modp)
-            val modpUpdate = buildMap<String, Any?> {
-                put("is_linked", true)
-                put("linked_at", nowIso)
-                put("linked_by", linkedBy)
-                if (saleId != null) put("linked_sale_id", saleId)
-            }
-            val apiResult = try {
-                api.linkC2BTransaction("eq.$transactionId", modpUpdate)
-            } catch (e: Exception) {
-                emptyList()
-            }
-            val res = if (c2bResult.isNotEmpty()) c2bResult else apiResult
-            if (res.isNotEmpty()) {
-                Result.success(res.first())
-            } else {
-                Result.success(
-                    C2BTransactionResponse(
-                        id = transactionId,
-                        mpesaReceipt = "",
-                        phone = null,
-                        amount = 0.0,
-                        transactionTime = null,
-                        accountReference = null,
-                        customerName = null,
-                        isLinked = true,
-                        linkedSaleId = saleId,
-                        linkedAt = nowIso,
-                        linkedBy = linkedBy,
-                        stationId = null,
-                        createdAt = null
-                    )
-                )
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error linking C2B transaction: ${e.message}")
-            Result.failure(e)
+        val claimed = atomicClaimC2BTransaction(transactionId, linkedBy)
+        if (claimed.isSuccess && saleId != null) {
+            attachSaleIdToClaimedC2B(transactionId, saleId)
         }
+        claimed
     }
 
     /**
@@ -3813,74 +4091,80 @@ class SupabaseApiService @Inject constructor(
                 liveById[lubId] = live
             }
 
+            var claimedC2b = false
+            if (c2bTransaction != null && markC2BLinked) {
+                val claimRes = atomicClaimC2BTransaction(c2bTransaction.id, attendantId)
+                if (claimRes.isFailure) {
+                    return@withContext Result.failure(
+                        claimRes.exceptionOrNull() ?: Exception("M-Pesa payment already linked by another attendant")
+                    )
+                }
+                claimedC2b = true
+            }
+
             var firstSaleId: Int? = null
             val nowIso = java.time.Instant.now().toString()
 
-            // 2. Insert each lubricant_sales row (M-Pesa and/or Cash split balance)
-            for (line in lines) {
-                val live = liveById[line.lubricant.lubricantId] ?: line.lubricant
-                val rowMethod = (line.paymentMethod ?: paymentMethod).lowercase()
-                val rowReceipt = if (line.paymentMethod != null) {
-                    line.mpesaReceipt
-                } else {
-                    c2bTransaction?.mpesaReceipt
-                }
-                val saleMap = mutableMapOf<String, Any>(
-                    "lubricant_id" to live.lubricantId,
-                    "quantity" to line.quantity,
-                    "unit_price" to live.sellingPrice,
-                    "total_amount" to line.lineTotalAmount,
-                    "payment_method" to rowMethod
-                )
-                if (stationId > 0) saleMap["station_id"] = stationId
-                if (attendantId > 0) saleMap["attendant_id"] = attendantId
-                if (!rowReceipt.isNullOrBlank() && rowMethod == "mpesa") {
-                    saleMap["mpesa_receipt"] = rowReceipt
-                }
-
-                val createdList = api.createLubricantSale(saleMap)
-                val createdSale = createdList.firstOrNull()
-                    ?: throw Exception("Database returned empty response on ${live.lubricantName}")
-                if (firstSaleId == null) {
-                    firstSaleId = createdSale.saleId ?: createdSale.id
-                }
-            }
-
-            // 3. Decrement lubricants.stock_quantity once per unique SKU
-            val updatedStocks = mutableMapOf<Int, Int>()
-            for ((lubId, deductUnits) in totalDeductByLubId) {
-                val live = liveById[lubId] ?: continue
-                if (deductUnits <= 0) {
-                    updatedStocks[lubId] = live.stockQuantity
-                    continue
-                }
-                val newStock = maxOf(0, live.stockQuantity - deductUnits)
-                api.updateLubricant(
-                    lubricantId = "eq.$lubId",
-                    updateData = mapOf(
-                        "stock_quantity" to newStock,
-                        "updated_at" to nowIso
+            try {
+                // 2. Insert each lubricant_sales row (M-Pesa and/or Cash split balance)
+                for (line in lines) {
+                    val live = liveById[line.lubricant.lubricantId] ?: line.lubricant
+                    val rowMethod = (line.paymentMethod ?: paymentMethod).lowercase()
+                    val rowReceipt = if (line.paymentMethod != null) {
+                        line.mpesaReceipt
+                    } else {
+                        c2bTransaction?.mpesaReceipt
+                    }
+                    val saleMap = mutableMapOf<String, Any>(
+                        "lubricant_id" to live.lubricantId,
+                        "quantity" to line.quantity,
+                        "unit_price" to live.sellingPrice,
+                        "total_amount" to line.lineTotalAmount,
+                        "payment_method" to rowMethod
                     )
-                )
-                updatedStocks[lubId] = newStock
-            }
+                    if (stationId > 0) saleMap["station_id"] = stationId
+                    if (attendantId > 0) saleMap["attendant_id"] = attendantId
+                    if (!rowReceipt.isNullOrBlank() && (rowMethod == "mpesa" || rowMethod == "credit")) {
+                        saleMap["mpesa_receipt"] = rowReceipt
+                    }
 
-            // 4. Mark C2B transaction linked once after sale lines & stock deduction succeed
-            if (c2bTransaction != null && markC2BLinked) {
-                val linkResult = markC2BTransactionLinked(
-                    transactionId = c2bTransaction.id,
-                    saleId = null,
-                    linkedBy = attendantId
-                )
-                if (linkResult.isFailure) {
-                    Log.w(TAG, "Lube cart saved, but C2B mark-linked returned warning: ${linkResult.exceptionOrNull()?.message}")
+                    val createdList = api.createLubricantSale(saleMap)
+                    val createdSale = createdList.firstOrNull()
+                        ?: throw Exception("Database returned empty response on ${live.lubricantName}")
+                    if (firstSaleId == null) {
+                        firstSaleId = createdSale.saleId ?: createdSale.id
+                    }
                 }
-            }
 
-            Result.success(LubricantBatchSaleOutcome(firstSaleId = firstSaleId, updatedStockByLubricantId = updatedStocks))
+                // 3. Decrement lubricants.stock_quantity once per unique SKU
+                val updatedStocks = mutableMapOf<Int, Int>()
+                for ((lubId, deductUnits) in totalDeductByLubId) {
+                    val live = liveById[lubId] ?: continue
+                    if (deductUnits <= 0) {
+                        updatedStocks[lubId] = live.stockQuantity
+                        continue
+                    }
+                    val newStock = maxOf(0, live.stockQuantity - deductUnits)
+                    api.updateLubricant(
+                        lubricantId = "eq.$lubId",
+                        updateData = mapOf(
+                            "stock_quantity" to newStock,
+                            "updated_at" to nowIso
+                        )
+                    )
+                    updatedStocks[lubId] = newStock
+                }
+
+                Result.success(LubricantBatchSaleOutcome(firstSaleId = firstSaleId, updatedStockByLubricantId = updatedStocks))
+            } catch (e: Exception) {
+                if (claimedC2b && firstSaleId == null && c2bTransaction != null) {
+                    releaseC2BClaim(c2bTransaction.id)
+                }
+                throw e
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error recording lubricant cart sale: ${e.message}")
-            Result.failure(e)
+            Result.failure(Exception(friendlyNetworkError(e), e))
         }
     }
 
@@ -3919,17 +4203,28 @@ class SupabaseApiService @Inject constructor(
     }
 
     /**
-     * Create a sale and link it to a C2B transaction in one operation
+     * Create a sale and atomically claim/link the C2B transaction BEFORE writing to `sales`.
+     * Prevents concurrent duplicate linking across two phones and releases the claim on failure.
      */
     suspend fun createSaleWithC2BPayment(
         request: CreateSaleRequest,
         c2bTransaction: C2BTransactionResponse,
         linkedBy: Int
     ): Result<SaleResponse> = withContext(Dispatchers.IO) {
+        var claimed = false
         try {
-            Log.d(TAG, "💳 Creating sale with C2B payment: ${c2bTransaction.mpesaReceipt}")
-            
-            // Create the sale with M-Pesa receipt
+            Log.d(TAG, "💳 Atomic C2B sale claim+insert: ${c2bTransaction.mpesaReceipt}")
+
+            // 1. Atomic conditional claim BEFORE inserting sale row
+            val claimRes = atomicClaimC2BTransaction(c2bTransaction.id, linkedBy)
+            if (claimRes.isFailure) {
+                return@withContext Result.failure(
+                    claimRes.exceptionOrNull() ?: Exception("M-Pesa payment already linked by another attendant")
+                )
+            }
+            claimed = true
+
+            // 2. Insert sale row with M-Pesa receipt
             val saleRequest = request.copy(
                 transactionStatus = "M-PESA",
                 mpesaReceiptNumber = c2bTransaction.mpesaReceipt,
@@ -3938,25 +4233,29 @@ class SupabaseApiService @Inject constructor(
                 customerMobileNo = c2bTransaction.phone ?: "C2B",
                 paymentMethod = "mpesa"
             )
-            
+
             val saleResult = createSale(saleRequest)
             if (saleResult.isFailure) {
-                return@withContext Result.failure(saleResult.exceptionOrNull() ?: Exception("Failed to create sale"))
+                releaseC2BClaim(c2bTransaction.id)
+                claimed = false
+                return@withContext Result.failure(
+                    saleResult.exceptionOrNull() ?: Exception("Failed to create sale")
+                )
             }
-            
+
             val sale = saleResult.getOrThrow()
-            
-            // Link the C2B transaction to the sale
-            val linkResult = linkC2BTransactionToSale(c2bTransaction.id, sale.saleId, linkedBy)
-            if (linkResult.isFailure) {
-                Log.w(TAG, "⚠️ Sale created but failed to link C2B transaction")
-            }
-            
-            Log.d(TAG, "✅ Sale created and C2B transaction linked: ${sale.saleIdNo}")
+
+            // 3. Attach sale_id back onto claimed C2B record
+            attachSaleIdToClaimedC2B(c2bTransaction.id, sale.saleId)
+
+            Log.d(TAG, "✅ Atomic C2B sale committed & linked: ${sale.saleIdNo} (C2B#${c2bTransaction.id})")
             Result.success(sale)
         } catch (e: Exception) {
+            if (claimed) {
+                releaseC2BClaim(c2bTransaction.id)
+            }
             Log.e(TAG, "❌ Error creating sale with C2B payment: ${e.message}")
-            Result.failure(e)
+            Result.failure(Exception(friendlyNetworkError(e), e))
         }
     }
 
@@ -4017,77 +4316,84 @@ class SupabaseApiService @Inject constructor(
                 liveById[gasId] = live
             }
 
+            var claimedC2b = false
+            if (c2bTransaction != null && markC2BLinked) {
+                val claimRes = atomicClaimC2BTransaction(c2bTransaction.id, attendantId)
+                if (claimRes.isFailure) {
+                    return@withContext Result.failure(
+                        claimRes.exceptionOrNull() ?: Exception("M-Pesa payment already linked by another attendant")
+                    )
+                }
+                claimedC2b = true
+            }
+
             var firstSaleId: Int? = null
             val nowIso = java.time.Instant.now().toString()
 
-            for (line in lines) {
-                val live = liveById[line.gas.gasId] ?: line.gas
-                val rowMethod = (line.paymentMethod ?: paymentMethod).lowercase()
-                val rowReceipt = if (line.paymentMethod != null) {
-                    line.mpesaReceipt
-                } else {
-                    c2bTransaction?.mpesaReceipt
-                }
-                val saleMap = mutableMapOf<String, Any>(
-                    "gas_id" to live.gasId,
-                    "quantity" to line.quantity,
-                    "unit_price" to live.sellingPrice,
-                    "total_amount" to line.lineTotalAmount,
-                    "payment_method" to rowMethod
-                )
-                if (stationId > 0) saleMap["station_id"] = stationId
-                if (attendantId > 0) saleMap["attendant_id"] = attendantId
-                if (!rowReceipt.isNullOrBlank() && rowMethod == "mpesa") {
-                    saleMap["mpesa_receipt"] = rowReceipt
-                }
-
-                val createdList = api.createGasSale(saleMap)
-                val createdSale = createdList.firstOrNull()
-                    ?: throw Exception("Database returned empty response on ${live.gasName}")
-                if (firstSaleId == null) {
-                    firstSaleId = createdSale.saleId ?: createdSale.id
-                }
-            }
-
-            val updatedStocks = mutableMapOf<Int, Int>()
-            for ((gasId, deductUnits) in totalDeductByGasId) {
-                val live = liveById[gasId] ?: continue
-                if (deductUnits <= 0) {
-                    updatedStocks[gasId] = live.stockQuantity
-                    continue
-                }
-                val newStock = maxOf(0, live.stockQuantity - deductUnits)
-                val newEmpties = if (live.saleType.equals("refill", ignoreCase = true)) {
-                    live.emptyCylinders + deductUnits
-                } else {
-                    live.emptyCylinders
-                }
-                api.updateGas(
-                    gasId = "eq.$gasId",
-                    updateData = mapOf(
-                        "stock_quantity" to newStock,
-                        "empty_cylinders" to newEmpties,
-                        "updated_at" to nowIso
+            try {
+                for (line in lines) {
+                    val live = liveById[line.gas.gasId] ?: line.gas
+                    val rowMethod = (line.paymentMethod ?: paymentMethod).lowercase()
+                    val rowReceipt = if (line.paymentMethod != null) {
+                        line.mpesaReceipt
+                    } else {
+                        c2bTransaction?.mpesaReceipt
+                    }
+                    val saleMap = mutableMapOf<String, Any>(
+                        "gas_id" to live.gasId,
+                        "quantity" to line.quantity,
+                        "unit_price" to live.sellingPrice,
+                        "total_amount" to line.lineTotalAmount,
+                        "payment_method" to rowMethod
                     )
-                )
-                updatedStocks[gasId] = newStock
-            }
+                    if (stationId > 0) saleMap["station_id"] = stationId
+                    if (attendantId > 0) saleMap["attendant_id"] = attendantId
+                    if (!rowReceipt.isNullOrBlank() && (rowMethod == "mpesa" || rowMethod == "credit")) {
+                        saleMap["mpesa_receipt"] = rowReceipt
+                    }
 
-            if (c2bTransaction != null && markC2BLinked) {
-                val linkResult = markC2BTransactionLinked(
-                    transactionId = c2bTransaction.id,
-                    saleId = null,
-                    linkedBy = attendantId
-                )
-                if (linkResult.isFailure) {
-                    Log.w(TAG, "Gas cart saved, but C2B mark-linked returned warning: ${linkResult.exceptionOrNull()?.message}")
+                    val createdList = api.createGasSale(saleMap)
+                    val createdSale = createdList.firstOrNull()
+                        ?: throw Exception("Database returned empty response on ${live.gasName}")
+                    if (firstSaleId == null) {
+                        firstSaleId = createdSale.saleId ?: createdSale.id
+                    }
                 }
-            }
 
-            Result.success(GasBatchSaleOutcome(firstSaleId = firstSaleId, updatedStockByGasId = updatedStocks))
+                val updatedStocks = mutableMapOf<Int, Int>()
+                for ((gasId, deductUnits) in totalDeductByGasId) {
+                    val live = liveById[gasId] ?: continue
+                    if (deductUnits <= 0) {
+                        updatedStocks[gasId] = live.stockQuantity
+                        continue
+                    }
+                    val newStock = maxOf(0, live.stockQuantity - deductUnits)
+                    val newEmpties = if (live.saleType.equals("refill", ignoreCase = true)) {
+                        live.emptyCylinders + deductUnits
+                    } else {
+                        live.emptyCylinders
+                    }
+                    api.updateGas(
+                        gasId = "eq.$gasId",
+                        updateData = mapOf(
+                            "stock_quantity" to newStock,
+                            "empty_cylinders" to newEmpties,
+                            "updated_at" to nowIso
+                        )
+                    )
+                    updatedStocks[gasId] = newStock
+                }
+
+                Result.success(GasBatchSaleOutcome(firstSaleId = firstSaleId, updatedStockByGasId = updatedStocks))
+            } catch (e: Exception) {
+                if (claimedC2b && firstSaleId == null && c2bTransaction != null) {
+                    releaseC2BClaim(c2bTransaction.id)
+                }
+                throw e
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error recording gas cart sale: ${e.message}")
-            Result.failure(e)
+            Result.failure(Exception(friendlyNetworkError(e), e))
         }
     }
 

@@ -33,18 +33,8 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/**
- * Hardcoded Superuser Credentials for License Generation
- * This user can bypass license check and generate licenses
- */
-object SuperUserCredentials {
-    const val USERNAME = "superuser"
-    const val PASSWORD = "@jiM43K450"
-
-    fun validate(username: String, password: String): Boolean {
-        return username.trim().lowercase() == USERNAME.lowercase() && password == PASSWORD
-    }
-}
+// Hardcoded backdoor SuperUser credentials removed for APK binary security.
+// License administrator sign-in now authenticates against live Supabase Super Admin accounts.
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -129,14 +119,19 @@ class MainActivity : ComponentActivity() {
                                         isLicenseValid = licenseManager.isLicenseValid()
                                     }
                                 },
-                                // Only show SuperUser login on Admin app flavor
-                                onSuperUserLogin = { username, password ->
-                                    if (SuperUserCredentials.validate(username, password)) {
-                                        isSuperUserLoggedIn = true
-                                        true
-                                    } else {
-                                        false
+                                // License administrator login verified against live DB — strictly disabled on Client APK
+                                onSuperUserLogin = if (!BuildConfig.IS_CLIENT_APP) {
+                                    { username, password ->
+                                        val authRes = supabaseApiService.authenticateLicenseAdmin(username, password)
+                                        if (authRes.isSuccess) {
+                                            isSuperUserLoggedIn = true
+                                            null
+                                        } else {
+                                            authRes.exceptionOrNull()?.message ?: "Invalid Super Admin credentials."
+                                        }
                                     }
+                                } else {
+                                    null
                                 }
                             )
                         }

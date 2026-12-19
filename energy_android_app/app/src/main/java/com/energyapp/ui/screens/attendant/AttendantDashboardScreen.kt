@@ -138,7 +138,9 @@ fun AttendantDashboardScreen(
                         pumps = uiState.pumps,
                         activeShifts = uiState.activeShifts,
                         shiftLabel = if (isDayShift) "Day Shift" else "Night Shift",
-                        currentTime = currentTime
+                        currentTime = currentTime,
+                        onOpenShiftClick = { viewModel.showStartShiftDialog() },
+                        onCloseShiftClick = { shift -> viewModel.showCloseShiftDialogForPump(shift) }
                     )
 
                     // 2. Quick POS Launcher Cards (Fuel, Lubricants & LPG Gases with Curved Wave & 3D Artwork)
@@ -443,6 +445,43 @@ fun AttendantDashboardScreen(
                         )
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AlphaPlusToolCard(
+                            title = "58mm X-Report",
+                            subtitle = if (uiState.printer.isPrintingReceipt) "Printing P58E..." else "Print live shift audit",
+                            badge = "PRINT",
+                            icon = Icons.Rounded.Print,
+                            accentColor = Color(0xFF0F766E),
+                            iconBg = Color(0xFFF0FDFA),
+                            onClick = {
+                                if (!uiState.printer.isPrintingReceipt) {
+                                    viewModel.printShiftXReport58mm(fullName)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AlphaPlusToolCard(
+                            title = "P58E Printer",
+                            subtitle = uiState.printer.savedPrinterName ?: "Tap to select printer",
+                            badge = "BT",
+                            icon = Icons.Rounded.Bluetooth,
+                            accentColor = Color(0xFF0369A1),
+                            iconBg = Color(0xFFF0F9FF),
+                            onClick = { viewModel.openPrinterPicker() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    PrinterStatusBanner(
+                        message = uiState.printer.statusMessage,
+                        isError = uiState.printer.statusIsError,
+                        onDismiss = viewModel::dismissPrinterStatus,
+                        onOpenPrinterPicker = viewModel::openPrinterPicker
+                    )
+
                     // 5. Sleek Compact EPRA Status Strip
                     AlphaPlusComplianceStrip(
                         pumpsCount = uiState.pumps.size,
@@ -460,6 +499,136 @@ fun AttendantDashboardScreen(
                 )
             }
         }
+
+        // Native Executive Start Shift Dialog (supports multi-pump dual-nozzle opening)
+        if (uiState.showStartShiftDialog) {
+            val openNow = remember { Calendar.getInstance() }
+            Dialog(
+                onDismissRequest = { viewModel.hideStartShiftDialog() },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFFF3F8FF)
+                ) {
+                    ExecutiveStartShiftScreenContent(
+                        pumps = uiState.availablePumpsForNewShift,
+                        shifts = uiState.shifts,
+                        selectedPumpId = uiState.selectedPumpId,
+                        selectedShiftId = uiState.selectedShiftId,
+                        openingReading = uiState.openingReading,
+                        openingNozzle1Reading = uiState.openingNozzle1Reading,
+                        openingNozzle2Reading = uiState.openingNozzle2Reading,
+                        assignNozzleA = uiState.assignNozzleA,
+                        assignNozzleB = uiState.assignNozzleB,
+                        openingSalesReading = uiState.openingSalesReading,
+                        openingDipReading = uiState.openingDipReading,
+                        openingCashFloat = uiState.openingCashFloat,
+                        fuelPricePerLiter = uiState.fuelPricePerLiter,
+                        openingAuditNote = uiState.openingAuditNote,
+                        baseline = uiState.baseline,
+                        isLoadingBaseline = uiState.isLoadingBaseline,
+                        customHour = uiState.customOpeningHour.takeIf { it >= 0 }
+                            ?: openNow.get(Calendar.HOUR_OF_DAY),
+                        customMinute = uiState.customOpeningMinute.takeIf { it >= 0 }
+                            ?: openNow.get(Calendar.MINUTE),
+                        isLoading = uiState.isShiftLoading,
+                        errorMessage = uiState.error,
+                        onPumpSelected = viewModel::updateSelectedPump,
+                        onShiftSelected = viewModel::updateSelectedShift,
+                        onReadingChanged = viewModel::updateOpeningReading,
+                        onNozzle1ReadingChanged = viewModel::updateOpeningNozzle1Reading,
+                        onNozzle2ReadingChanged = viewModel::updateOpeningNozzle2Reading,
+                        onToggleNozzleA = { viewModel.toggleAssignNozzle("A") },
+                        onToggleNozzleB = { viewModel.toggleAssignNozzle("B") },
+                        onSalesReadingChanged = viewModel::updateOpeningSalesReading,
+                        onDipReadingChanged = viewModel::updateOpeningDipReading,
+                        onCashFloatChanged = viewModel::updateOpeningCashFloat,
+                        onAuditNoteChanged = viewModel::updateOpeningAuditNote,
+                        onSyncPhysicalToAuto = viewModel::syncPhysicalToAuto,
+                        onTimeChanged = viewModel::updateCustomOpeningTime,
+                        onStart = viewModel::startShift,
+                        onDismiss = viewModel::hideStartShiftDialog
+                    )
+                }
+            }
+        }
+
+        // Native Executive Close Shift Dialog (per pump shift with auto baseline & reconciliation)
+        val shiftToClose = uiState.selectedPumpShiftToClose
+        if (uiState.showCloseShiftDialog && shiftToClose != null) {
+            val closeNow = remember { Calendar.getInstance() }
+            val pumpNameToClose = uiState.pumps.find { it.pumpId == shiftToClose.pumpId }?.pumpName
+                ?: "Pump ${shiftToClose.pumpId}"
+            Dialog(
+                onDismissRequest = { viewModel.hideCloseShiftDialog() },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFFF3F8FF)
+                ) {
+                    ExecutiveCloseShiftScreenContent(
+                        activeShift = shiftToClose,
+                        pumpName = pumpNameToClose,
+                        closingReading = uiState.closingReading,
+                        closingNozzle1Reading = uiState.closingNozzle1Reading,
+                        closingNozzle2Reading = uiState.closingNozzle2Reading,
+                        closingSalesReading = uiState.closingSalesReading,
+                        closingDipReading = uiState.closingDipReading,
+                        closingCashFloat = uiState.closingCashFloat,
+                        closeAuditNote = uiState.closeAuditNote,
+                        closeBaseline = uiState.closeBaseline,
+                        totalSalesAmount = uiState.totalSalesAmount,
+                        amountReceived = uiState.amountReceived,
+                        shiftExpenses = uiState.shiftExpenses,
+                        customHour = uiState.customClosingHour.takeIf { it >= 0 }
+                            ?: closeNow.get(Calendar.HOUR_OF_DAY),
+                        customMinute = uiState.customClosingMinute.takeIf { it >= 0 }
+                            ?: closeNow.get(Calendar.MINUTE),
+                        mpesaSales = uiState.shiftMpesaSales,
+                        creditSales = uiState.shiftCreditSales,
+                        cashSales = uiState.shiftCashSales,
+                        closingRttLiters = uiState.closingRttLiters,
+                        onClosingRttLitersChanged = viewModel::updateClosingRttLiters,
+                        isLoadingSales = uiState.isLoadingShiftSales,
+                        isLoading = uiState.isShiftLoading,
+                        errorMessage = uiState.error,
+                        onClosingReadingChanged = viewModel::updateClosingReading,
+                        onClosingNozzle1Changed = viewModel::updateClosingNozzle1Reading,
+                        onClosingNozzle2Changed = viewModel::updateClosingNozzle2Reading,
+                        onClosingSalesReadingChanged = viewModel::updateClosingSalesReading,
+                        onClosingDipReadingChanged = viewModel::updateClosingDipReading,
+                        onClosingCashFloatChanged = viewModel::updateClosingCashFloat,
+                        onAuditNoteChanged = viewModel::updateCloseAuditNote,
+                        onSyncPhysicalToExpected = viewModel::syncClosePhysicalToExpected,
+                        onTotalSalesChanged = viewModel::updateTotalSalesAmount,
+                        onAmountReceivedChanged = viewModel::updateAmountReceived,
+                        onExpensesChanged = viewModel::updateShiftExpenses,
+                        onTimeChanged = viewModel::updateCustomClosingTime,
+                        onClose = viewModel::closeShift,
+                        onDismiss = viewModel::hideCloseShiftDialog
+                    )
+                }
+            }
+        }
+
+        P58EPrinterDialogHost(
+            printerState = uiState.printer,
+            requiredPermissions = viewModel.requiredBluetoothPermissions(),
+            onPermissionResult = viewModel::onBluetoothPermissionResult,
+            onSelectPrinter = viewModel::selectPrinterAndPrintXReport,
+            onRefresh = viewModel::refreshPairedPrinters,
+            onTestPrint = viewModel::testPrintP58E,
+            onClearSaved = viewModel::clearSavedPrinter,
+            onDismiss = viewModel::closePrinterPicker
+        )
     }
 }
 
@@ -668,8 +837,12 @@ private fun AlphaPlusStationTelemetryStrip(
     pumps: List<PumpResponse>,
     activeShifts: List<PumpShiftResponse>,
     shiftLabel: String,
-    currentTime: String
+    currentTime: String,
+    onOpenShiftClick: () -> Unit,
+    onCloseShiftClick: (PumpShiftResponse) -> Unit
 ) {
+    val activePumpIds = activeShifts.map { it.pumpId }.toSet()
+    val hasAvailablePumpToOpen = pumps.any { it.pumpId !in activePumpIds }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -714,53 +887,89 @@ private fun AlphaPlusStationTelemetryStrip(
                     )
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFFECFDF5),
-                    border = BorderStroke(1.dp, Color(0xFF86EFAC))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (activeShifts.isNotEmpty()) "${activeShifts.size} Active" else "${pumps.size} Ready",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF15803D),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                    )
+                    if (hasAvailablePumpToOpen) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFEFF6FF),
+                            border = BorderStroke(1.dp, Color(0xFF93C5FD)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onOpenShiftClick() }
+                        ) {
+                            Text(
+                                text = "+ Open Shift",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF1D4ED8),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFFECFDF5),
+                        border = BorderStroke(1.dp, Color(0xFF86EFAC))
+                    ) {
+                        Text(
+                            text = if (activeShifts.isNotEmpty()) "${activeShifts.size} Active" else "${pumps.size} Ready",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF15803D),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
 
             if (activeShifts.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    activeShifts.take(3).forEach { shift ->
-                        val pumpName = pumps.find { it.pumpId == shift.pumpId }?.pumpName ?: "Pump ${shift.pumpId}"
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFF3F8FF),
-                            border = BorderStroke(0.9.dp, Color(0xFFBFDBFE)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                activeShifts.chunked(2).forEach { rowShifts ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowShifts.forEach { shift ->
+                            val pumpName = pumps.find { it.pumpId == shift.pumpId }?.pumpName ?: "Pump ${shift.pumpId}"
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFF3F8FF),
+                                border = BorderStroke(0.9.dp, Color(0xFFBFDBFE)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onCloseShiftClick(shift) }
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .background(Color(0xFF16A34A), CircleShape)
-                                )
-                                Text(
-                                    text = "$pumpName A&B • ${String.format("%,.0f", shift.openingReading)} L",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF0A224E),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .background(Color(0xFF16A34A), CircleShape)
+                                    )
+                                    Text(
+                                        text = "$pumpName • ${String.format("%,.0f", shift.openingReading)} L • Close",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF0A224E),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
+                        }
+                        if (rowShifts.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

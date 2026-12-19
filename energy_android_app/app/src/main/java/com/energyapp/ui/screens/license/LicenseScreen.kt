@@ -54,7 +54,7 @@ import java.util.*
 fun LicenseActivationScreen(
     licenseManager: LicenseManager,
     onLicenseActivated: () -> Unit,
-    onSuperUserLogin: ((String, String) -> Boolean)? = null
+    onSuperUserLogin: (suspend (String, String) -> String?)? = null
 ) {
     var licenseKey by remember { mutableStateOf("") }
     var isActivating by remember { mutableStateOf(false) }
@@ -567,7 +567,7 @@ fun LicenseActivationScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SuperUserLoginForm(
-    onLogin: (String, String) -> Boolean,
+    onLogin: suspend (String, String) -> String?,
     error: String?,
     onErrorChange: (String?) -> Unit
 ) {
@@ -575,6 +575,7 @@ fun SuperUserLoginForm(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         HorizontalDivider(color = CardBorder)
@@ -647,11 +648,14 @@ fun SuperUserLoginForm(
 
         Button(
             onClick = {
-                isLoading = true
-                val success = onLogin(username, password)
-                isLoading = false
-                if (!success) {
-                    onErrorChange("Invalid credentials. Access denied.")
+                scope.launch {
+                    isLoading = true
+                    onErrorChange(null)
+                    val err = onLogin(username.trim(), password)
+                    isLoading = false
+                    if (err != null) {
+                        onErrorChange(err)
+                    }
                 }
             },
             enabled = username.isNotBlank() && password.isNotBlank() && !isLoading,

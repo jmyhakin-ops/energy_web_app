@@ -18,6 +18,7 @@ import com.energyapp.ui.screens.attendant.SalesScreen
 import com.energyapp.ui.screens.attendant.SalesViewModel
 import com.energyapp.ui.screens.login.LoginScreen
 import com.energyapp.ui.screens.login.LoginViewModel
+import com.energyapp.ui.screens.login.RolePermissions
 import com.energyapp.ui.screens.PumpAttendantsScreen
 import com.energyapp.ui.screens.settings.SettingsScreen
 import com.energyapp.ui.screens.settings.SettingsViewModel
@@ -32,6 +33,55 @@ import com.energyapp.util.PreferencesManager
 import kotlinx.coroutines.launch
 
 @Composable
+private fun RequireAuthorizedRoute(
+    isLoggedIn: Boolean?,
+    roleName: String?,
+    userPermissions: Set<String>,
+    requireAdmin: Boolean = false,
+    requireSuperAdmin: Boolean = false,
+    navController: NavHostController,
+    content: @Composable () -> Unit
+) {
+    // Wait until DataStore session state loads before redirecting
+    if (isLoggedIn == null) return
+
+    if (!isLoggedIn) {
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            navController.navigate(Screen.Login.route) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+        return
+    }
+
+    val normalizedRole = roleName?.trim()?.lowercase().orEmpty()
+    val hasDashboardAccess = RolePermissions.canViewDashboard(roleName) ||
+        userPermissions.contains("view_dashboard")
+    val isSuperAdminRole = normalizedRole.contains("super") ||
+        normalizedRole == "director" ||
+        normalizedRole == "admin"
+
+    val authorized = when {
+        requireSuperAdmin -> isSuperAdminRole && (!com.energyapp.BuildConfig.IS_CLIENT_APP || normalizedRole.contains("super"))
+        requireAdmin -> hasDashboardAccess
+        else -> true
+    }
+
+    if (!authorized) {
+        androidx.compose.runtime.LaunchedEffect(roleName, userPermissions) {
+            val fallbackRoute = if (hasDashboardAccess) Screen.AdminDashboard.route else Screen.AttendantDashboard.route
+            navController.navigate(fallbackRoute) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+        return
+    }
+
+    content()
+}
+
+@Composable
 fun NavGraph(
     navController: NavHostController,
     preferencesManager: PreferencesManager,
@@ -39,11 +89,13 @@ fun NavGraph(
     pendingNavigationRoute: String? = null,
     onPendingNavigationConsumed: () -> Unit = {}
 ) {
-    val isLoggedIn by preferencesManager.isLoggedIn.collectAsState(initial = false)
+    val isLoggedIn by preferencesManager.isLoggedIn.collectAsState(initial = null)
+    val currentRoleName by preferencesManager.roleName.collectAsState(initial = null)
+    val currentUserPermissions by preferencesManager.userPermissions.collectAsState(initial = emptySet())
     val context = androidx.compose.ui.platform.LocalContext.current
 
     androidx.compose.runtime.LaunchedEffect(pendingNavigationRoute, isLoggedIn) {
-        if (!pendingNavigationRoute.isNullOrBlank() && isLoggedIn) {
+        if (!pendingNavigationRoute.isNullOrBlank() && isLoggedIn == true) {
             val currentRoute = navController.currentBackStackEntry?.destination?.route
             if (currentRoute != pendingNavigationRoute) {
                 navController.navigate(pendingNavigationRoute) {
@@ -82,80 +134,88 @@ fun NavGraph(
         }
 
         composable(Screen.AdminDashboard.route) {
-            val fullName by preferencesManager.fullName.collectAsState(initial = "Admin")
-            val roleName by preferencesManager.roleName.collectAsState(initial = null)
-            val viewModel: AdminDashboardViewModel = hiltViewModel()
-            
-            // Check if user is Super Admin or if it's the Admin app flavor
-            val isSuperAdmin = roleName?.lowercase() == "super admin" || !com.energyapp.BuildConfig.IS_CLIENT_APP
-            
-            AdminDashboardScreen(
-                viewModel = viewModel,
-                fullName = fullName ?: "Admin",
-                onNavigateToUserManagement = {
-                    navController.navigate(Screen.UserManagement.route)
-                },
-                onNavigateToShiftManagement = {
-                    navController.navigate(Screen.ShiftManagement.route)
-                },
-                onNavigateToReports = {
-                    navController.navigate(Screen.Reports.route)
-                },
-                onNavigateToSales = {
-                    navController.navigate(Screen.Sales.route)
-                },
-                onNavigateToPumpAttendants = {
-                    navController.navigate(Screen.PumpAttendants.route)
-                },
-                onNavigateToSettings = {
-                    navController.navigate(Screen.Settings.route)
-                },
-                onNavigateToTransactions = {
-                    navController.navigate(Screen.Transactions.route)
-                },
-                onNavigateToPumpManagement = {
-                    navController.navigate(Screen.PumpManagement.route)
-                },
-                onNavigateToShiftDefinition = {
-                    navController.navigate(Screen.ShiftDefinition.route)
-                },
-                onNavigateToAttendantManagement = {
-                    navController.navigate(Screen.AttendantManagement.route)
-                },
-                onNavigateToUserLoginManagement = {
-                    navController.navigate(Screen.UserLoginManagement.route)
-                },
-                onNavigateToLicenseManagement = {
-                    navController.navigate(Screen.LicenseManagement.route)
-                },
-                onNavigateToLicenseList = {
-                    navController.navigate(Screen.LicenseList.route)
-                },
-                onNavigateToMultiStationDashboard = {
-                    navController.navigate(Screen.MultiStationDashboard.route)
-                },
-                onNavigateToStationManagement = {
-                    navController.navigate(Screen.StationManagement.route)
-                },
-                onNavigateToExpenses = {
-                    navController.navigate(Screen.Expenses.route)
-                },
-                onNavigateToPayroll = {
-                    navController.navigate(Screen.Payroll.route)
-                },
-                onNavigateToFuelTypes = {
-                    navController.navigate(Screen.FuelTypes.route)
-                },
-                isSuperAdmin = isSuperAdmin,
-                onLogout = {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                        preferencesManager.clearUserSession()
-                        navController.navigate(Screen.Login.route) {
-                            popUpTo(0) { inclusive = true }
+            RequireAuthorizedRoute(
+                isLoggedIn = isLoggedIn,
+                roleName = currentRoleName,
+                userPermissions = currentUserPermissions,
+                requireAdmin = true,
+                navController = navController
+            ) {
+                val fullName by preferencesManager.fullName.collectAsState(initial = "Admin")
+                val roleName by preferencesManager.roleName.collectAsState(initial = null)
+                val viewModel: AdminDashboardViewModel = hiltViewModel()
+
+                // Check if user is Super Admin or Admin flavor with dashboard rights
+                val isSuperAdmin = roleName?.lowercase()?.contains("super") == true || !com.energyapp.BuildConfig.IS_CLIENT_APP
+
+                AdminDashboardScreen(
+                    viewModel = viewModel,
+                    fullName = fullName ?: "Admin",
+                    onNavigateToUserManagement = {
+                        navController.navigate(Screen.UserManagement.route)
+                    },
+                    onNavigateToShiftManagement = {
+                        navController.navigate(Screen.ShiftManagement.route)
+                    },
+                    onNavigateToReports = {
+                        navController.navigate(Screen.Reports.route)
+                    },
+                    onNavigateToSales = {
+                        navController.navigate(Screen.Sales.route)
+                    },
+                    onNavigateToPumpAttendants = {
+                        navController.navigate(Screen.PumpAttendants.route)
+                    },
+                    onNavigateToSettings = {
+                        navController.navigate(Screen.Settings.route)
+                    },
+                    onNavigateToTransactions = {
+                        navController.navigate(Screen.Transactions.route)
+                    },
+                    onNavigateToPumpManagement = {
+                        navController.navigate(Screen.PumpManagement.route)
+                    },
+                    onNavigateToShiftDefinition = {
+                        navController.navigate(Screen.ShiftDefinition.route)
+                    },
+                    onNavigateToAttendantManagement = {
+                        navController.navigate(Screen.AttendantManagement.route)
+                    },
+                    onNavigateToUserLoginManagement = {
+                        navController.navigate(Screen.UserLoginManagement.route)
+                    },
+                    onNavigateToLicenseManagement = {
+                        navController.navigate(Screen.LicenseManagement.route)
+                    },
+                    onNavigateToLicenseList = {
+                        navController.navigate(Screen.LicenseList.route)
+                    },
+                    onNavigateToMultiStationDashboard = {
+                        navController.navigate(Screen.MultiStationDashboard.route)
+                    },
+                    onNavigateToStationManagement = {
+                        navController.navigate(Screen.StationManagement.route)
+                    },
+                    onNavigateToExpenses = {
+                        navController.navigate(Screen.Expenses.route)
+                    },
+                    onNavigateToPayroll = {
+                        navController.navigate(Screen.Payroll.route)
+                    },
+                    onNavigateToFuelTypes = {
+                        navController.navigate(Screen.FuelTypes.route)
+                    },
+                    isSuperAdmin = isSuperAdmin,
+                    onLogout = {
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            preferencesManager.clearUserSession()
+                            navController.navigate(Screen.Login.route) {
+                                popUpTo(0) { inclusive = true }
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
         }
 
         composable(Screen.AttendantDashboard.route) {
@@ -277,22 +337,26 @@ fun NavGraph(
         }
 
         composable(Screen.UserManagement.route) {
-            val viewModel: UserManagementViewModel = hiltViewModel()
-            UserManagementScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(Screen.ShiftManagement.route) {
-            val userId by preferencesManager.userId.collectAsState(initial = null)
-            if (userId != null) {
-                val viewModel: ShiftManagementViewModel = hiltViewModel()
-                viewModel.setUserId(userId!!)
-                ShiftManagementScreen(
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: UserManagementViewModel = hiltViewModel()
+                UserManagementScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() }
                 )
+            }
+        }
+
+        composable(Screen.ShiftManagement.route) {
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val userId by preferencesManager.userId.collectAsState(initial = null)
+                if (userId != null) {
+                    val viewModel: ShiftManagementViewModel = hiltViewModel()
+                    viewModel.setUserId(userId!!)
+                    ShiftManagementScreen(
+                        viewModel = viewModel,
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
             }
         }
 
@@ -347,156 +411,185 @@ fun NavGraph(
         }
 
         composable(Screen.Reports.route) {
-            val viewModel: ReportsViewModel = hiltViewModel()
-            ReportsScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: ReportsViewModel = hiltViewModel()
+                ReportsScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(Screen.PumpAttendants.route) {
-            val viewModel: PumpAttendantsViewModel = hiltViewModel()
-            PumpAttendantsScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: PumpAttendantsViewModel = hiltViewModel()
+                PumpAttendantsScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(Screen.Settings.route) {
-            val viewModel: SettingsViewModel = hiltViewModel()
-            SettingsScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() },
-                onNavigateToUserRoles = {
-                    navController.navigate(Screen.UserRoles.route)
-                }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: SettingsViewModel = hiltViewModel()
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToUserRoles = {
+                        navController.navigate(Screen.UserRoles.route)
+                    }
+                )
+            }
         }
 
         composable(Screen.UserRoles.route) {
-            val viewModel: UserRolesViewModel = hiltViewModel()
-            UserRolesScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: UserRolesViewModel = hiltViewModel()
+                UserRolesScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(Screen.Transactions.route) {
-            val viewModel: TransactionsViewModel = hiltViewModel()
-            TransactionsScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: TransactionsViewModel = hiltViewModel()
+                TransactionsScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(Screen.PumpManagement.route) {
-            val viewModel: PumpManagementViewModel = hiltViewModel()
-            PumpManagementScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() },
-                onNavigate = { route -> navController.navigate(route) }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: PumpManagementViewModel = hiltViewModel()
+                PumpManagementScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigate = { route -> navController.navigate(route) }
+                )
+            }
         }
 
         composable(Screen.ShiftDefinition.route) {
-            val viewModel: ShiftDefinitionViewModel = hiltViewModel()
-            ShiftDefinitionScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: ShiftDefinitionViewModel = hiltViewModel()
+                ShiftDefinitionScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(Screen.AttendantManagement.route) {
-            val viewModel: AttendantManagementViewModel = hiltViewModel()
-            AttendantManagementScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() },
-                onNavigate = { route -> navController.navigate(route) }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: AttendantManagementViewModel = hiltViewModel()
+                AttendantManagementScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigate = { route -> navController.navigate(route) }
+                )
+            }
         }
 
         composable(Screen.UserLoginManagement.route) {
-            val viewModel: LoginManagementViewModel = hiltViewModel()
-            LoginManagementScreen(
-                viewModel = viewModel,
-                onNavigateBack = { navController.popBackStack() },
-                onNavigate = { route -> navController.navigate(route) }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: LoginManagementViewModel = hiltViewModel()
+                LoginManagementScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigate = { route -> navController.navigate(route) }
+                )
+            }
         }
 
         // Super Admin only - License Management (Generate)
         composable(Screen.LicenseManagement.route) {
-            val viewModel: LicenseViewModel = hiltViewModel()
-            LicenseManagementScreen(
-                licenseManager = viewModel.licenseManager,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireSuperAdmin = true, navController = navController) {
+                val viewModel: LicenseViewModel = hiltViewModel()
+                LicenseManagementScreen(
+                    licenseManager = viewModel.licenseManager,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         // Super Admin only - License List (View All)
         composable(Screen.LicenseList.route) {
-            val viewModel: LicenseViewModel = hiltViewModel()
-            com.energyapp.ui.screens.license.LicenseListScreen(
-                licenseManager = viewModel.licenseManager,
-                onNavigateBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireSuperAdmin = true, navController = navController) {
+                val viewModel: LicenseViewModel = hiltViewModel()
+                com.energyapp.ui.screens.license.LicenseListScreen(
+                    licenseManager = viewModel.licenseManager,
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
 
         // Super Admin only - Multi-Station Dashboard (View All Stations)
         composable(Screen.MultiStationDashboard.route) {
-            MultiStationDashboardScreen(
-                onNavigateToStation = { stationId ->
-                    // Navigate to specific station details (can be implemented later)
-                    // For now, just go back
-                },
-                onNavigateToSettings = {
-                    navController.navigate(Screen.Settings.route)
-                },
-                onLogout = {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                        preferencesManager.clearUserSession()
-                        navController.navigate(Screen.Login.route) {
-                            popUpTo(0) { inclusive = true }
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireSuperAdmin = true, navController = navController) {
+                MultiStationDashboardScreen(
+                    onNavigateToStation = { _ -> },
+                    onNavigateToSettings = {
+                        navController.navigate(Screen.Settings.route)
+                    },
+                    onLogout = {
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            preferencesManager.clearUserSession()
+                            navController.navigate(Screen.Login.route) {
+                                popUpTo(0) { inclusive = true }
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
         }
 
         // Station Management
         composable(Screen.StationManagement.route) {
-            val viewModel: StationManagementViewModel = hiltViewModel()
-            StationManagementScreen(
-                viewModel = viewModel,
-                onBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: StationManagementViewModel = hiltViewModel()
+                StationManagementScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
 
         // Expenses
         composable(Screen.Expenses.route) {
-            val viewModel: ExpensesViewModel = hiltViewModel()
-            ExpensesScreen(
-                viewModel = viewModel,
-                onBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: ExpensesViewModel = hiltViewModel()
+                ExpensesScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
 
         // Payroll
         composable(Screen.Payroll.route) {
-            val viewModel: PayrollViewModel = hiltViewModel()
-            PayrollScreen(
-                viewModel = viewModel,
-                onBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: PayrollViewModel = hiltViewModel()
+                PayrollScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
 
         // Fuel Types
         composable(Screen.FuelTypes.route) {
-            val viewModel: FuelTypesViewModel = hiltViewModel()
-            FuelTypesScreen(
-                viewModel = viewModel,
-                onBack = { navController.popBackStack() }
-            )
+            RequireAuthorizedRoute(isLoggedIn, currentRoleName, currentUserPermissions, requireAdmin = true, navController = navController) {
+                val viewModel: FuelTypesViewModel = hiltViewModel()
+                FuelTypesScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
     }
 }

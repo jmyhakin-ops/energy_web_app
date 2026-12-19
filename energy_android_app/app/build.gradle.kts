@@ -24,6 +24,27 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Centralized Supabase & M-Pesa Gateway config (overrideable via gradle/env properties)
+        val supabaseBaseUrl = (project.findProperty("ENERGY_SUPABASE_URL") as? String)
+            ?: "https://modpjabqnuhdlykmqmwk.supabase.co"
+        val supabaseAnonKey = (project.findProperty("ENERGY_SUPABASE_ANON_KEY") as? String)
+            ?: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
+        val c2bBaseUrl = (project.findProperty("ENERGY_C2B_SUPABASE_URL") as? String)
+            ?: "https://pxcdaivlvltmdifxietb.supabase.co/rest/v1/"
+        val c2bAnonKey = (project.findProperty("ENERGY_C2B_SUPABASE_ANON_KEY") as? String)
+            ?: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4Y2RhaXZsdmx0bWRpZnhpZXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3NDI3NDIsImV4cCI6MjA4MTMxODc0Mn0.s6nv24s6M83gAcW_nSKCBfcXcqJ_7owwqdObPDT7Ky0"
+        val webhookBaseUrl = (project.findProperty("ENERGY_WEBHOOK_SUPABASE_URL") as? String)
+            ?: "https://zaaaeoxfjhwsqeowbdrx.supabase.co/rest/v1/"
+        val webhookAnonKey = (project.findProperty("ENERGY_WEBHOOK_SUPABASE_ANON_KEY") as? String)
+            ?: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InphYWFlb3hmamh3c3Flb3diZHJ4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU2MTQ5MDMsImV4cCI6MjA4MTE5MDkwM30.iGrWzFOM2x7zfJzsf3SMlxV-ucIyH1EgfNMizHp35Hc"
+
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseBaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+        buildConfigField("String", "C2B_SUPABASE_URL", "\"$c2bBaseUrl\"")
+        buildConfigField("String", "C2B_SUPABASE_ANON_KEY", "\"$c2bAnonKey\"")
+        buildConfigField("String", "MPESA_WEBHOOK_URL", "\"$webhookBaseUrl\"")
+        buildConfigField("String", "MPESA_WEBHOOK_ANON_KEY", "\"$webhookAnonKey\"")
     }
 
     buildTypes {

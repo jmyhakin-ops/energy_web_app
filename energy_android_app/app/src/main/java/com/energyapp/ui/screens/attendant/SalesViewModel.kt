@@ -154,11 +154,17 @@ data class SalesUiState(
     val isLoadingC2B: Boolean = false,
     val c2bError: String? = null,
     val showOnlyTodayC2B: Boolean = true,
-    // Credit Sale fields
+    // Credit Sale fields (matches Web RecordCreditSaleModal: partial upfront + limit check + vehicle/LPO)
     val creditCustomerName: String = "",
     val showCreditDialog: Boolean = false,
     val creditCustomers: List<com.energyapp.data.remote.CreditCustomerResponse> = emptyList(),
     val selectedCreditCustomerId: Int? = null,
+    val creditPaidUpfrontText: String = "",
+    val creditUpfrontMethod: String = "cash",
+    val creditUpfrontMpesaCode: String = "",
+    val creditVehicleReg: String = "",
+    val creditDriverOrLpo: String = "",
+    val allowOverCreditLimitOverride: Boolean = false,
     // Reconcile: link a C2B payment to an earlier closed shift
     val showReconcileDialog: Boolean = false,
     val reconcilePastShifts: List<PumpShiftResponse> = emptyList(),
@@ -500,6 +506,9 @@ class SalesViewModel @Inject constructor(
                     selected?.let {
                         refreshTankStockForPump(it, assignedStationId)
                         refreshNozzleMetersForPump(it, resolvedSelectedNozzle)
+                    }
+                    supabaseApiService.fetchStationTaxSettings(assignedStationId)?.let { remoteTax ->
+                        thermalPrinterManager.syncFromRemoteTaxSettings(remoteTax)
                     }
                     loadC2BTransactions(silent = true)
 
@@ -912,8 +921,39 @@ fun switchToFuelType(fuelTypeId: Int) {
 
     fun toggleCreditDialog() {
         val newShow = !_uiState.value.showCreditDialog
-        _uiState.value = _uiState.value.copy(showCreditDialog = newShow)
-        if (newShow) loadCreditCustomers() // Refresh customers when opening
+        _uiState.value = _uiState.value.copy(
+            showCreditDialog = newShow,
+            creditPaidUpfrontText = if (!newShow) "" else _uiState.value.creditPaidUpfrontText,
+            creditUpfrontMpesaCode = if (!newShow) "" else _uiState.value.creditUpfrontMpesaCode,
+            creditVehicleReg = if (!newShow) "" else _uiState.value.creditVehicleReg,
+            creditDriverOrLpo = if (!newShow) "" else _uiState.value.creditDriverOrLpo,
+            allowOverCreditLimitOverride = if (!newShow) false else _uiState.value.allowOverCreditLimitOverride
+        )
+        if (newShow) loadCreditCustomers() // Refresh customers & balances when opening
+    }
+
+    fun onCreditPaidUpfrontChange(value: String) {
+        _uiState.value = _uiState.value.copy(creditPaidUpfrontText = value)
+    }
+
+    fun onCreditUpfrontMethodChange(method: String) {
+        _uiState.value = _uiState.value.copy(creditUpfrontMethod = method)
+    }
+
+    fun onCreditUpfrontMpesaCodeChange(code: String) {
+        _uiState.value = _uiState.value.copy(creditUpfrontMpesaCode = code.uppercase(java.util.Locale.US))
+    }
+
+    fun onCreditVehicleRegChange(reg: String) {
+        _uiState.value = _uiState.value.copy(creditVehicleReg = reg.uppercase(java.util.Locale.US))
+    }
+
+    fun onCreditDriverOrLpoChange(value: String) {
+        _uiState.value = _uiState.value.copy(creditDriverOrLpo = value)
+    }
+
+    fun toggleAllowOverCreditLimit(allow: Boolean) {
+        _uiState.value = _uiState.value.copy(allowOverCreditLimitOverride = allow)
     }
 
     private fun loadCreditCustomers() {
@@ -933,9 +973,13 @@ fun switchToFuelType(fuelTypeId: Int) {
      * Process Credit Sale - Save with customer/company name
      */
     fun processCreditPayment(print58mmAfter: Boolean = false) {
+        val currentState = _uiState.value
+        if (currentState.isProcessing) {
+            Log.d(TAG, "⚠️ Ignoring duplicate processCreditPayment tap while already processing")
+            return
+        }
         Log.d(TAG, "🏢 Processing credit sale...")
 
-        val currentState = _uiState.value
         if (currentState.hasCombinedItems) {
             val creditCustomer = currentState.creditCustomerName.trim()
             if (creditCustomer.isEmpty()) {
@@ -955,6 +999,26 @@ fun switchToFuelType(fuelTypeId: Int) {
                 )
                 return
             }
+            val grandTotal = currentState.combinedGrandTotal
+            val paidUpfront = (currentState.creditPaidUpfrontText.trim().toDoubleOrNull() ?: 0.0).coerceIn(0.0, grandTotal)
+            if (paidUpfront > 0.01 && currentState.creditUpfrontMethod == "mpesa" && currentState.creditUpfrontMpesaCode.trim().length < 4) {
+                _uiState.value = currentState.copy(
+                    validationError = "Enter upfront M-Pesa receipt code (min 4 chars)",
+                    error = "Enter upfront M-Pesa receipt code (min 4 chars)"
+                )
+                return
+            }
+            val selCust = currentState.creditCustomers.find { it.creditCustomerId == currentState.selectedCreditCustomerId }
+            val limit = selCust?.creditLimit ?: 0.0
+            val curBal = selCust?.outstandingBalance ?: 0.0
+            val netDebt = maxOf(0.0, grandTotal - paidUpfront)
+            if (limit > 0.0 && netDebt > 0.01 && curBal + netDebt > limit + 0.01 && !currentState.allowOverCreditLimitOverride) {
+                _uiState.value = currentState.copy(
+                    validationError = "Credit limit exceeded for ${selCust?.customerName ?: creditCustomer}",
+                    error = "Credit limit exceeded. Approve override or collect more upfront."
+                )
+                return
+            }
             _uiState.value = currentState.copy(showCreditDialog = false, error = null, validationError = null, successMessage = null)
             processCombinedSale(
                 paymentMode = "credit",
@@ -971,14 +1035,28 @@ fun switchToFuelType(fuelTypeId: Int) {
         val amountStr = currentState.amount.trim()
         val creditCustomer = currentState.creditCustomerName.trim()
         val selectedCustomerId = currentState.selectedCreditCustomerId
+        val rawAmt = amountStr.toDoubleOrNull() ?: 0.0
+        val paidUpfront = (currentState.creditPaidUpfrontText.trim().toDoubleOrNull() ?: 0.0).coerceIn(0.0, rawAmt)
+        val upfrontMethod = currentState.creditUpfrontMethod
+        val upfrontCode = currentState.creditUpfrontMpesaCode.trim().takeIf { it.isNotBlank() }
+        val vehicleReg = currentState.creditVehicleReg.trim().takeIf { it.isNotBlank() }
+        val driverOrLpo = currentState.creditDriverOrLpo.trim().takeIf { it.isNotBlank() }
+        val selCust = currentState.creditCustomers.find { it.creditCustomerId == selectedCustomerId }
+        val custLimit = selCust?.creditLimit ?: 0.0
+        val custBalance = selCust?.outstandingBalance ?: 0.0
+        val netDebt = maxOf(0.0, rawAmt - paidUpfront)
 
         val validationError = when {
             pump == null -> "Please select a dispenser pump above"
             pump.shiftIdForNozzle(currentState.selectedNozzle) == null -> "Please select a pump & nozzle with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
             amountStr.toDoubleOrNull() == null -> "Please enter a valid amount"
-            amountStr.toDouble() <= 0 -> "Amount must be greater than 0"
+            rawAmt <= 0 -> "Amount must be greater than 0"
             creditCustomer.isEmpty() -> "Please enter customer/company name for credit sale"
+            paidUpfront > 0.01 && upfrontMethod == "mpesa" && (upfrontCode?.length ?: 0) < 4 ->
+                "Please enter upfront M-Pesa code (min 4 characters)"
+            custLimit > 0.0 && netDebt > 0.01 && custBalance + netDebt > custLimit + 0.01 && !currentState.allowOverCreditLimitOverride ->
+                "Exceeds credit limit (${String.format(java.util.Locale.US, "%,.0f", custLimit)} KES). Collect upfront or enable Manager Override."
             else -> null
         }
 
@@ -999,7 +1077,7 @@ fun switchToFuelType(fuelTypeId: Int) {
             showCreditDialog = false
         )
 
-        val amount = amountStr.toDoubleOrNull() ?: return
+        val amount = rawAmt
         val litersSold = currentState.litersSold
         val pricePerLiter = currentState.pricePerLiter
 
@@ -1032,7 +1110,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                     pricePerLiter = pricePerLiter,
                     totalAmount = amount,
                     paymentMethod = "credit",
-                    saleTime = currentTime
+                    saleTime = currentTime,
+                    mpesaReceiptNumber = if (paidUpfront > 0.01 && upfrontMethod == "mpesa") upfrontCode else null
                 )
 
                 var result = supabaseApiService.createSale(buildCreditSaleRequest(saleIdNo))
@@ -1069,15 +1148,37 @@ fun switchToFuelType(fuelTypeId: Int) {
                     val debtResult = supabaseApiService.addCreditSaleDebt(
                         customerId = selectedCustomerId,
                         customerIdentifier = creditCustomer,
-                        amountAdded = amount
+                        amountAdded = netDebt,
+                        paidUpfront = paidUpfront,
+                        upfrontMethod = upfrontMethod,
+                        upfrontReference = upfrontCode,
+                        receiptNo = usedReceipt,
+                        vehicleReg = vehicleReg,
+                        driverOrLpo = driverOrLpo,
+                        receivedByName = _uiState.value.loggedInUserName.ifBlank { "Attendant #$userId" }
                     )
                     loadCreditCustomers()
 
                     val updatedTotalDebt = if (debtResult.isSuccess) debtResult.getOrNull() else null
-                    val debtSummaryLine = if (updatedTotalDebt != null) {
-                        "\nUpdated Debt: KES ${String.format("%,.2f", updatedTotalDebt)}"
+                    val debtSummaryLine = buildString {
+                        if (paidUpfront > 0.01) {
+                            append("\nPaid Upfront ($upfrontMethod): KES ${String.format("%,.2f", paidUpfront)}")
+                            append("\nNet Added Debt: KES ${String.format("%,.2f", netDebt)}")
+                        }
+                        if (!vehicleReg.isNullOrBlank()) {
+                            append("\nVehicle: $vehicleReg")
+                        }
+                        if (updatedTotalDebt != null) {
+                            append("\nUpdated Balance: KES ${String.format("%,.2f", updatedTotalDebt)}")
+                        } else {
+                            append("\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update balance"}")
+                        }
+                    }
+
+                    val payLabel = if (paidUpfront > 0.01) {
+                        "CREDIT (${upfrontMethod.uppercase(java.util.Locale.US)} PARTIAL)"
                     } else {
-                        "\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update balance"}"
+                        "CREDIT SALE"
                     }
 
                     val receiptPayload = buildFuelReceipt(
@@ -1086,12 +1187,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                         amount = amount,
                         litersSold = litersSold,
                         pricePerLiter = pricePerLiter,
-                        paymentMethodLabel = "CREDIT SALE",
+                        paymentMethodLabel = payLabel,
                         isCreditSale = true,
+                        mpesaReceiptCode = if (paidUpfront > 0.01 && upfrontMethod == "mpesa") upfrontCode else null,
                         customerName = creditCustomer,
-                        creditPaidAmount = 0.0,
-                        todayDebtAmount = amount,
-                        totalOutstandingDebt = updatedTotalDebt
+                        creditPaidAmount = paidUpfront,
+                        todayDebtAmount = netDebt,
+                        totalOutstandingDebt = updatedTotalDebt,
+                        vehicleReg = vehicleReg.orEmpty()
                     )
 
                     Log.d(TAG, "✅ Credit sale recorded successfully: $usedReceipt for $creditCustomer")
@@ -1100,6 +1203,11 @@ fun switchToFuelType(fuelTypeId: Int) {
                         successMessage = "🏢 Credit Sale Recorded!\nCustomer: $creditCustomer\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L$debtSummaryLine",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
+                        creditPaidUpfrontText = "",
+                        creditUpfrontMpesaCode = "",
+                        creditVehicleReg = "",
+                        creditDriverOrLpo = "",
+                        allowOverCreditLimitOverride = false,
                         lastPrintableReceipt = receiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
@@ -1179,6 +1287,7 @@ fun switchToFuelType(fuelTypeId: Int) {
      */
     fun processPayment(print58mmAfter: Boolean = false) {
         val state = _uiState.value
+        if (state.isProcessing) return
         if (state.isSplitPaymentMode) {
             val splitErr = validateSplitCashInputs(state)
             if (splitErr != null) {
@@ -2473,7 +2582,27 @@ fun switchToFuelType(fuelTypeId: Int) {
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isProcessing = true, error = null, validationError = null)
+            var claimedC2bHere = false
+            var salesInsertedCount = 0
+            var anyStockCommitted = false
             try {
+                // 0. If M-Pesa C2B involved, atomically claim the C2B row FIRST BEFORE touching sales or inventory!
+                if (c2bTransaction != null) {
+                    val claimRes = supabaseApiService.atomicClaimC2BTransaction(c2bTransaction.id, userId)
+                    if (claimRes.isFailure) {
+                        val claimErr = claimRes.exceptionOrNull()?.message
+                            ?: "M-Pesa payment already linked by another attendant"
+                        _uiState.value = _uiState.value.copy(
+                            isProcessing = false,
+                            selectedC2BTransaction = null,
+                            error = claimErr
+                        )
+                        loadC2BTransactions(silent = true)
+                        return@launch
+                    }
+                    claimedC2bHere = true
+                }
+
                 val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
                 val freshCountResult = supabaseApiService.getLatestSalesCount()
                 val freshCount = freshCountResult.getOrNull() ?: _uiState.value.salesCount
@@ -2492,7 +2621,6 @@ fun switchToFuelType(fuelTypeId: Int) {
 
                 // 1. FUEL LEG (if fuel > 0)
                 var linkedFuelSaleId: Int? = null
-                var salesInsertedCount = 0
                 val fuelShiftId = pump?.shiftIdForNozzle(state.selectedNozzle)
                 if (fuelAmt > 0.0 && pump != null && fuelShiftId != null) {
                     val shiftId = fuelShiftId
@@ -2652,6 +2780,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         markC2BLinked = false
                     )
                     val lubeOut = lubeRes.getOrElse { throw Exception(it.message ?: "Failed to save lubricant items") }
+                    anyStockCommitted = true
                     updatedLubeStocks.putAll(lubeOut.updatedStockByLubricantId)
                 }
 
@@ -2716,28 +2845,43 @@ fun switchToFuelType(fuelTypeId: Int) {
                         markC2BLinked = false
                     )
                     val gasOut = gasRes.getOrElse { throw Exception(it.message ?: "Failed to save LPG gas items") }
+                    anyStockCommitted = true
                     updatedGasStocks.putAll(gasOut.updatedStockByGasId)
                 }
 
-                // 4. MARK C2B TRANSACTION LINKED ONCE (when M-Pesa C2B involved)
+                // 4. ATTACH LINKED FUEL SALE ID ON ALREADY-CLAIMED C2B ROW
                 if (c2bTransaction != null) {
-                    supabaseApiService.markC2BTransactionAsLinked(
-                        transactionId = c2bTransaction.id,
-                        saleId = linkedFuelSaleId,
-                        linkedBy = userId
-                    )
+                    if (linkedFuelSaleId != null) {
+                        supabaseApiService.attachSaleIdToClaimedC2B(c2bTransaction.id, linkedFuelSaleId)
+                    }
                     C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
                     C2BNotificationTracker.clearPendingOpenPos(appContext)
                     knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
                 }
 
-                // 5. UPDATE CUSTOMER CREDIT BALANCE ONCE (when Credit Sale)
+                // 5. UPDATE CUSTOMER CREDIT BALANCE ONCE (when Credit Sale) with partial upfront & vehicle ref
                 var updatedTotalDebt: Double? = null
+                val combinedPaidUpfront = if (isCredit) {
+                    (state.creditPaidUpfrontText.trim().toDoubleOrNull() ?: 0.0).coerceIn(0.0, grandTotal)
+                } else 0.0
+                val combinedNetDebt = if (isCredit) maxOf(0.0, grandTotal - combinedPaidUpfront) else 0.0
+                val combinedVehicleReg = state.creditVehicleReg.trim()
+                val combinedDriverLpo = state.creditDriverOrLpo.trim()
+                val combinedUpfrontMethod = state.creditUpfrontMethod
+                val combinedUpfrontMpesa = state.creditUpfrontMpesaCode.trim().takeIf { it.isNotBlank() }
+
                 if (isCredit && !creditCustomerName.isNullOrBlank()) {
                     val debtResult = supabaseApiService.addCreditSaleDebt(
                         customerId = selectedCustomerId,
                         customerIdentifier = creditCustomerName,
-                        amountAdded = grandTotal
+                        amountAdded = combinedNetDebt,
+                        paidUpfront = combinedPaidUpfront,
+                        upfrontMethod = combinedUpfrontMethod,
+                        upfrontReference = combinedUpfrontMpesa,
+                        receiptNo = baseReceipt,
+                        vehicleReg = combinedVehicleReg.takeIf { it.isNotBlank() },
+                        driverOrLpo = combinedDriverLpo.takeIf { it.isNotBlank() },
+                        receivedByName = state.loggedInUserName.ifBlank { "Attendant #$userId" }
                     )
                     loadCreditCustomers()
                     updatedTotalDebt = debtResult.getOrNull()
@@ -2755,7 +2899,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                         name = fuelTitle,
                         quantityText = "${String.format(java.util.Locale.US, "%.2f", totalFuelLiters)} L",
                         unitPrice = pricePerLiter,
-                        lineTotal = fuelAmt
+                        lineTotal = fuelAmt,
+                        taxCategory = ReceiptTaxCategory.FUEL
                     )
                 }
                 lubesItems.forEach { item ->
@@ -2763,7 +2908,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                         name = item.lubricant.lubricantName,
                         quantityText = "${item.quantity}x",
                         unitPrice = item.lubricant.sellingPrice,
-                        lineTotal = item.lineTotal
+                        lineTotal = item.lineTotal,
+                        taxCategory = ReceiptTaxCategory.LUBES
                     )
                 }
                 gasItems.forEach { item ->
@@ -2771,7 +2917,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                         name = item.gas.gasName,
                         quantityText = "${item.quantity}x",
                         unitPrice = item.gas.sellingPrice,
-                        lineTotal = item.lineTotal
+                        lineTotal = item.lineTotal,
+                        taxCategory = ReceiptTaxCategory.GASES
                     )
                 }
 
@@ -2811,16 +2958,18 @@ fun switchToFuelType(fuelTypeId: Int) {
                     paymentMethodLabel = payLabel,
                     isCreditSale = isCredit,
                     isMpesaSale = c2bTransaction != null,
-                    mpesaReceiptCode = c2bTransaction?.mpesaReceipt,
+                    mpesaReceiptCode = c2bTransaction?.mpesaReceipt ?: if (isCredit && combinedPaidUpfront > 0.01 && combinedUpfrontMethod == "mpesa") combinedUpfrontMpesa else null,
                     customerName = customerDisplay,
                     items = receiptLines,
                     totalAmount = grandTotal,
                     cashSupplementAmount = if (isSplit) cashAmount else 0.0,
                     mpesaPaidAmount = if (isSplit || isFullMpesa) (c2bTransaction?.amount ?: 0.0) else 0.0,
-                    creditPaidAmount = 0.0,
-                    todayDebtAmount = if (isCredit) grandTotal else 0.0,
+                    creditPaidAmount = combinedPaidUpfront,
+                    todayDebtAmount = combinedNetDebt,
                     totalOutstandingDebt = if (isCredit) updatedTotalDebt else null,
-                    taxCategory = primaryTaxCategory
+                    taxCategory = primaryTaxCategory,
+                    vehicleReg = if (isCredit) combinedVehicleReg else "",
+                    qrVerificationUrl = "https://energy-web-app-sage.vercel.app/verify?rcp=${baseReceipt}&amt=${String.format(java.util.Locale.US, "%.2f", grandTotal)}"
                 )
 
                 PosSoundPlayer.playPaymentLinkedSuccessChime()
@@ -2843,8 +2992,11 @@ fun switchToFuelType(fuelTypeId: Int) {
                     } else if (c2bTransaction != null) {
                         append("\nM-Pesa: ${c2bTransaction.mpesaReceipt}")
                     }
+                    if (isCredit && combinedPaidUpfront > 0.01) {
+                        append("\nPaid Upfront ($combinedUpfrontMethod): KES ${String.format("%,.2f", combinedPaidUpfront)} • Debt: KES ${String.format("%,.2f", combinedNetDebt)}")
+                    }
                     if (isCredit && updatedTotalDebt != null) {
-                        append("\nUpdated Debt: KES ${String.format("%,.2f", updatedTotalDebt)}")
+                        append("\nUpdated Balance: KES ${String.format("%,.2f", updatedTotalDebt)}")
                     }
                 }
 
@@ -2869,6 +3021,11 @@ fun switchToFuelType(fuelTypeId: Int) {
                     salesCount = nextSalesCount,
                     paymentMethod = if (isCredit) PaymentMethod.CREDIT else if (c2bTransaction != null) PaymentMethod.MPESA else PaymentMethod.CASH,
                     mpesaReceipt = c2bTransaction?.mpesaReceipt ?: baseReceipt,
+                    creditPaidUpfrontText = "",
+                    creditUpfrontMpesaCode = "",
+                    creditVehicleReg = "",
+                    creditDriverOrLpo = "",
+                    allowOverCreditLimitOverride = false,
                     successMessage = summaryMsg,
                     lastPrintableReceipt = receiptPayload
                 )
@@ -2881,10 +3038,13 @@ fun switchToFuelType(fuelTypeId: Int) {
                 if (c2bTransaction != null) loadC2BTransactions()
                 if (print58mmAfter) trigger58mmPrint(receiptPayload)
             } catch (e: Exception) {
+                if (claimedC2bHere && salesInsertedCount == 0 && !anyStockCommitted && c2bTransaction != null) {
+                    supabaseApiService.releaseC2BClaim(c2bTransaction.id)
+                }
                 Log.e(TAG, "❌ Combined sale error: ${e.message}")
                 _uiState.value = _uiState.value.copy(
                     isProcessing = false,
-                    error = "Combined sale failed: ${e.message}"
+                    error = "Combined sale failed: ${supabaseApiService.friendlyNetworkError(e)}"
                 )
             }
         }
@@ -2905,7 +3065,22 @@ fun switchToFuelType(fuelTypeId: Int) {
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isProcessing = true, error = null, validationError = null)
+            var claimedC2bHere = false
+            var cashInserted = false
             try {
+                // 0. Atomically claim C2B transaction FIRST BEFORE saving the Cash leg!
+                val claimRes = supabaseApiService.atomicClaimC2BTransaction(c2bTransaction.id, userId)
+                if (claimRes.isFailure) {
+                    _uiState.value = _uiState.value.copy(
+                        isProcessing = false,
+                        selectedC2BTransaction = null,
+                        error = claimRes.exceptionOrNull()?.message ?: "M-Pesa payment already linked by another attendant"
+                    )
+                    loadC2BTransactions(silent = true)
+                    return@launch
+                }
+                claimedC2bHere = true
+
                 val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
                 val freshCountResult = supabaseApiService.getLatestSalesCount()
                 val freshCount = freshCountResult.getOrNull() ?: _uiState.value.salesCount
@@ -2947,8 +3122,9 @@ fun switchToFuelType(fuelTypeId: Int) {
                 if (cashRes.isFailure) {
                     throw Exception(cashRes.exceptionOrNull()?.message ?: "Failed to save Cash split portion")
                 }
+                cashInserted = true
 
-                // 2. Save Remaining M-Pesa C2B portion (e.g., KES 800) & link C2B transaction code
+                // 2. Save Remaining M-Pesa C2B portion (e.g., KES 800) & attach to claimed C2B row
                 var mpesaReceiptIdNo = "${baseReceipt}M"
                 fun buildMpesaLeg(rcp: String) = com.energyapp.data.remote.models.CreateSaleRequest(
                     saleIdNo = rcp,
@@ -2967,26 +3143,19 @@ fun switchToFuelType(fuelTypeId: Int) {
                     saleTime = currentTime,
                     mpesaReceiptNumber = c2bTransaction.mpesaReceipt
                 )
-                var mpesaRes = supabaseApiService.createSaleWithC2BPayment(
-                    request = buildMpesaLeg(mpesaReceiptIdNo),
-                    c2bTransaction = c2bTransaction,
-                    linkedBy = userId
-                )
+                var mpesaRes = supabaseApiService.createSale(buildMpesaLeg(mpesaReceiptIdNo))
                 if (mpesaRes.isFailure) {
                     val err = mpesaRes.exceptionOrNull()?.message ?: ""
                     if (err.contains("409") || err.contains("duplicate") || err.contains("23505")) {
                         val suffix = ((System.currentTimeMillis() + 7L) % 1_000_000L).toString().padStart(6, '0')
                         mpesaReceiptIdNo = "RCP-SM$suffix"
-                        mpesaRes = supabaseApiService.createSaleWithC2BPayment(
-                            request = buildMpesaLeg(mpesaReceiptIdNo),
-                            c2bTransaction = c2bTransaction,
-                            linkedBy = userId
-                        )
+                        mpesaRes = supabaseApiService.createSale(buildMpesaLeg(mpesaReceiptIdNo))
                     }
                 }
-                if (mpesaRes.isFailure) {
-                    throw Exception(mpesaRes.exceptionOrNull()?.message ?: "Cash KES $cashAmount saved, but M-Pesa split link failed")
+                val mpesaSale = mpesaRes.getOrElse {
+                    throw Exception(it.message ?: "Cash KES $cashAmount saved, but M-Pesa split leg failed")
                 }
+                supabaseApiService.attachSaleIdToClaimedC2B(c2bTransaction.id, mpesaSale.saleId)
 
                 PosSoundPlayer.playPaymentLinkedSuccessChime()
                 val newSalesCount = _uiState.value.salesCount + 2
@@ -3030,10 +3199,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                     trigger58mmPrint(receiptPayload)
                 }
             } catch (e: Exception) {
+                if (claimedC2bHere) {
+                    supabaseApiService.releaseC2BClaim(c2bTransaction.id)
+                }
                 Log.e(TAG, "❌ Split Cash+M-Pesa error: ${e.message}")
+                val prefix = if (cashInserted) "Cash saved, but M-Pesa failed (claim released): " else "Split save failed: "
                 _uiState.value = _uiState.value.copy(
                     isProcessing = false,
-                    error = "Split save failed: ${e.message}"
+                    error = "$prefix${supabaseApiService.friendlyNetworkError(e)}"
                 )
             }
         }
@@ -3041,9 +3214,10 @@ fun switchToFuelType(fuelTypeId: Int) {
 
     /**
      * Link a single selected C2B transaction to a sale on the current pump
-     * Uses 409 retry pattern to prevent duplicate key errors
+     * Uses atomic conditional claim + 409 receipt collision recovery
      */
     fun linkC2BPayment(print58mmAfter: Boolean = false) {
+        if (_uiState.value.isProcessing) return
         val c2bTransaction = _uiState.value.selectedC2BTransaction ?: return
         val pump = _uiState.value.selectedPump
         if (pump == null) {
@@ -3167,10 +3341,26 @@ fun switchToFuelType(fuelTypeId: Int) {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "C2B link error: ${e.message}")
-                _uiState.value = _uiState.value.copy(
-                    isProcessing = false,
-                    error = "Failed to link payment: ${e.message}"
-                )
+                val friendly = supabaseApiService.friendlyNetworkError(e)
+                val alreadyClaimed = friendly.contains("already linked", ignoreCase = true) ||
+                    friendly.contains("already claimed", ignoreCase = true)
+                if (alreadyClaimed) {
+                    val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                    knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
+                    C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
+                    _uiState.value = _uiState.value.copy(
+                        isProcessing = false,
+                        selectedC2BTransaction = null,
+                        c2bTransactions = remaining,
+                        error = friendly
+                    )
+                    loadC2BTransactions(silent = true)
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isProcessing = false,
+                        error = "Failed to link payment: $friendly"
+                    )
+                }
             }
         }
     }
@@ -3187,6 +3377,7 @@ fun switchToFuelType(fuelTypeId: Int) {
      * Each transaction gets its own sale record with its respective receipt, phone, and details
      */
     fun linkAllC2BTransactions() {
+        if (_uiState.value.isProcessing) return
         val pump = _uiState.value.selectedPump
         if (pump == null) {
             _uiState.value = _uiState.value.copy(validationError = "Please select a pump")
@@ -3212,12 +3403,13 @@ fun switchToFuelType(fuelTypeId: Int) {
             var totalLinkedAmount = 0.0
             
             try {
+                val baseSeq = supabaseApiService.getLatestSalesCount().getOrNull() ?: _uiState.value.salesCount
+                var offset = 0
                 for (c2bTransaction in transactions) {
                     try {
                         val shiftId = bulkShiftId
-                        val salesCount = _uiState.value.salesCount + successCount
-                        val nextNum = salesCount + 1
-                        val saleIdNo = "RCP-${nextNum.toString().padStart(5, '0')}"
+                        offset++
+                        val saleIdNo = "RCP-${(baseSeq + offset).toString().padStart(5, '0')}"
                         val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date())
                         
                         // Calculate liters from amount and price
@@ -3470,7 +3662,8 @@ fun switchToFuelType(fuelTypeId: Int) {
         todayDebtAmount: Double = 0.0,
         totalOutstandingDebt: Double? = null,
         cashSupplementAmount: Double = 0.0,
-        mpesaPaidAmount: Double = 0.0
+        mpesaPaidAmount: Double = 0.0,
+        vehicleReg: String = ""
     ): ThermalReceiptData {
         val state = _uiState.value
         val station = cachedStations.firstOrNull { it.stationId == state.assignedStationId }
@@ -3505,7 +3698,9 @@ fun switchToFuelType(fuelTypeId: Int) {
             creditPaidAmount = creditPaidAmount,
             todayDebtAmount = todayDebtAmount,
             totalOutstandingDebt = totalOutstandingDebt,
-            taxCategory = ReceiptTaxCategory.FUEL
+            taxCategory = ReceiptTaxCategory.FUEL,
+            vehicleReg = vehicleReg,
+            qrVerificationUrl = "https://energy-web-app-sage.vercel.app/verify?rcp=${receiptNo}&amt=${String.format(java.util.Locale.US, "%.2f", amount)}"
         )
     }
 

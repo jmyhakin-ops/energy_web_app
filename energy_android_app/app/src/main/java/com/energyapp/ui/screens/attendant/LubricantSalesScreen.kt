@@ -269,6 +269,36 @@ fun LubricantSalesScreen(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    // Credit Sale (Customer Ledger — Icon Only compact circle)
+                    Surface(
+                        onClick = {
+                            if (!uiState.isProcessing) {
+                                viewModel.openCreditDialog()
+                            }
+                        },
+                        modifier = Modifier.size(46.dp),
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        shadowElevation = 5.dp
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0A224E), Color(0xFF1E40AF))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = "Record Lubricants Credit Sale",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
                     Print58mmCompanionButton(
                         enabled = !uiState.isProcessing && hasCart,
                         isPrinting = uiState.printer.isPrintingReceipt,
@@ -306,6 +336,40 @@ fun LubricantSalesScreen(
                 }
             }
         }
+    }
+
+    if (uiState.showCreditDialog) {
+        com.energyapp.ui.components.EnterpriseCreditSaleModal(
+            title = "Lubricants Credit Sale",
+            subtitle = "Dispatch lubricants to customer credit ledger",
+            customerName = uiState.creditCustomerName,
+            selectedCustomerId = uiState.selectedCreditCustomerId,
+            onCustomerNameChange = viewModel::onCreditCustomerNameChange,
+            creditCustomers = uiState.creditCustomers,
+            onSelectCustomer = viewModel::selectCreditCustomer,
+            amountText = String.format(Locale.US, "%.0f", uiState.cartTotalAmount),
+            onAmountChange = {},
+            amountEditable = false,
+            rightSummaryLabel = "Items",
+            rightSummaryValue = "${uiState.cartTotalUnits} pcs",
+            grossTotalAmount = uiState.cartTotalAmount,
+            paidUpfrontText = uiState.creditPaidUpfrontText,
+            onPaidUpfrontChange = viewModel::onCreditPaidUpfrontChange,
+            upfrontMethod = uiState.creditUpfrontMethod,
+            onUpfrontMethodChange = viewModel::onCreditUpfrontMethodChange,
+            upfrontMpesaCode = uiState.creditUpfrontMpesaCode,
+            onUpfrontMpesaCodeChange = viewModel::onCreditUpfrontMpesaCodeChange,
+            vehicleReg = uiState.creditVehicleReg,
+            onVehicleRegChange = viewModel::onCreditVehicleRegChange,
+            driverOrLpo = uiState.creditDriverOrLpo,
+            onDriverOrLpoChange = viewModel::onCreditDriverOrLpoChange,
+            allowOverLimitOverride = uiState.allowOverCreditLimitOverride,
+            onToggleOverLimitOverride = viewModel::toggleAllowOverCreditLimit,
+            isProcessing = uiState.isProcessing,
+            onConfirm = { viewModel.recordCreditCartSale(print58mmAfter = false) },
+            onConfirmAndPrint = { viewModel.recordCreditCartSale(print58mmAfter = true) },
+            onDismiss = viewModel::dismissCreditDialog
+        )
     }
 
     uiState.pendingC2BReconciliation?.let { pending ->

@@ -80,9 +80,9 @@ class MpesaWebhookSupabaseService @Inject constructor() {
     private val api: MpesaWebhookApi
 
     companion object {
-        // ✅ MPESA-WEBHOOK PROJECT CREDENTIALS (VERIFIED)
-        private const val MPESA_WEBHOOK_URL = "https://zaaaeoxfjhwsqeowbdrx.supabase.co/rest/v1/"
-        private const val MPESA_WEBHOOK_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InphYWFlb3hmamh3c3Flb3diZHJ4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU2MTQ5MDMsImV4cCI6MjA4MTE5MDkwM30.iGrWzFOM2x7zfJzsf3SMlxV-ucIyH1EgfNMizHp35Hc"
+        // Centralized via Gradle BuildConfig (no hardcoded credentials duplicated in class source)
+        private val MPESA_WEBHOOK_URL: String get() = BuildConfig.MPESA_WEBHOOK_URL
+        private val MPESA_WEBHOOK_ANON_KEY: String get() = BuildConfig.MPESA_WEBHOOK_ANON_KEY
     }
 
     init {

@@ -1,20 +1,21 @@
 ﻿package com.energyapp.util
 
+import com.energyapp.BuildConfig
 import java.text.SimpleDateFormat
 import java.util.*
 
 object MpesaConfig {
 
-    const val SUPABASE_URL = "https://modpjabqnuhdlykmqmwk.supabase.co"
-    const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1vZHBqYWJxbnVoZGx5a21xbXdrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIxMTM1MTEsImV4cCI6MjEwNzY4OTUxMX0.1Cj8MxkmJKSLqeR9qot6K4w68goZkzv-25rGn8_0F28"
+    val SUPABASE_URL: String get() = BuildConfig.SUPABASE_URL
+    val SUPABASE_ANON_KEY: String get() = BuildConfig.SUPABASE_ANON_KEY
 
     // *** SUPABASE EDGE FUNCTIONS ***
-    const val SUPABASE_FUNCTIONS_URL = "${SUPABASE_URL}/functions/v1/"
-    
+    val SUPABASE_FUNCTIONS_URL: String get() = "${SUPABASE_URL}/functions/v1/"
+
     // *** EDGE FUNCTION ENDPOINTS ***
-    const val STK_PUSH_ENDPOINT = "${SUPABASE_FUNCTIONS_URL}stkpush"
-    const val CHECK_STATUS_ENDPOINT = "${SUPABASE_FUNCTIONS_URL}check-status"
-    const val CALLBACK_ENDPOINT = "${SUPABASE_FUNCTIONS_URL}callback"
+    val STK_PUSH_ENDPOINT: String get() = "${SUPABASE_FUNCTIONS_URL}stkpush"
+    val CHECK_STATUS_ENDPOINT: String get() = "${SUPABASE_FUNCTIONS_URL}check-status"
+    val CALLBACK_ENDPOINT: String get() = "${SUPABASE_FUNCTIONS_URL}callback"
 
     const val STK_PUSH_TIMEOUT = 30
     const val POLLING_TIMEOUT = 120

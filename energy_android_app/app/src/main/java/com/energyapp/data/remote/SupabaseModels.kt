@@ -757,6 +757,35 @@ data class CashDropResponse(
     val createdAt: String? = null
 )
 
+data class TaxSettingsResponse(
+    @SerializedName("setting_id")
+    val settingId: Int = 0,
+    @SerializedName("station_id")
+    val stationId: Int = 0,
+    @SerializedName("vat_rate_pct")
+    val vatRatePct: Double = 8.0,
+    @SerializedName("fuel_vat_rate_pct")
+    val fuelVatRatePct: Double? = null,
+    @SerializedName("lubes_vat_rate_pct")
+    val lubesVatRatePct: Double? = null,
+    @SerializedName("gases_vat_rate_pct")
+    val gasesVatRatePct: Double? = null,
+    @SerializedName("vat_enabled_fuel")
+    val vatEnabledFuel: Boolean = true,
+    @SerializedName("vat_enabled_lubes")
+    val vatEnabledLubes: Boolean = true,
+    @SerializedName("vat_enabled_gases")
+    val vatEnabledGases: Boolean = true,
+    @SerializedName("kra_pin")
+    val kraPin: String = "",
+    @SerializedName("company_display_name")
+    val companyDisplayName: String = "",
+    @SerializedName("show_vat_breakdown_on_receipts")
+    val showVatBreakdownOnReceipts: Boolean = true,
+    @SerializedName("updated_at")
+    val updatedAt: String? = null
+)
+
 /** Format exact unrounded rate strings (e.g., 227.97 stays KES 227.97, 227.975 stays KES 227.975). */
 fun formatExactPriceKes(price: Double, minDecimals: Int = 2): String {
     if (!price.isFinite() || price <= 0.0) return "KES 0.${"0".repeat(minDecimals)}"
@@ -769,3 +798,68 @@ fun formatExactPriceKes(price: Double, minDecimals: Int = 2): String {
     val intFormatted = intPart.toLongOrNull()?.let { String.format(java.util.Locale.US, "%,d", it) } ?: intPart
     return "KES $intFormatted.$paddedFrac"
 }
+
+data class TankCalibrationPointDto(
+    @SerializedName("dip_mm")
+    val dipMm: Double = 0.0,
+    val liters: Double = 0.0
+)
+
+data class UndergroundTankResponse(
+    @SerializedName("tank_id")
+    val tankId: Int = 0,
+    @SerializedName("station_id")
+    val stationId: Int = 1,
+    @SerializedName("tank_code")
+    val tankCode: String = "",
+    @SerializedName("tank_name")
+    val tankName: String = "",
+    @SerializedName("fuel_type_id")
+    val fuelTypeId: Int? = null,
+    @SerializedName("capacity_liters")
+    val capacityLiters: Double = 20000.0,
+    @SerializedName("dead_stock_liters")
+    val deadStockLiters: Double = 0.0,
+    @SerializedName("diameter_mm")
+    val diameterMm: Double? = null,
+    @SerializedName("length_mm")
+    val lengthMm: Double? = null,
+    @SerializedName("linked_pump_ids")
+    val linkedPumpIds: List<Int> = emptyList(),
+    @SerializedName("calibration_chart")
+    val calibrationChart: List<TankCalibrationPointDto> = emptyList(),
+    @SerializedName("is_active")
+    val isActive: Boolean = true,
+    val notes: String? = null
+)
+
+data class AppSettingsResponse(
+    @SerializedName("station_id")
+    val stationId: Int = 0,
+    @SerializedName("company_name")
+    val companyName: String = "ALPHA ENERGY PETROLEUM GROUP",
+    @SerializedName("enable_fuel_pos")
+    val enableFuelPos: Boolean = true,
+    @SerializedName("enable_lubes_pos")
+    val enableLubesPos: Boolean = true,
+    @SerializedName("enable_gases_pos")
+    val enableGasesPos: Boolean = true,
+    @SerializedName("enable_credit_sales")
+    val enableCreditSales: Boolean = true,
+    @SerializedName("enable_cash_drops")
+    val enableCashDrops: Boolean = true,
+    @SerializedName("enable_rtt")
+    val enableRtt: Boolean = true,
+    @SerializedName("require_mpesa_link_for_mobile_sale")
+    val requireMpesaLinkForMobileSale: Boolean = true,
+    @SerializedName("epra_pms_loss_threshold_pct")
+    val epraPmsLossThresholdPct: Double = 0.5,
+    @SerializedName("epra_ago_loss_threshold_pct")
+    val epraAgoLossThresholdPct: Double = 0.3,
+    @SerializedName("water_ingress_alert_mm")
+    val waterIngressAlertMm: Double = 20.0,
+    @SerializedName("receipt_footer")
+    val receiptFooter: String? = null,
+    @SerializedName("updated_at")
+    val updatedAt: String? = null
+)

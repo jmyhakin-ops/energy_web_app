@@ -78,28 +78,8 @@ abstract class EnergyDatabase : RoomDatabase() {
                 UserRoleEntity(roleName = "Pump Attendant")
             ).toInt()
 
-            // Insert default users with hashed passwords
-            userDao.insertUser(
-                UserEntity(
-                    fullName = "System Administrator",
-                    username = "admin",
-                    passwordHash = hashPassword("admin123"),
-                    mobileNo = "0700123456",
-                    roleId = adminRoleId,
-                    isActive = true
-                )
-            )
-
-            userDao.insertUser(
-                UserEntity(
-                    fullName = "John Doe",
-                    username = "attendant1",
-                    passwordHash = hashPassword("pass123"),
-                    mobileNo = "0711223344",
-                    roleId = attendantRoleId,
-                    isActive = true
-                )
-            )
+            // Offline sample user seeding with default credentials removed for production security.
+            // Staff accounts authenticate directly against live Supabase user records.
 
             // Insert default pumps
             pumpDao.insertPumps(
