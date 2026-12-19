@@ -35,6 +35,159 @@ export function appendWebhookTokenToUrl(rawUrl: string, token?: string | null): 
   }
 }
 
+export async function applyWebhookTokenProtection(params: {
+  schema: string
+  stationId?: number
+  origin?: string
+  customToken?: string
+  rotate?: boolean
+  enforceC2b?: boolean
+  confirmationUrl?: string
+  validationUrl?: string
+  stkCallbackUrl?: string
+  actor?: { uid?: number | null; usr?: string | null; rname?: string | null; ip?: string | null }
+  defaultsBuilder: {
+    buildDefaultConfirmationUrl: (stationId: number, origin: string, schema: string) => string
+    buildDefaultValidationUrl: (stationId: number, origin: string, schema: string) => string
+    buildDefaultStkCallbackUrl: (stationId: number, origin: string, schema: string) => string
+    defaultOrigin: string
+  }
+}) {
+  const schema = sanitizeDbSchema(params.schema)
+  const existing = await resolveDarajaWebhookSecurity(schema, params.stationId)
+  const envSecret = process.env.DARAJA_WEBHOOK_SECRET?.trim() || ""
+  const pastedToken = (params.customToken || "").trim()
+
+  if (pastedToken && pastedToken.length < 8) {
+    throw new Error("Webhook key must be at least 8 characters long.")
+  }
+
+  const activeToken =
+    pastedToken ||
+    (!params.rotate && (envSecret || existing.token)) ||
+    generateDarajaWebhookToken()
+
+  const savedSettings = await saveDarajaWebhookSettingsJson(schema, {
+    daraja_webhook_token: activeToken,
+    enforce_stk_webhook_token: true,
+    ...(typeof params.enforceC2b === "boolean"
+      ? { enforce_c2b_webhook_token: params.enforceC2b }
+      : {}),
+  })
+
+  const origin = (params.origin || params.defaultsBuilder.defaultOrigin).replace(/\/$/, "")
+  const conn = getServerSupabase(schema)
+
+  const stationUpdates: Array<{
+    station_id: number
+    confirmation_url: string
+    validation_url: string
+    stk_callback_url: string
+  }> = []
+
+  if (conn) {
+    const { data: stations } = await conn.client
+      .from("stations")
+      .select("station_id")
+      .eq("is_active", true)
+
+    const { data: extRows } = await conn.client
+      .from("c2b_station_settings")
+      .select("station_id, confirmation_url, validation_url, stk_callback_url")
+
+    const extMap = new Map<
+      number,
+      { confirmation_url?: string | null; validation_url?: string | null; stk_callback_url?: string | null }
+    >()
+    for (const r of (extRows || []) as Array<Record<string, unknown>>) {
+      extMap.set(Number(r.station_id), {
+        confirmation_url: r.confirmation_url ? String(r.confirmation_url) : null,
+        validation_url: r.validation_url ? String(r.validation_url) : null,
+        stk_callback_url: r.stk_callback_url ? String(r.stk_callback_url) : null,
+      })
+    }
+
+    const rawIds = (stations || []).map((s: Record<string, unknown>) => Number(s.station_id))
+    const targetIds = Array.from(
+      new Set([
+        ...(params.stationId && params.stationId > 0 ? [params.stationId] : []),
+        ...rawIds,
+      ])
+    ).filter((n) => Number.isFinite(n) && n > 0)
+
+    for (const sid of targetIds) {
+      const cur = extMap.get(sid)
+      const baseConf =
+        (sid === params.stationId && params.confirmationUrl) ||
+        cur?.confirmation_url ||
+        params.defaultsBuilder.buildDefaultConfirmationUrl(sid, origin, schema)
+      const baseVal =
+        (sid === params.stationId && params.validationUrl) ||
+        cur?.validation_url ||
+        params.defaultsBuilder.buildDefaultValidationUrl(sid, origin, schema)
+      const baseStk =
+        (sid === params.stationId && params.stkCallbackUrl) ||
+        cur?.stk_callback_url ||
+        params.defaultsBuilder.buildDefaultStkCallbackUrl(sid, origin, schema)
+
+      const nextConf = appendWebhookTokenToUrl(baseConf, activeToken)
+      const nextVal = appendWebhookTokenToUrl(baseVal, activeToken)
+      const nextStk = appendWebhookTokenToUrl(baseStk, activeToken)
+
+      await conn.client.from("c2b_station_settings").upsert(
+        {
+          station_id: sid,
+          confirmation_url: nextConf,
+          validation_url: nextVal,
+          stk_callback_url: nextStk,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "station_id" }
+      )
+
+      stationUpdates.push({
+        station_id: sid,
+        confirmation_url: nextConf,
+        validation_url: nextVal,
+        stk_callback_url: nextStk,
+      })
+    }
+  }
+
+  const { writeServerAuditLog } = await import("@/lib/server-audit")
+  await writeServerAuditLog(schema, {
+    station_id: params.stationId ?? null,
+    actor_user_id: params.actor?.uid ?? null,
+    actor_username: params.actor?.usr ?? null,
+    actor_role: params.actor?.rname ?? null,
+    action: pastedToken
+      ? "WEBHOOK_KEY_SET_CUSTOM"
+      : params.rotate
+      ? "WEBHOOK_KEY_ROTATED"
+      : "WEBHOOK_KEY_PROTECTED",
+    entity_type: "daraja_webhook_security",
+    entity_id: params.stationId ?? 0,
+    summary: `Updated existing URLs across ${stationUpdates.length || 1} station(s) with webhook key (${pastedToken ? "Custom key" : envSecret ? "Vercel env" : "Auto key"})`,
+    ip_address: params.actor?.ip ?? null,
+    source: "web",
+  })
+
+  const nextSecurity = await resolveDarajaWebhookSecurity(schema, params.stationId)
+
+  return {
+    success: true,
+    token: activeToken,
+    source: envSecret && !pastedToken ? "env" : savedSettings.tableReady ? "db" : "station_url",
+    envSecretConfigured: Boolean(envSecret),
+    envMismatchWarning:
+      Boolean(envSecret && pastedToken && pastedToken !== envSecret),
+    tableReady: savedSettings.tableReady,
+    enforceStk: nextSecurity.enforceStk,
+    enforceC2b: nextSecurity.enforceC2b,
+    stationUpdates,
+  }
+}
+
 function readTokenFromSearchParams(urlStr: string): string {
   try {
     const u = new URL(urlStr)

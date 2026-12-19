@@ -7,9 +7,18 @@ import {
   encodeApkVisibilitySyncTimestamp,
 } from "@/lib/creditor-c2b-settings"
 import {
+  DEFAULT_APP_ORIGIN,
+  buildDefaultConfirmationUrl,
+  buildDefaultStkCallbackUrl,
+  buildDefaultValidationUrl,
   getSecondaryC2BClient,
   type StationC2BConfig,
 } from "@/lib/mpesa-station-config"
+import {
+  applyWebhookTokenProtection,
+  resolveDarajaWebhookSecurity,
+} from "@/lib/daraja-webhook-security"
+import { getClientIp } from "@/lib/server-audit"
 
 function getServerDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -34,19 +43,67 @@ function isMissingRelationOrCol(err: { code?: string; message?: string } | null)
   )
 }
 
+export async function GET(request: NextRequest) {
+  try {
+    const auth = await requireAuthenticatedApi(request, { requireSuperAdmin: true })
+    if (!auth.ok) {
+      return NextResponse.json({ success: false, message: auth.message }, { status: auth.status })
+    }
+
+    const { searchParams } = new URL(request.url)
+    const schema = sanitizeDbSchema(
+      searchParams.get("schema") ||
+        request.headers.get("x-db-schema") ||
+        auth.session.schema
+    )
+    const stationId = Number(searchParams.get("station_id") || 0)
+    const security = await resolveDarajaWebhookSecurity(schema, stationId || null)
+
+    return NextResponse.json({
+      success: true,
+      configured: Boolean(security.token),
+      source: security.source,
+      enforceStk: security.enforceStk,
+      enforceC2b: security.enforceC2b,
+      envSecretConfigured: security.envSecretConfigured,
+      tokenPreview: security.token
+        ? `${security.token.slice(0, 6)}...${security.token.slice(-4)}`
+        : null,
+    })
+  } catch (err) {
+    return NextResponse.json(
+      {
+        success: false,
+        message: err instanceof Error ? err.message : "Failed checking webhook key status",
+      },
+      { status: 500 }
+    )
+  }
+}
+
 /**
  * POST /api/pay/station-config
  * Reliably persists separated M-Pesa C2B + STK Push credentials into Supabase:
- * 1) Always updates `stations` base columns (guaranteed on existing DBs)
- * 2) Updates separated `stk_*` columns on `stations` if present
- * 3) Upserts `c2b_station_settings` with full separated C2B + STK columns, falling back to base profile columns if migration is pending
- * 4) Mirrors C2B Till/ShortCode & APK timer to pxcda ONLY on `public` schema
+ * 1) Also supports `action: "protect_webhooks"` to apply custom/auto DARAJA_WEBHOOK_SECRET across all existing station URLs
+ * 2) Always updates `stations` base columns (guaranteed on existing DBs)
+ * 3) Updates separated `stk_*` columns on `stations` if present
+ * 4) Upserts `c2b_station_settings` with full separated C2B + STK columns, falling back to base profile columns if migration is pending
+ * 5) Mirrors C2B Till/ShortCode & APK timer to pxcda ONLY on `public` schema
  */
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
+      action?: "save_station" | "protect_webhooks"
       config?: StationC2BConfig
       schema?: string
+      stationId?: number
+      origin?: string
+      customToken?: string
+      rotate?: boolean
+      enforceC2b?: boolean
+      confirmationUrl?: string
+      validationUrl?: string
+      stkCallbackUrl?: string
     }
 
     const activeSchema = sanitizeDbSchema(
@@ -59,6 +116,37 @@ export async function POST(request: NextRequest) {
     })
     if (!auth.ok) {
       return NextResponse.json({ success: false, message: auth.message }, { status: auth.status })
+    }
+
+    if (body.action === "protect_webhooks") {
+      const origin =
+        body.origin ||
+        request.headers.get("origin") ||
+        (request.headers.get("host") ? `https://${request.headers.get("host")}` : DEFAULT_APP_ORIGIN)
+      const result = await applyWebhookTokenProtection({
+        schema: activeSchema,
+        stationId: body.stationId,
+        origin,
+        customToken: body.customToken,
+        rotate: body.rotate,
+        enforceC2b: body.enforceC2b,
+        confirmationUrl: body.confirmationUrl,
+        validationUrl: body.validationUrl,
+        stkCallbackUrl: body.stkCallbackUrl,
+        actor: {
+          uid: auth.session.uid,
+          usr: auth.session.usr,
+          rname: auth.session.rname,
+          ip: getClientIp(request),
+        },
+        defaultsBuilder: {
+          buildDefaultConfirmationUrl,
+          buildDefaultValidationUrl,
+          buildDefaultStkCallbackUrl,
+          defaultOrigin: DEFAULT_APP_ORIGIN,
+        },
+      })
+      return NextResponse.json(result)
     }
 
     const config = body.config

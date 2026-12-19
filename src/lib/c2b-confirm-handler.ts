@@ -327,15 +327,25 @@ export async function handleC2BConfirmHealth(
   })
 }
 
-export async function handleC2BValidation(request: NextRequest) {
+export async function handleC2BValidation(
+  request: NextRequest,
+  overrides?: { schema?: string; stationId?: number | null }
+) {
   try {
     const { searchParams } = new URL(request.url)
     const schema = sanitizeDbSchema(
-      readParamClean(searchParams, "schema") || process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
+      overrides?.schema ||
+        readParamClean(searchParams, "schema") ||
+        process.env.NEXT_PUBLIC_SUPABASE_SCHEMA
     )
+    const stationIdNum =
+      overrides?.stationId && Number.isFinite(overrides.stationId) && overrides.stationId > 0
+        ? overrides.stationId
+        : Number(readParamClean(searchParams, "station_id") || 0) || null
+
     const verify = await verifyIncomingDarajaWebhook(request, {
       schema,
-      stationId: Number(readParamClean(searchParams, "station_id") || 0) || null,
+      stationId: stationIdNum,
       channel: "c2b",
     })
     if (!verify.allowed) {

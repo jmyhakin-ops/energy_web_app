@@ -36,6 +36,7 @@ import {
   detectStationC2BClashes,
   fetchAllStationC2BConfigs,
   getSecondaryC2BClient,
+  saveLocalExtendedMeta,
   saveStationC2BConfig,
   validateDarajaCallbackUrl,
   type C2BChannelType,
@@ -150,6 +151,8 @@ export function C2BDarajaSettingsTab() {
   const [testingStkOauth, setTestingStkOauth] = useState(false)
   const [simulating, setSimulating] = useState(false)
   const [protectingWebhooks, setProtectingWebhooks] = useState(false)
+  const [manualWebhookKey, setManualWebhookKey] = useState("")
+  const [showWebhookKey, setShowWebhookKey] = useState(false)
   const [webhookSecStatus, setWebhookSecStatus] = useState<{
     configured: boolean
     source: string
@@ -210,7 +213,7 @@ export function C2BDarajaSettingsTab() {
         const activeCfg = list.find((c) => c.station_id === targetId) || list[0] || null
         setDraft(activeCfg ? { ...activeCfg } : null)
 
-        fetch(`/api/pay/webhook-key?schema=${encodeURIComponent(schemaNow)}&station_id=${targetId}`, {
+        fetch(`/api/pay/station-config?schema=${encodeURIComponent(schemaNow)}&station_id=${targetId}`, {
           cache: "no-store",
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -296,18 +299,25 @@ export function C2BDarajaSettingsTab() {
 
   const handleProtectWebhookUrls = async (rotate = false) => {
     if (!draft) return
+    const typedKey = manualWebhookKey.trim()
+    if (!rotate && typedKey && typedKey.length < 8) {
+      toast.error("Key Too Short", "Paste at least 8 characters from PowerShell or leave empty to auto-generate.")
+      return
+    }
     setProtectingWebhooks(true)
     try {
-      const res = await fetch("/api/pay/webhook-key", {
+      const res = await fetch("/api/pay/station-config", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-db-schema": activeSchema,
         },
         body: JSON.stringify({
+          action: "protect_webhooks",
           schema: activeSchema,
           stationId: draft.station_id,
           origin: appOrigin,
+          customToken: !rotate && typedKey ? typedKey : undefined,
           rotate,
           confirmationUrl: draft.confirmation_url.trim(),
           validationUrl: draft.validation_url.trim(),
@@ -316,23 +326,54 @@ export function C2BDarajaSettingsTab() {
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json?.success) {
-        toast.error("Protection Failed", json?.error || "Could not apply webhook key")
+        toast.error(
+          "Protection Failed",
+          json?.message || json?.error || `Server returned HTTP ${res.status}`
+        )
         return
       }
 
-      const match = (json.stationUpdates as Array<{
+      const updates = (json.stationUpdates || []) as Array<{
         station_id: number
         confirmation_url: string
         validation_url: string
         stk_callback_url: string
-      }>)?.find((u) => u.station_id === draft.station_id)
+      }>
 
+      for (const u of updates) {
+        saveLocalExtendedMeta(u.station_id, {
+          confirmation_url: u.confirmation_url,
+          validation_url: u.validation_url,
+          stk_callback_url: u.stk_callback_url,
+        })
+      }
+
+      if (updates.length > 0) {
+        setConfigs((prev) =>
+          prev.map((c) => {
+            const u = updates.find((item) => item.station_id === c.station_id)
+            return u
+              ? {
+                  ...c,
+                  confirmation_url: u.confirmation_url,
+                  validation_url: u.validation_url,
+                  stk_callback_url: u.stk_callback_url,
+                }
+              : c
+          })
+        )
+      }
+
+      const match = updates.find((u) => u.station_id === draft.station_id)
       if (match) {
         updateDraft({
           confirmation_url: match.confirmation_url,
           validation_url: match.validation_url,
           stk_callback_url: match.stk_callback_url,
         })
+      }
+      if (json.token) {
+        setManualWebhookKey(String(json.token))
       }
       setWebhookSecStatus({
         configured: true,
@@ -342,10 +383,17 @@ export function C2BDarajaSettingsTab() {
         tokenPreview: json.token ? `${String(json.token).slice(0, 6)}...${String(json.token).slice(-4)}` : null,
       })
 
-      toast.success(
-        "Webhook Key Added to All URLs!",
-        "STK Push is protected right now. Click 'Register C2B URLs' below to push the protected URLs to Safaricom."
-      )
+      if (json.envMismatchWarning) {
+        toast.warning(
+          "URLs Updated — Check Vercel Env Key",
+          "Your Vercel DARAJA_WEBHOOK_SECRET differs from the key entered here. Either update Vercel or leave DARAJA_WEBHOOK_SECRET unset."
+        )
+      } else {
+        toast.success(
+          "Existing URLs Updated & Protected!",
+          `Updated ${updates.length || 1} station(s) with ?token=. Click 'Register C2B URLs (v2)' below to sync the protected URLs with Safaricom.`
+        )
+      }
     } catch (err) {
       toast.error("Error", getErrorMessage(err, "Failed updating webhook URLs"))
     } finally {
@@ -1025,27 +1073,57 @@ export function C2BDarajaSettingsTab() {
 
                 {/* C2B Confirmation & Validation URLs */}
                 <div className="p-3 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-2">
-                  {/* Auto Webhook Key Security Shield */}
-                  <div className="p-2.5 rounded-xl bg-white border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-black text-slate-900 flex items-center gap-1.5">
-                        <ShieldCheck className={`w-3.5 h-3.5 ${webhookSecStatus?.configured ? "text-emerald-600" : "text-amber-500"}`} />
-                        Callback Webhook Security:{" "}
-                        <span className={webhookSecStatus?.configured ? "text-emerald-700" : "text-amber-700"}>
+                  {/* Auto / Custom Webhook Key Security Shield */}
+                  <div className="p-2.5 rounded-xl bg-white border border-emerald-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-black text-slate-900 flex items-center gap-1.5">
+                          <ShieldCheck className={`w-3.5 h-3.5 ${webhookSecStatus?.configured ? "text-emerald-600" : "text-amber-500"}`} />
+                          Callback Webhook Security:{" "}
+                          <span className={webhookSecStatus?.configured ? "text-emerald-700" : "text-amber-700"}>
+                            {webhookSecStatus?.configured
+                              ? `Key Active (${webhookSecStatus.tokenPreview || "Protected"})`
+                              : "Unprotected (Open URL)"}
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
                           {webhookSecStatus?.configured
-                            ? `Key Active (${webhookSecStatus.tokenPreview || "Protected"})`
-                            : "Unprotected (Open URL)"}
-                        </span>
-                      </p>
-                      <p className="text-[10px] text-slate-500 mt-0.5">
-                        {webhookSecStatus?.configured
-                          ? webhookSecStatus.enforceC2b
-                            ? "STK & C2B callbacks verify ?token= before saving to DB."
-                            : "STK protected automatically. Click 'Register C2B URLs' below to lock C2B callbacks too."
-                          : "Click once to auto-generate a webhook key and append ?token=... to all your station callback URLs."}
-                      </p>
+                            ? webhookSecStatus.enforceC2b
+                              ? "STK & C2B callbacks verify ?token= before saving to DB."
+                              : "STK protected now. Click 'Register C2B URLs (v2)' below to push the ?token= URLs to Safaricom."
+                            : "Paste your PowerShell webhook key below (or leave blank to auto-generate), then click to append ?token= onto your existing URLs."}
+                        </p>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="relative flex-1 min-w-[200px]">
+                        <input
+                          type={showWebhookKey ? "text" : "password"}
+                          value={manualWebhookKey}
+                          onChange={(e) => setManualWebhookKey(e.target.value)}
+                          placeholder="Paste PowerShell key (optional) or leave empty to auto-generate..."
+                          className="w-full pl-2.5 pr-14 py-1.5 rounded-lg border border-[#BFDBFE] bg-[#F8FBFF] text-[11px] font-mono text-[#0A224E]"
+                        />
+                        <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                          {manualWebhookKey && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(manualWebhookKey, "Webhook Key")}
+                              className="text-[10px] font-bold text-blue-600 hover:underline"
+                            >
+                              Copy
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowWebhookKey((v) => !v)}
+                            className="text-slate-400 hover:text-[#0A224E]"
+                          >
+                            {showWebhookKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
                       <button
                         type="button"
                         disabled={protectingWebhooks}
@@ -1057,7 +1135,9 @@ export function C2BDarajaSettingsTab() {
                         ) : (
                           <KeyRound className="w-3 h-3" />
                         )}
-                        {webhookSecStatus?.configured ? "Apply Key to URLs" : "1-Click Protect URLs"}
+                        {manualWebhookKey.trim()
+                          ? "Apply Key & Update URLs"
+                          : "Auto-Generate & Update URLs"}
                       </button>
                       {webhookSecStatus?.configured && (
                         <button

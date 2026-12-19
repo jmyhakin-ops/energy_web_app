@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import { requireAuthenticatedApi } from "@/lib/server-auth"
-import { getClientIp, getServerSupabase, writeServerAuditLog } from "@/lib/server-audit"
+import { getClientIp } from "@/lib/server-audit"
 import {
-  appendWebhookTokenToUrl,
-  generateDarajaWebhookToken,
+  applyWebhookTokenProtection,
   resolveDarajaWebhookSecurity,
-  saveDarajaWebhookSettingsJson,
 } from "@/lib/daraja-webhook-security"
 import {
   DEFAULT_APP_ORIGIN,
@@ -50,17 +48,13 @@ export async function GET(request: NextRequest) {
   }
 }
 
-/**
- * POST /api/pay/webhook-key
- * Generates or reuses `DARAJA_WEBHOOK_SECRET` / DB webhook token and automatically appends
- * `?token=...` to `confirmation_url`, `validation_url`, and `stk_callback_url` across station configs.
- */
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       schema?: string
       stationId?: number
       origin?: string
+      customToken?: string
       rotate?: boolean
       enforceC2b?: boolean
       confirmationUrl?: string
@@ -79,130 +73,40 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: auth.message }, { status: auth.status })
     }
 
-    const existing = await resolveDarajaWebhookSecurity(schema, body.stationId)
-    const envSecret = process.env.DARAJA_WEBHOOK_SECRET?.trim() || ""
-
-    const activeToken =
-      envSecret ||
-      (!body.rotate && existing.token ? existing.token : generateDarajaWebhookToken())
-
-    const savedSettings = await saveDarajaWebhookSettingsJson(schema, {
-      ...(envSecret ? {} : { daraja_webhook_token: activeToken }),
-      enforce_stk_webhook_token: true,
-      ...(typeof body.enforceC2b === "boolean"
-        ? { enforce_c2b_webhook_token: body.enforceC2b }
-        : {}),
-    })
-
-    const origin = (
+    const origin =
       body.origin ||
       request.headers.get("origin") ||
-      DEFAULT_APP_ORIGIN
-    ).replace(/\/$/, "")
+      (request.headers.get("host") ? `https://${request.headers.get("host")}` : DEFAULT_APP_ORIGIN)
 
-    const conn = getServerSupabase(schema)
-    const stationUpdates: Array<{
-      station_id: number
-      confirmation_url: string
-      validation_url: string
-      stk_callback_url: string
-    }> = []
-
-    if (conn) {
-      const { data: stations } = await conn.client
-        .from("stations")
-        .select("station_id")
-        .eq("is_active", true)
-
-      const { data: extRows } = await conn.client
-        .from("c2b_station_settings")
-        .select("station_id, confirmation_url, validation_url, stk_callback_url")
-
-      const extMap = new Map<
-        number,
-        { confirmation_url?: string | null; validation_url?: string | null; stk_callback_url?: string | null }
-      >()
-      for (const r of (extRows || []) as Array<Record<string, unknown>>) {
-        extMap.set(Number(r.station_id), {
-          confirmation_url: r.confirmation_url ? String(r.confirmation_url) : null,
-          validation_url: r.validation_url ? String(r.validation_url) : null,
-          stk_callback_url: r.stk_callback_url ? String(r.stk_callback_url) : null,
-        })
-      }
-
-      const targetIds =
-        body.stationId && body.stationId > 0
-          ? [body.stationId]
-          : (stations || []).map((s: Record<string, unknown>) => Number(s.station_id))
-
-      for (const sid of targetIds) {
-        if (!sid || sid <= 0) continue
-        const cur = extMap.get(sid)
-        const baseConf =
-          (sid === body.stationId && body.confirmationUrl) ||
-          cur?.confirmation_url ||
-          buildDefaultConfirmationUrl(sid, origin, schema)
-        const baseVal =
-          (sid === body.stationId && body.validationUrl) ||
-          cur?.validation_url ||
-          buildDefaultValidationUrl(sid, origin, schema)
-        const baseStk =
-          (sid === body.stationId && body.stkCallbackUrl) ||
-          cur?.stk_callback_url ||
-          buildDefaultStkCallbackUrl(sid, origin, schema)
-
-        const nextConf = appendWebhookTokenToUrl(baseConf, activeToken)
-        const nextVal = appendWebhookTokenToUrl(baseVal, activeToken)
-        const nextStk = appendWebhookTokenToUrl(baseStk, activeToken)
-
-        await conn.client.from("c2b_station_settings").upsert(
-          {
-            station_id: sid,
-            confirmation_url: nextConf,
-            validation_url: nextVal,
-            stk_callback_url: nextStk,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "station_id" }
-        )
-
-        stationUpdates.push({
-          station_id: sid,
-          confirmation_url: nextConf,
-          validation_url: nextVal,
-          stk_callback_url: nextStk,
-        })
-      }
-    }
-
-    await writeServerAuditLog(schema, {
-      station_id: body.stationId ?? null,
-      actor_user_id: auth.session.uid,
-      actor_username: auth.session.usr,
-      actor_role: auth.session.rname,
-      action: body.rotate ? "WEBHOOK_KEY_ROTATED" : "WEBHOOK_KEY_PROTECTED",
-      entity_type: "daraja_webhook_security",
-      entity_id: body.stationId ?? 0,
-      summary: `Applied Daraja webhook token across ${stationUpdates.length || 1} station(s) (${envSecret ? "Vercel env" : "DB key"})`,
-      ip_address: getClientIp(request),
-      source: "web",
+    const result = await applyWebhookTokenProtection({
+      schema,
+      stationId: body.stationId,
+      origin,
+      customToken: body.customToken,
+      rotate: body.rotate,
+      enforceC2b: body.enforceC2b,
+      confirmationUrl: body.confirmationUrl,
+      validationUrl: body.validationUrl,
+      stkCallbackUrl: body.stkCallbackUrl,
+      actor: {
+        uid: auth.session.uid,
+        usr: auth.session.usr,
+        rname: auth.session.rname,
+        ip: getClientIp(request),
+      },
+      defaultsBuilder: {
+        buildDefaultConfirmationUrl,
+        buildDefaultValidationUrl,
+        buildDefaultStkCallbackUrl,
+        defaultOrigin: DEFAULT_APP_ORIGIN,
+      },
     })
 
-    const nextSecurity = await resolveDarajaWebhookSecurity(schema, body.stationId)
-
-    return NextResponse.json({
-      success: true,
-      token: activeToken,
-      source: envSecret ? "env" : savedSettings.tableReady ? "db" : "station_url",
-      tableReady: savedSettings.tableReady,
-      enforceStk: nextSecurity.enforceStk,
-      enforceC2b: nextSecurity.enforceC2b,
-      stationUpdates,
-    })
+    return NextResponse.json(result)
   } catch (err) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : "Failed protecting Daraja webhooks" },
-      { status: 500 }
+      { status: 400 }
     )
   }
 }

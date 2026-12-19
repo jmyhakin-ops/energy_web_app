@@ -10,8 +10,13 @@ type RouteCtx = {
  * Query-free Safaricom Daraja C2B Validation endpoint:
  * /api/pay/validate/<schema>/<stationId>
  */
-export async function POST(request: NextRequest) {
-  return handleC2BValidation(request)
+export async function POST(request: NextRequest, ctx: RouteCtx) {
+  const { schema, stationId } = await ctx.params
+  const parsedId = parseInt(stationId, 10)
+  return handleC2BValidation(request, {
+    schema: sanitizeDbSchema(schema),
+    stationId: Number.isFinite(parsedId) && parsedId > 0 ? parsedId : null,
+  })
 }
 
 export async function GET(request: NextRequest, ctx: RouteCtx) {
