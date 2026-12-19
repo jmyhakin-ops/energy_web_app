@@ -89,7 +89,11 @@ export interface NozzleClosingReading {
   fuelName?: string | null
   startMeter: number
   stopMeter: number
+  autoStopMeter?: number
+  posLiters?: number
   soldLiters: number
+  meterVarianceLiters?: number
+  meterVarianceKes?: number
   pricePerLiter: number
   totalAmount: number
 }
@@ -169,11 +173,16 @@ export interface NozzleSummaryLine {
   fuelColor?: string | null
   startMeter: number
   stopMeter: number
+  manualStopMeter?: number
   totalLiters: number
   pricePerLiter: number
   totalAmount: number
   openingTime?: string | null
   autoCloseMeter?: number
+  autoStopLiters?: number
+  meterVarianceLiters?: number
+  meterVarianceKes?: number
+  meterStatus?: "OK" | "VAR" | "N/A"
   posLiters?: number
   posAmount?: number
   mpesaAmount?: number
@@ -206,6 +215,10 @@ export interface AttendantShiftSummaryRecord {
   pumpShiftIds: number[]
   nozzles: NozzleSummaryLine[]
   fuelTotal: number
+  totalAutoLiters?: number
+  totalManualLiters?: number
+  meterVarianceLiters?: number
+  meterVarianceKes?: number
   lubesLines: NonFuelLineItem[]
   lubesTotal: number
   gasesLines: NonFuelLineItem[]
@@ -231,12 +244,65 @@ export interface AttendantShiftSummaryRecord {
   recordedAt: string
 }
 
+export interface ShiftDraftNozzleRow {
+  lineKey: string
+  pumpShiftId: number
+  pumpId: number
+  nozzleNumber: 1 | 2
+  nozzleLabel: string
+  pumpName: string
+  fuelName: string
+  fuelTypeId: number | null
+  fuelColor?: string | null
+  openingTime: string
+  startMeterText: string
+  stopMeterText: string
+  priceText: string
+  isSplit?: boolean
+}
+
+export interface ShiftDraftRecord {
+  version: 1
+  savedAt: string
+  savedBy?: string
+  pumpShiftIds: number[]
+  selectedShiftIds: number[]
+  nozzleDrafts: ShiftDraftNozzleRow[]
+  lubesLines: NonFuelLineItem[]
+  gasesLines: NonFuelLineItem[]
+  rttLitersText: string
+  rttPriceText: string
+  rttTankReturnLiters: number
+  closingDipText: string
+  closingFloatText: string
+  invoicesText: string
+  mpesaText: string
+  visaDetailText: string
+  visaTotalText: string
+  expensesDetailText: string
+  expensesTotalText: string
+  cashCoinsText: string
+  cashNotesText: string
+  timeOutText: string
+  checkedByText: string
+  remarks: string
+  totalAutoLiters?: number
+  totalManualLiters?: number
+  meterVarianceLiters?: number
+  meterVarianceKes?: number
+  expectedTotalSales?: number
+  actualTotalSales?: number
+  cashVariance?: number
+}
+
 const AUDIT_START = "[OPEN_AUDIT]"
 const AUDIT_END = "[/OPEN_AUDIT]"
 const CLOSE_AUDIT_START = "[CLOSE_AUDIT]"
 const CLOSE_AUDIT_END = "[/CLOSE_AUDIT]"
 const SHIFT_SUMMARY_START = "[SHIFT_SUMMARY]"
 const SHIFT_SUMMARY_END = "[/SHIFT_SUMMARY]"
+const SHIFT_DRAFT_START = "[SHIFT_DRAFT]"
+const SHIFT_DRAFT_END = "[/SHIFT_DRAFT]"
 
 /**
  * Compute authoritative expected underground tank stock & automatic shift opening readings
@@ -551,12 +617,56 @@ export function parseShiftSummaryNotes(notes: string | null | undefined): Attend
   }
 }
 
+/**
+ * Preserve existing [OPEN_AUDIT], [CASH_DROPS], [RTT_EVENTS], and plain notes while saving/replacing [SHIFT_DRAFT]
+ * on an OPEN pump_shift row so supervisors can save manual nozzle readings & preview before closing.
+ */
+export function mergeDraftHandoverNotes(
+  existingNotes: string | null | undefined,
+  draftRecord: ShiftDraftRecord
+): string {
+  const openBlockMatch = existingNotes?.match(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]/)
+  const closeBlockMatch = existingNotes?.match(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]/)
+  const summaryBlockMatch = existingNotes?.match(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]/)
+  const cashDropsMatch = existingNotes?.match(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]/)
+  const rttEventsMatch = existingNotes?.match(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]/)
+  const draftBlock = `${SHIFT_DRAFT_START}${JSON.stringify(draftRecord)}${SHIFT_DRAFT_END}`
+  const cleanPlain = draftRecord.remarks?.trim() || stripOpeningAuditTag(existingNotes)
+  const parts = [
+    openBlockMatch?.[0],
+    closeBlockMatch?.[0],
+    summaryBlockMatch?.[0],
+    draftBlock,
+    cashDropsMatch?.[0],
+    rttEventsMatch?.[0],
+    cleanPlain,
+  ].filter(Boolean) as string[]
+  return parts.join("\n")
+}
+
+/**
+ * Extract saved ShiftDraftRecord from pump_shifts.handover_notes if present.
+ */
+export function parseShiftDraftNotes(notes: string | null | undefined): ShiftDraftRecord | null {
+  if (!notes) return null
+  const startIdx = notes.indexOf(SHIFT_DRAFT_START)
+  const endIdx = notes.indexOf(SHIFT_DRAFT_END)
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return null
+  try {
+    const jsonStr = notes.slice(startIdx + SHIFT_DRAFT_START.length, endIdx).trim()
+    return JSON.parse(jsonStr) as ShiftDraftRecord
+  } catch {
+    return null
+  }
+}
+
 export function stripOpeningAuditTag(notes: string | null | undefined): string {
   if (!notes) return ""
   return notes
     .replace(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]\s*/g, "")
     .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/g, "")
     .replace(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]\s*/g, "")
+    .replace(/\[SHIFT_DRAFT\][\s\S]*?\[\/SHIFT_DRAFT\]\s*/g, "")
     .replace(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]\s*/g, "")
     .replace(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]\s*/g, "")
     .trim()

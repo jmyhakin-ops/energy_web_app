@@ -1491,6 +1491,17 @@ export default function ShiftsPage() {
           allShifts={pumpShifts}
           onSave={handleEndShift}
           onSaveBatch={handleEndShiftBatch}
+          onDraftSaved={(updatedShifts) => {
+            const byId = new Map(updatedShifts.map((u) => [u.pump_shift_id, u.handover_notes]))
+            setPumpShifts((prev) =>
+              prev.map((s) => (byId.has(s.pump_shift_id) ? { ...s, handover_notes: byId.get(s.pump_shift_id) || undefined } : s))
+            )
+            setSelectedShift((prev) =>
+              prev && byId.has(prev.pump_shift_id)
+                ? { ...prev, handover_notes: byId.get(prev.pump_shift_id) || undefined }
+                : prev
+            )
+          }}
           onClose={() => {
             setShowEndModal(false)
             setSelectedShift(null)

@@ -5,6 +5,7 @@ import {
   parseOpeningAuditNotes,
   parseClosingAuditNotes,
   parseShiftSummaryNotes,
+  parseShiftDraftNotes,
   stripOpeningAuditTag,
   resolvePumpDualNozzles,
   type AttendantShiftSummaryRecord,
@@ -264,13 +265,29 @@ function resolveSummaryRecord(data: PrintableCloseShiftReportData): AttendantShi
         fuelColor: data.fuelColor,
         startMeter: data.openingMeter,
         stopMeter: data.closingMeter,
+        manualStopMeter: data.closingMeter,
+        autoCloseMeter: data.autoExpectedClosingMeter ?? Number((data.openingMeter + data.posRecordedLiters).toFixed(3)),
+        autoStopLiters: data.posRecordedLiters,
         totalLiters: data.meterSoldLiters,
+        meterVarianceLiters: Number((data.meterSoldLiters - data.posRecordedLiters).toFixed(3)),
+        meterVarianceKes: Number(((data.meterSoldLiters - data.posRecordedLiters) * data.exactFuelPrice).toFixed(2)),
+        meterStatus:
+          data.closingMeter === 0 && data.openingMeter === 0
+            ? "N/A"
+            : Math.abs(data.meterSoldLiters - data.posRecordedLiters) <= 0.1
+              ? "OK"
+              : "VAR",
         pricePerLiter: data.exactFuelPrice,
         totalAmount: fuelTotal,
         openingTime: data.openingTime,
+        posLiters: data.posRecordedLiters,
       },
     ],
     fuelTotal,
+    totalAutoLiters: data.posRecordedLiters,
+    totalManualLiters: data.meterSoldLiters,
+    meterVarianceLiters: Number((data.meterSoldLiters - data.posRecordedLiters).toFixed(3)),
+    meterVarianceKes: Number(((data.meterSoldLiters - data.posRecordedLiters) * data.exactFuelPrice).toFixed(2)),
     lubesLines: [],
     lubesTotal: 0,
     gasesLines: [],
@@ -292,7 +309,7 @@ function resolveSummaryRecord(data: PrintableCloseShiftReportData): AttendantShi
     actualTotalSales: Number(
       ((data.creditSales || 0) + (data.mpesaSales || 0) + (data.shiftExpenses || 0) + (data.actualCashCollected || 0)).toFixed(2)
     ),
-    variance: data.cashVariance,
+    variance: Number((data.cashVariance || 0).toFixed(2)),
     checkedBy: "",
     remarks: data.handoverNotes || "",
     recordedAt: data.closingTime || new Date().toISOString(),
@@ -341,7 +358,8 @@ function renderTwoPairTable(items: NonFuelLineItem[], minRows: number, totalValu
 }
 
 /**
- * Group nozzles cleanly under PRODUCT headings while preserving natural nozzle order.
+ * Group nozzles cleanly under PRODUCT headings while preserving natural nozzle order,
+ * displaying Start, Auto (POS) Stop, Manual Stop, Dispensed Ltrs, Auto Ltrs, Meter Variance, Price, and Total.
  */
 function renderProductsSection(summary: AttendantShiftSummaryRecord): string {
   const grouped = new Map<string, NozzleSummaryLine[]>()
@@ -354,6 +372,10 @@ function renderProductsSection(summary: AttendantShiftSummaryRecord): string {
 
   let sectionsHtml = ""
   let idxCounter = 0
+  let sumManualLiters = 0
+  let sumAutoLiters = 0
+  let sumMeterVarKes = 0
+
   grouped.forEach((nozzles, productName) => {
     const nozzleRows = nozzles
       .map((nz) => {
@@ -361,33 +383,97 @@ function renderProductsSection(summary: AttendantShiftSummaryRecord): string {
         const inferredNum = nz.nozzleNumber || (idxCounter % 2 === 0 ? 2 : 1)
         const pumpPart = nz.pumpName?.trim() || "Pump"
         const label = formatPumpNozzleName(pumpPart, inferredNum, nz.nozzleLabel)
-        return `<div class="nozzle-row">
-          <div class="nz-name">• <strong>${escapeHtml(label)}</strong></div>
-          <div class="nz-field"><span>STOP:</span> <strong>${escapeHtml(fmtPlainNum(nz.stopMeter, 3))}</strong></div>
-          <div class="nz-field"><span>START:</span> <strong>${escapeHtml(fmtPlainNum(nz.startMeter, 3))}</strong></div>
-          <div class="nz-field"><span>TOTAL LTRS:</span> <strong>${escapeHtml(fmtPlainNum(nz.totalLiters, 3))}</strong></div>
-          <div class="nz-field"><span>PRICE:</span> <strong>${escapeHtml(fmtPlainNum(nz.pricePerLiter, 3))}</strong></div>
-          <div class="nz-field nz-total"><span>TOTAL:</span> <strong>${escapeHtml(fmtMoneyVal(nz.totalAmount))}</strong></div>
-        </div>`
+        const manualStop = nz.manualStopMeter ?? nz.stopMeter ?? 0
+        const autoLtrs = nz.autoStopLiters ?? nz.posLiters ?? 0
+        const autoStop = nz.autoCloseMeter ?? Number(((nz.startMeter || 0) + autoLtrs).toFixed(3))
+        const varLtrs = nz.meterVarianceLiters ?? Number(((nz.totalLiters || 0) - autoLtrs).toFixed(3))
+        const varKes = nz.meterVarianceKes ?? Number((varLtrs * (nz.pricePerLiter || 0)).toFixed(2))
+        const isIdle = (nz.startMeter || 0) === 0 && manualStop === 0 && autoLtrs === 0
+        const varAbs = Math.abs(varLtrs)
+        const statusLabel = isIdle ? "N/A" : varAbs <= 0.1 ? "OK" : varLtrs > 0 ? "+GAIN" : "−SHORT"
+        const varColor = isIdle
+          ? "#64748b"
+          : varAbs <= 0.1
+            ? "#047857"
+            : varLtrs > 0
+              ? "#1d4ed8"
+              : "#b91c1c"
+        const varBg = isIdle
+          ? "#f1f5f9"
+          : varAbs <= 0.1
+            ? "#dcfce7"
+            : varLtrs > 0
+              ? "#dbeafe"
+              : "#fee2e2"
+
+        sumManualLiters += Number(nz.totalLiters || 0)
+        sumAutoLiters += Number(autoLtrs || 0)
+        sumMeterVarKes += Number(varKes || 0)
+
+        return `<tr>
+          <td class="nz-col-name"><strong>${escapeHtml(label)}</strong></td>
+          <td class="nz-col-num">${escapeHtml(fmtPlainNum(nz.startMeter, 3))}</td>
+          <td class="nz-col-num nz-auto-cell">${escapeHtml(fmtPlainNum(autoStop, 3))}</td>
+          <td class="nz-col-num nz-manual-cell"><strong>${escapeHtml(fmtPlainNum(manualStop, 3))}</strong></td>
+          <td class="nz-col-num" style="color:#1d4ed8;font-weight:800;">${escapeHtml(fmtPlainNum(nz.totalLiters, 3))}</td>
+          <td class="nz-col-num">${escapeHtml(fmtPlainNum(autoLtrs, 3))}</td>
+          <td class="nz-col-num">
+            <span class="nz-var-pill" style="background:${varBg};color:${varColor};">
+              ${varLtrs >= 0 ? "+" : ""}${escapeHtml(fmtPlainNum(varLtrs, 2))} L (${escapeHtml(statusLabel)})
+            </span>
+            ${varAbs > 0.1 ? `<div style="font-size:8.5px;color:${varColor};font-weight:800;margin-top:1px;">${varKes >= 0 ? "+" : "−"}KES ${escapeHtml(fmtMoneyVal(Math.abs(varKes)))}</div>` : ""}
+          </td>
+          <td class="nz-col-num">${escapeHtml(fmtPlainNum(nz.pricePerLiter, 3))}</td>
+          <td class="nz-col-num nz-total-cell"><strong>${escapeHtml(fmtMoneyVal(nz.totalAmount))}</strong></td>
+        </tr>`
       })
       .join("")
 
     const groupTotal = nozzles.reduce((acc, n) => acc + Number(n.totalAmount || 0), 0)
     const groupLiters = nozzles.reduce((acc, n) => acc + Number(n.totalLiters || 0), 0)
+    const groupAutoLiters = nozzles.reduce((acc, n) => acc + Number(n.autoStopLiters ?? n.posLiters ?? 0), 0)
+    const groupVarLiters = Number((groupLiters - groupAutoLiters).toFixed(3))
 
     sectionsHtml += `<div class="product-group break-avoid">
       <div class="product-head">
         <span>PRODUCT: <strong>${escapeHtml(productName.toUpperCase())}</strong></span>
-        <span class="product-sub">${escapeHtml(fmtPlainNum(groupLiters, 2))} L · Sub-Total KES ${escapeHtml(fmtMoneyVal(groupTotal))}</span>
+        <span class="product-sub">Manual ${escapeHtml(fmtPlainNum(groupLiters, 2))} L vs Auto ${escapeHtml(fmtPlainNum(groupAutoLiters, 2))} L · Var ${groupVarLiters >= 0 ? "+" : ""}${escapeHtml(fmtPlainNum(groupVarLiters, 2))} L · Sub-Total KES ${escapeHtml(fmtMoneyVal(groupTotal))}</span>
       </div>
-      <div class="nozzle-list">${nozzleRows}</div>
+      <table class="nozzle-tbl">
+        <thead>
+          <tr>
+            <th style="text-align:left;">Pump / Nozzle</th>
+            <th>Start Qty</th>
+            <th>Auto (POS) Stop</th>
+            <th>Manual Stop</th>
+            <th>Dispensed (L)</th>
+            <th>Auto Ltrs</th>
+            <th>Var (Manual−Auto)</th>
+            <th>Price/L</th>
+            <th>Total (KES)</th>
+          </tr>
+        </thead>
+        <tbody>${nozzleRows}</tbody>
+      </table>
     </div>`
   })
+
+  const netVarLiters = summary.meterVarianceLiters ?? Number((sumManualLiters - sumAutoLiters).toFixed(3))
+  const netVarKes = summary.meterVarianceKes ?? Number(sumMeterVarKes.toFixed(2))
+  const totalAutoDisplay = summary.totalAutoLiters ?? sumAutoLiters
+  const totalManualDisplay = summary.totalManualLiters ?? sumManualLiters
+  const netVarTone =
+    Math.abs(netVarLiters) <= 0.1
+      ? "color:#047857;background:#dcfce7;border-color:#86efac;"
+      : netVarLiters > 0
+        ? "color:#1d4ed8;background:#dbeafe;border-color:#93c5fd;"
+        : "color:#b91c1c;background:#fee2e2;border-color:#fca5a5;"
 
   return `<div class="products-wrap">
     ${sectionsHtml}
     <div class="fuel-total-bar">
-      <span>TOTAL FUEL VOLUME: <strong>${escapeHtml(fmtPlainNum(summary.nozzles.reduce((s, n) => s + Number(n.totalLiters || 0), 0), 2))} LTRS</strong></span>
+      <span>MANUAL DISPENSED: <strong>${escapeHtml(fmtPlainNum(totalManualDisplay, 2))} LTRS</strong> &nbsp;|&nbsp; AUTO (POS+RTT): <strong>${escapeHtml(fmtPlainNum(totalAutoDisplay, 2))} LTRS</strong></span>
+      <span class="var-pill" style="${netVarTone}">METER VAR: ${netVarLiters >= 0 ? "+" : ""}${escapeHtml(fmtPlainNum(netVarLiters, 2))} L (${netVarKes >= 0 ? "+" : "−"}KES ${escapeHtml(fmtMoneyVal(Math.abs(netVarKes)))})</span>
       <span class="fuel-total-amount">FUEL TOTAL: <strong>KES ${escapeHtml(fmtMoneyVal(summary.fuelTotal))}</strong></span>
     </div>
   </div>`
@@ -526,30 +612,50 @@ export function openPrintableCloseShiftReport(
     print-color-adjust: exact;
   }
   .product-sub { font-size: 9.5px; color: #cbd5e1; font-family: ui-monospace, monospace; }
-  .nozzle-list { padding: 4px 10px; }
-  .nozzle-row {
-    display: grid;
-    grid-template-columns: 1.25fr 1.05fr 1.05fr 0.95fr 0.8fr 1fr;
-    gap: 8px;
-    padding: 5px 2px;
-    border-bottom: 1px dashed #cbd5e1;
-    align-items: center;
-    font-size: 10.5px;
+  table.nozzle-tbl { width: 100%; border-collapse: collapse; font-size: 9.8px; }
+  table.nozzle-tbl th {
+    background: #eff6ff;
+    color: #1e3a8a;
+    font-size: 8.5px;
+    font-weight: 900;
+    text-transform: uppercase;
+    padding: 4.5px 6px;
+    border-bottom: 1.5px solid #bfdbfe;
+    text-align: right;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .nozzle-row:last-child { border-bottom: none; }
-  .nz-name { font-weight: 800; color: #0f172a; }
-  .nz-field { font-family: ui-monospace, monospace; white-space: nowrap; }
-  .nz-field span { font-family: 'Inter', sans-serif; font-size: 9px; font-weight: 800; color: #64748b; }
-  .nz-total { text-align: right; color: #047857; font-size: 11px; }
+  table.nozzle-tbl td {
+    padding: 4.5px 6px;
+    border-bottom: 1px dashed #cbd5e1;
+    vertical-align: middle;
+  }
+  table.nozzle-tbl tr:last-child td { border-bottom: none; }
+  .nz-col-name { text-align: left; font-weight: 800; color: #0f172a; }
+  .nz-col-num { text-align: right; font-family: ui-monospace, monospace; white-space: nowrap; }
+  .nz-auto-cell { color: #1e40af; background: #f8fafc; }
+  .nz-manual-cell { color: #0f172a; background: #fefce8; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .nz-total-cell { color: #047857; font-size: 10.5px; }
+  .nz-var-pill {
+    display: inline-block;
+    padding: 1.5px 5px;
+    border-radius: 999px;
+    font-size: 8.5px;
+    font-weight: 900;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   .fuel-total-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     background: #ecfdf5;
     border: 1.5px solid #059669;
     border-radius: 8px;
     padding: 6px 12px;
-    font-size: 11px;
+    font-size: 10.5px;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -812,10 +918,13 @@ export function openPrintableCloseShiftReport(
 
       <div class="pay-actual-bar">
         <span style="font-size:10px;color:#475569;font-weight:700;">Invoices + M-Pesa + Visa + Expenses + Cash</span>
-        <div style="display:flex;align-items:center;gap:12px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="actual-pill">Actual Total sales: KES ${escapeHtml(fmtMoneyVal(summary.actualTotalSales))}</span>
-          <span class="var-pill" style="background:${summary.variance < -0.5 ? "#fee2e2" : summary.variance > 0.5 ? "#eff6ff" : "#dcfce7"};color:${summary.variance < -0.5 ? "#b91c1c" : summary.variance > 0.5 ? "#1d4ed8" : "#15803d"};border-color:${summary.variance < -0.5 ? "#fca5a5" : summary.variance > 0.5 ? "#93c5fd" : "#86efac"};">
-            ${summary.variance >= 0 ? "+" : ""}${escapeHtml(fmtMoneyVal(summary.variance))} ${summary.variance < -0.5 ? "SHORT" : summary.variance > 0.5 ? "OVER" : "BALANCED"}
+          <span class="var-pill" style="background:${Number(summary.variance.toFixed(2)) < -0.5 ? "#fee2e2" : Number(summary.variance.toFixed(2)) > 0.5 ? "#eff6ff" : "#dcfce7"};color:${Number(summary.variance.toFixed(2)) < -0.5 ? "#b91c1c" : Number(summary.variance.toFixed(2)) > 0.5 ? "#1d4ed8" : "#15803d"};border-color:${Number(summary.variance.toFixed(2)) < -0.5 ? "#fca5a5" : Number(summary.variance.toFixed(2)) > 0.5 ? "#93c5fd" : "#86efac"};">
+            CASH VAR: ${Number(summary.variance.toFixed(2)) >= 0 ? "+" : ""}${escapeHtml(fmtMoneyVal(Number(summary.variance.toFixed(2))))} ${Number(summary.variance.toFixed(2)) < -0.5 ? "SHORT" : Number(summary.variance.toFixed(2)) > 0.5 ? "OVER" : "BALANCED"}
+          </span>
+          <span class="var-pill" style="background:${Math.abs(summary.meterVarianceLiters ?? diag.meterVsPosDiff) <= 0.1 ? "#dcfce7" : "#fef3c7"};color:${Math.abs(summary.meterVarianceLiters ?? diag.meterVsPosDiff) <= 0.1 ? "#15803d" : "#b45309"};border-color:${Math.abs(summary.meterVarianceLiters ?? diag.meterVsPosDiff) <= 0.1 ? "#86efac" : "#fcd34d"};">
+            METER VAR: ${(summary.meterVarianceLiters ?? diag.meterVsPosDiff) >= 0 ? "+" : ""}${escapeHtml(fmtPlainNum(summary.meterVarianceLiters ?? diag.meterVsPosDiff, 2))} L
           </span>
         </div>
       </div>
@@ -830,7 +939,7 @@ export function openPrintableCloseShiftReport(
         <div class="sign-field"><span>Time out:</span> ${escapeHtml(summary.timeOut || fmtTimeShort(data.closingTime))}</div>
       </div>
       <div class="sign-field" style="padding-top:4px;">
-        <span>Remarks/Variance:</span> ${escapeHtml(summary.remarks || stripOpeningAuditTag(data.handoverNotes) || "")}
+        <span>Remarks/Variance:</span> Cash ${Number(summary.variance.toFixed(2)) >= 0 ? "+" : ""}KES ${escapeHtml(fmtMoneyVal(Number(summary.variance.toFixed(2))))} · Meter ${(summary.meterVarianceLiters ?? diag.meterVsPosDiff) >= 0 ? "+" : ""}${escapeHtml(fmtPlainNum(summary.meterVarianceLiters ?? diag.meterVsPosDiff, 2))} L${(summary.remarks || stripOpeningAuditTag(data.handoverNotes)) ? ` · ${escapeHtml(summary.remarks || stripOpeningAuditTag(data.handoverNotes))}` : ""}
       </div>
       <div class="sign-row" style="grid-template-columns: 1.5fr 1fr 1fr;">
         <div class="sign-field"><span>Checked By:</span> ${escapeHtml(summary.checkedBy || "")}</div>
@@ -1160,8 +1269,20 @@ export async function printShiftAuditFromRecord(
   })
 
   // Always auto-construct a full DB-autofilled AttendantShiftSummaryRecord with Dual Nozzles (N1 & N2 per Pump) if no saved [SHIFT_SUMMARY] exists yet
+  // If a [SHIFT_DRAFT] was saved before closing, apply its manual nozzle readings, lubes/gases, RTT, payments & sign-off fields!
+  const savedDraft =
+    !savedSummary
+      ? relatedShifts
+          .map((s) => parseShiftDraftNotes(s.handover_notes))
+          .filter((d): d is NonNullable<typeof d> => Boolean(d && d.savedAt))
+          .sort((a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime())[0] || null
+      : null
+
   let resolvedSummary: AttendantShiftSummaryRecord | null = savedSummary
   if (!resolvedSummary) {
+    const draftNozzleMap = new Map(
+      (savedDraft?.nozzleDrafts || []).map((d) => [d.lineKey, d])
+    )
     const nozzles: NozzleSummaryLine[] = relatedShifts.flatMap((s) => {
       const price = Number(s.fuel_price_per_liter || s.pump?.fuel_type?.price_per_liter || 0)
       const shiftSales = validSales.filter(
@@ -1197,17 +1318,37 @@ export async function printShiftAuditFromRecord(
       const clsN1 = shCloseAudit?.nozzles?.find((n) => n.nozzleNumber === 1) || shCloseAudit?.nozzles?.[0]
       const clsN2 = shCloseAudit?.nozzles?.find((n) => n.nozzleNumber === 2) || shCloseAudit?.nozzles?.[1]
 
-      const n1Stop = clsN1
-        ? Number(clsN1.stopMeter)
-        : s.is_closed && s.closing_reading != null && !clsN2
-        ? Number(s.closing_reading) - openN2.physicalMeter
-        : Number((openN1.physicalMeter + posLiters).toFixed(3))
-      const n2Stop = clsN2 ? Number(clsN2.stopMeter) : openN2.physicalMeter
+      const drfN1 = draftNozzleMap.get(`${s.pump_shift_id}-n1`)
+      const drfN2 = draftNozzleMap.get(`${s.pump_shift_id}-n2`)
+      const rttHere =
+        savedDraft && s.pump_shift_id === shift.pump_shift_id
+          ? parseFloat(savedDraft.rttLitersText) || 0
+          : 0
 
-      const n1Liters = Math.max(0, exactDecimalDiff(n1Stop, openN1.physicalMeter))
-      const n2Liters = Math.max(0, exactDecimalDiff(n2Stop, openN2.physicalMeter))
-      const n1Price = Number(clsN1?.pricePerLiter || openN1.pricePerLiter || price)
-      const n2Price = Number(clsN2?.pricePerLiter || openN2.pricePerLiter || price)
+      const n1Start = drfN1 ? parseFloat(drfN1.startMeterText) || openN1.physicalMeter : openN1.physicalMeter
+      const n2Start = drfN2 ? parseFloat(drfN2.startMeterText) || openN2.physicalMeter : openN2.physicalMeter
+      const n1Stop = drfN1 && drfN1.stopMeterText.trim() !== ""
+        ? parseFloat(drfN1.stopMeterText) || n1Start
+        : clsN1
+          ? Number(clsN1.stopMeter)
+          : s.is_closed && s.closing_reading != null && !clsN2
+            ? Number(s.closing_reading) - openN2.physicalMeter
+            : Number((n1Start + posLiters + rttHere).toFixed(3))
+      const n2Stop = drfN2 && drfN2.stopMeterText.trim() !== ""
+        ? parseFloat(drfN2.stopMeterText) || n2Start
+        : clsN2
+          ? Number(clsN2.stopMeter)
+          : n2Start
+
+      const n1Liters = Math.max(0, exactDecimalDiff(n1Stop, n1Start))
+      const n2Liters = Math.max(0, exactDecimalDiff(n2Stop, n2Start))
+      const n1Price = Number((drfN1 && parseFloat(drfN1.priceText)) || clsN1?.pricePerLiter || openN1.pricePerLiter || price)
+      const n2Price = Number((drfN2 && parseFloat(drfN2.priceText)) || clsN2?.pricePerLiter || openN2.pricePerLiter || price)
+      const autoN1Liters = Number((posLiters + rttHere).toFixed(3))
+      const n1AutoStop = Number(clsN1?.autoStopMeter ?? Number((n1Start + autoN1Liters).toFixed(3)))
+      const n2AutoStop = Number(clsN2?.autoStopMeter ?? n2Start)
+      const n1VarLiters = Number((clsN1?.meterVarianceLiters ?? Number((n1Liters - autoN1Liters).toFixed(3))).toFixed(3))
+      const n2VarLiters = Number((clsN2?.meterVarianceLiters ?? n2Liters).toFixed(3))
 
       return [
         {
@@ -1219,9 +1360,20 @@ export async function printShiftAuditFromRecord(
           pumpName: s.pump?.pump_name || `Pump ${s.pump_shift_id}`,
           fuelName: openN1.fuelName || s.pump?.fuel_type?.fuel_name || "Fuel",
           fuelColor: s.pump?.fuel_type?.color_code,
-          startMeter: openN1.physicalMeter,
+          startMeter: n1Start,
           stopMeter: n1Stop,
+          manualStopMeter: n1Stop,
+          autoCloseMeter: n1AutoStop,
+          autoStopLiters: autoN1Liters,
           totalLiters: n1Liters,
+          meterVarianceLiters: n1VarLiters,
+          meterVarianceKes: Number((n1VarLiters * n1Price).toFixed(2)),
+          meterStatus:
+            n1Start === 0 && n1Stop === 0 && autoN1Liters === 0
+              ? "N/A"
+              : Math.abs(n1VarLiters) <= 0.1
+                ? "OK"
+                : "VAR",
           pricePerLiter: n1Price,
           totalAmount: Number((n1Price > 0 && n1Liters > 0 ? n1Liters * n1Price : posAmt).toFixed(2)),
           openingTime: s.opening_time,
@@ -1237,9 +1389,20 @@ export async function printShiftAuditFromRecord(
           pumpName: s.pump?.pump_name || `Pump ${s.pump_shift_id}`,
           fuelName: openN2.fuelName || s.pump?.fuel_type?.fuel_name || "Fuel",
           fuelColor: s.pump?.fuel_type?.color_code,
-          startMeter: openN2.physicalMeter,
+          startMeter: n2Start,
           stopMeter: n2Stop,
+          manualStopMeter: n2Stop,
+          autoCloseMeter: n2AutoStop,
+          autoStopLiters: 0,
           totalLiters: n2Liters,
+          meterVarianceLiters: n2VarLiters,
+          meterVarianceKes: Number((n2VarLiters * n2Price).toFixed(2)),
+          meterStatus:
+            n2Start === 0 && n2Stop === 0
+              ? "N/A"
+              : Math.abs(n2VarLiters) <= 0.1
+                ? "OK"
+                : "VAR",
           pricePerLiter: n2Price,
           totalAmount: Number((n2Liters * n2Price).toFixed(2)),
           openingTime: s.opening_time,
@@ -1248,10 +1411,16 @@ export async function printShiftAuditFromRecord(
         },
       ]
     })
+    const effectiveLubesLines = savedDraft?.lubesLines || fetchedLubes
+    const effectiveGasesLines = savedDraft?.gasesLines || fetchedGases
     const fuelTotal = Number(nozzles.reduce((acc, n) => acc + n.totalAmount, 0).toFixed(2))
-    const lubesTotal = Number(fetchedLubes.reduce((acc, l) => acc + l.amount, 0).toFixed(2))
-    const gasesTotal = Number(fetchedGases.reduce((acc, g) => acc + g.amount, 0).toFixed(2))
-    const expectedTotalSales = Number((fuelTotal + lubesTotal + gasesTotal).toFixed(2))
+    const lubesTotal = Number(effectiveLubesLines.reduce((acc, l) => acc + Number(l.amount || 0), 0).toFixed(2))
+    const gasesTotal = Number(effectiveGasesLines.reduce((acc, g) => acc + Number(g.amount || 0), 0).toFixed(2))
+    const draftRttLiters = savedDraft ? parseFloat(savedDraft.rttLitersText) || 0 : 0
+    const draftRttPrice = savedDraft ? parseFloat(savedDraft.rttPriceText) || nozzles[0]?.pricePerLiter || 0 : nozzles[0]?.pricePerLiter || 0
+    const draftRttAmount = Number((draftRttLiters * draftRttPrice).toFixed(2))
+    const grossTotalSales = Number((fuelTotal + lubesTotal + gasesTotal).toFixed(2))
+    const expectedTotalSales = Math.max(0, Number((grossTotalSales - draftRttAmount).toFixed(2)))
 
     const creditFuel = validSales
       .filter((s) => (s.payment_method || "").toLowerCase() === "credit")
@@ -1313,12 +1482,28 @@ export async function printShiftAuditFromRecord(
       .map((e) => String(e.amount))
       .join(" + ")
 
-    const invoicesTotal = Number((savedCreditSum > 0 ? savedCreditSum : creditFuel).toFixed(2))
-    const mpesaTotal = Number((savedMpesaSum > 0 ? savedMpesaSum : mpesaFuel + mpesaLubes + mpesaGases).toFixed(2))
-    const visaTotal = Number((visaFuel + visaLubes + visaGases).toFixed(2))
-    const expensesTotal = Number((savedExpenseSum > 0 ? savedExpenseSum : dbExpTotal).toFixed(2))
-    const cashTotal = Number((savedCashSum > 0 ? savedCashSum : cashFuel + cashLubes + cashGases).toFixed(2))
+    const invoicesTotal = savedDraft
+      ? Number((parseFloat(savedDraft.invoicesText) || 0).toFixed(2))
+      : Number((savedCreditSum > 0 ? savedCreditSum : creditFuel).toFixed(2))
+    const mpesaTotal = savedDraft
+      ? Number((parseFloat(savedDraft.mpesaText) || 0).toFixed(2))
+      : Number((savedMpesaSum > 0 ? savedMpesaSum : mpesaFuel + mpesaLubes + mpesaGases).toFixed(2))
+    const visaTotal = savedDraft
+      ? Number((parseFloat(savedDraft.visaTotalText) || 0).toFixed(2))
+      : Number((visaFuel + visaLubes + visaGases).toFixed(2))
+    const expensesTotal = savedDraft
+      ? Number((parseFloat(savedDraft.expensesTotalText) || 0).toFixed(2))
+      : Number((savedExpenseSum > 0 ? savedExpenseSum : dbExpTotal).toFixed(2))
+    const draftCashCoins = savedDraft ? parseFloat(savedDraft.cashCoinsText) || 0 : 0
+    const draftCashNotes = savedDraft ? parseFloat(savedDraft.cashNotesText) || 0 : 0
+    const cashTotal = savedDraft
+      ? Number((draftCashCoins + draftCashNotes).toFixed(2))
+      : Number((savedCashSum > 0 ? savedCashSum : cashFuel + cashLubes + cashGases).toFixed(2))
     const actualTotalSales = Number((invoicesTotal + mpesaTotal + visaTotal + expensesTotal + cashTotal).toFixed(2))
+    const totalManualL = Number(nozzles.reduce((acc, n) => acc + n.totalLiters, 0).toFixed(3))
+    const totalAutoL = Number(nozzles.reduce((acc, n) => acc + (n.autoStopLiters ?? n.posLiters ?? 0), 0).toFixed(3))
+    const totalMeterVarL = Number((totalManualL - totalAutoL).toFixed(3))
+    const totalMeterVarKes = Number(nozzles.reduce((acc, n) => acc + (n.meterVarianceKes ?? 0), 0).toFixed(2))
     const shiftNameUpper = (shift.shift?.shift_name || "SHIFT").replace(/\s*shift\s*/i, "").trim().toUpperCase() || "SHIFT"
 
     resolvedSummary = {
@@ -1332,33 +1517,37 @@ export async function printShiftAuditFromRecord(
       shiftWindow: shiftNameUpper,
       shiftDate: fmtDateShort(shift.opening_time),
       timeIn: fmtTimeShort(shift.opening_time),
-      timeOut: shift.closing_time ? fmtTimeShort(shift.closing_time) : "Live Open",
+      timeOut: savedDraft?.timeOutText || (shift.closing_time ? fmtTimeShort(shift.closing_time) : "Live Open"),
       pumpShiftIds: targetShiftIds,
       nozzles,
       fuelTotal,
-      lubesLines: fetchedLubes,
+      totalAutoLiters: totalAutoL,
+      totalManualLiters: totalManualL,
+      meterVarianceLiters: totalMeterVarL,
+      meterVarianceKes: totalMeterVarKes,
+      lubesLines: effectiveLubesLines,
       lubesTotal,
-      gasesLines: fetchedGases,
+      gasesLines: effectiveGasesLines,
       gasesTotal,
-      rttLiters: 0,
-      rttPricePerLiter: nozzles[0]?.pricePerLiter || 0,
-      rttAmount: 0,
-      grossTotalSales: expectedTotalSales,
+      rttLiters: draftRttLiters,
+      rttPricePerLiter: draftRttPrice,
+      rttAmount: draftRttAmount,
+      grossTotalSales,
       expectedTotalSales,
       invoicesTotal,
       mpesaTotal,
-      visaDetail: visaTotal > 0 ? String(visaTotal) : "",
+      visaDetail: savedDraft?.visaDetailText || (visaTotal > 0 ? String(visaTotal) : ""),
       visaTotal,
-      expensesDetail: dbExpDetail || (expensesTotal > 0 ? String(expensesTotal) : ""),
+      expensesDetail: savedDraft?.expensesDetailText || dbExpDetail || (expensesTotal > 0 ? String(expensesTotal) : ""),
       expensesTotal,
-      cashCoins: 0,
-      cashNotes: cashTotal,
+      cashCoins: draftCashCoins,
+      cashNotes: savedDraft ? draftCashNotes : cashTotal,
       cashTotal,
       actualTotalSales,
-      variance: exactDecimalDiff(actualTotalSales, expectedTotalSales),
-      checkedBy: "",
-      remarks: cleanNote,
-      recordedAt: shift.closing_time || new Date().toISOString(),
+      variance: Number((actualTotalSales - expectedTotalSales).toFixed(2)),
+      checkedBy: savedDraft?.checkedByText || "",
+      remarks: savedDraft?.remarks || cleanNote,
+      recordedAt: savedDraft?.savedAt || shift.closing_time || new Date().toISOString(),
     }
   }
 
