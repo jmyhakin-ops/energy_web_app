@@ -13,6 +13,10 @@ import com.energyapp.util.ShiftXReportData
 import com.energyapp.util.ShiftXReportPumpLine
 import com.energyapp.util.ThermalPrinterManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -163,6 +167,15 @@ class AttendantDashboardViewModel @Inject constructor(
     val uiState: StateFlow<AttendantDashboardUiState> = _uiState.asStateFlow()
 
     private var currentUserId: Int? = null
+    private var loadDataJob: Job? = null
+
+    private data class ShiftDateWindow(
+        val shiftIds: Set<Int>,
+        val earliestOpenMs: Long,
+        val earliestOpenEatDate: String,
+        val eatToday: String,
+        val utcToday: String
+    )
 
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
@@ -202,38 +215,140 @@ class AttendantDashboardViewModel @Inject constructor(
         }
     }
 
-    private fun loadAllData() {
-        loadStationAndPumps()
-        loadActiveShifts()
-        loadSalesData()
-        loadCashDrops()
-        loadFuelReturns()
-        loadAttendantExpenses()
-    }
-
-    private fun loadCashDrops() {
+    private fun loadAllData(showLoading: Boolean = true) {
         val userId = currentUserId ?: return
-        viewModelScope.launch {
-            try {
-                val res = apiService.getCashDropsForAttendant(userId)
-                val allDrops = res.getOrNull() ?: emptyList()
-                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
-                }.format(Date())
-                val todayDrops = allDrops.filter { d ->
-                    val raw = d.dropTime ?: d.createdAt
-                    val key = toEatDateKey(raw)
-                    key == eatToday || raw?.take(10) == eatToday
-                }
-                _uiState.update {
-                    it.copy(
-                        cashDropsToday = todayDrops,
-                        totalCashDroppedToday = todayDrops.sumOf { drop -> drop.dropAmount }
-                    )
+        loadStationAndPumps()
+        loadDataJob?.cancel()
+        loadDataJob = viewModelScope.launch {
+            if (showLoading) {
+                _uiState.update { it.copy(isLoading = true, error = null) }
+            }
+            val shifts = try {
+                val res = apiService.getActiveShiftsForAttendant(userId)
+                if (res.isSuccess) {
+                    val list = res.getOrNull() ?: emptyList()
+                    _uiState.update { it.copy(activeShifts = list) }
+                    Log.d(TAG, "✅ ${list.size} active shift(s) loaded")
+                    list
+                } else {
+                    _uiState.value.activeShifts
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Cash drops load skipped: ${e.message}")
+                Log.e(TAG, "Error loading active shifts: ${e.message}")
+                _uiState.value.activeShifts
             }
+            coroutineScope {
+                launch { loadSalesDataInternal(userId, shifts) }
+                launch { loadCashDropsInternal(userId, shifts) }
+                launch { loadFuelReturnsInternal(userId, shifts) }
+                launch { loadAttendantExpensesInternal(userId, shifts) }
+            }
+        }
+    }
+
+    private suspend fun resolveActiveShifts(userId: Int, shiftsOverride: List<PumpShiftResponse>?): List<PumpShiftResponse> {
+        if (shiftsOverride != null) return shiftsOverride
+        val cached = _uiState.value.activeShifts
+        if (cached.isNotEmpty()) return cached
+        return try {
+            val res = apiService.getActiveShiftsForAttendant(userId)
+            val list = res.getOrNull() ?: emptyList()
+            if (list.isNotEmpty()) {
+                _uiState.update { it.copy(activeShifts = list) }
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun buildShiftDateWindow(shifts: List<PumpShiftResponse>): ShiftDateWindow {
+        val eatFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+        }
+        val utcFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val now = Date()
+        val eatToday = eatFmt.format(now)
+        val utcToday = utcFmt.format(now)
+        val shiftIds = shifts.map { it.pumpShiftId }.filter { it > 0 }.toSet()
+        val earliestOpenMs = shifts
+            .mapNotNull { parseTimestampMs(it.openingTime).takeIf { ms -> ms > 0L } }
+            .minOrNull() ?: 0L
+        val earliestOpenEatDate = if (earliestOpenMs > 0L) {
+            eatFmt.format(Date(earliestOpenMs))
+        } else {
+            eatToday
+        }
+        return ShiftDateWindow(
+            shiftIds = shiftIds,
+            earliestOpenMs = earliestOpenMs,
+            earliestOpenEatDate = earliestOpenEatDate,
+            eatToday = eatToday,
+            utcToday = utcToday
+        )
+    }
+
+    private fun isTodayInWindow(window: ShiftDateWindow, rawTimestamp: String?, recordDateOnly: String? = null): Boolean {
+        val key = toEatDateKey(rawTimestamp)
+        return key == window.eatToday ||
+            rawTimestamp?.take(10) == window.eatToday ||
+            rawTimestamp?.take(10) == window.utcToday ||
+            recordDateOnly?.take(10) == window.eatToday
+    }
+
+    private fun isRecordInShiftWindow(
+        window: ShiftDateWindow,
+        rawTimestamp: String?,
+        recordShiftId: Int? = null,
+        recordDateOnly: String? = null
+    ): Boolean {
+        if (window.shiftIds.isNotEmpty()) {
+            if (recordShiftId != null && recordShiftId > 0) {
+                return recordShiftId in window.shiftIds
+            }
+            val ts = parseTimestampMs(rawTimestamp)
+            if (ts > 0L && window.earliestOpenMs > 0L) {
+                return ts >= (window.earliestOpenMs - 120_000L)
+            }
+            if (!recordDateOnly.isNullOrBlank()) {
+                return recordDateOnly.take(10) >= window.earliestOpenEatDate
+            }
+            val eatKey = toEatDateKey(rawTimestamp)
+            return eatKey.isNotBlank() && eatKey >= window.earliestOpenEatDate
+        }
+        return isTodayInWindow(window, rawTimestamp, recordDateOnly)
+    }
+
+    private fun loadCashDrops(shiftsOverride: List<PumpShiftResponse>? = null) {
+        val userId = currentUserId ?: return
+        viewModelScope.launch {
+            val shifts = resolveActiveShifts(userId, shiftsOverride)
+            loadCashDropsInternal(userId, shifts)
+        }
+    }
+
+    private suspend fun loadCashDropsInternal(userId: Int, shifts: List<PumpShiftResponse>) {
+        try {
+            val res = apiService.getCashDropsForAttendant(userId)
+            val allDrops = res.getOrNull() ?: emptyList()
+            val window = buildShiftDateWindow(shifts)
+            val activeDrops = allDrops.filter { d ->
+                isRecordInShiftWindow(
+                    window = window,
+                    rawTimestamp = d.dropTime ?: d.createdAt,
+                    recordShiftId = d.pumpShiftId
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    cashDropsToday = activeDrops,
+                    totalCashDroppedToday = activeDrops.sumOf { drop -> drop.dropAmount }
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cash drops load skipped: ${e.message}")
         }
     }
 
@@ -338,7 +453,7 @@ class AttendantDashboardViewModel @Inject constructor(
                             successMessage = "✅ Dropped KES ${String.format("%,.0f", dropAmount)} (${dropCode}) • Cash Left With You: KES ${String.format("%,.0f", remainingAfter)}"
                         )
                     }
-                    loadCashDrops()
+                    loadAllData(showLoading = false)
                 } else {
                     _uiState.update {
                         it.copy(
@@ -368,31 +483,36 @@ class AttendantDashboardViewModel @Inject constructor(
         return state.fuelTypes.find { it.fuelTypeId == pump.fuelTypeId }?.pricePerLiter ?: 0.0
     }
 
-    private fun loadFuelReturns() {
+    private fun loadFuelReturns(shiftsOverride: List<PumpShiftResponse>? = null) {
         val userId = currentUserId ?: return
         viewModelScope.launch {
-            try {
-                val res = apiService.getFuelReturnsForAttendant(userId)
-                val allReturns = res.getOrNull() ?: emptyList()
-                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
-                }.format(Date())
-                val todayReturns = allReturns.filter { r ->
-                    val raw = r.returnTime ?: r.createdAt
-                    val key = toEatDateKey(raw)
-                    key == eatToday || raw?.take(10) == eatToday
-                }
-                _uiState.update {
-                    it.copy(
-                        fuelReturnsToday = todayReturns,
-                        totalRttLitersToday = todayReturns.sumOf { r -> r.litersReturned },
-                        totalRttAmountToday = todayReturns.sumOf { r -> r.amountValue },
-                        cashOffsetRttToday = todayReturns.filter { r -> r.deductFromPosCash }.sumOf { r -> r.amountValue }
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Fuel returns load skipped: ${e.message}")
+            val shifts = resolveActiveShifts(userId, shiftsOverride)
+            loadFuelReturnsInternal(userId, shifts)
+        }
+    }
+
+    private suspend fun loadFuelReturnsInternal(userId: Int, shifts: List<PumpShiftResponse>) {
+        try {
+            val res = apiService.getFuelReturnsForAttendant(userId)
+            val allReturns = res.getOrNull() ?: emptyList()
+            val window = buildShiftDateWindow(shifts)
+            val activeReturns = allReturns.filter { r ->
+                isRecordInShiftWindow(
+                    window = window,
+                    rawTimestamp = r.returnTime ?: r.createdAt,
+                    recordShiftId = r.pumpShiftId
+                )
             }
+            _uiState.update {
+                it.copy(
+                    fuelReturnsToday = activeReturns,
+                    totalRttLitersToday = activeReturns.sumOf { r -> r.litersReturned },
+                    totalRttAmountToday = activeReturns.sumOf { r -> r.amountValue },
+                    cashOffsetRttToday = activeReturns.filter { r -> r.deductFromPosCash }.sumOf { r -> r.amountValue }
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Fuel returns load skipped: ${e.message}")
         }
     }
 
@@ -537,7 +657,7 @@ class AttendantDashboardViewModel @Inject constructor(
                             successMessage = "✅ Return Fuel ($returnCode) saved: ${String.format(Locale.US, "%.2f", liters)} L on $pumpLabel Nozzle ${state.rttNozzleCode} (KES ${String.format(Locale.US, "%,.0f", amountVal)})"
                         )
                     }
-                    loadFuelReturns()
+                    loadAllData(showLoading = false)
                 } else {
                     _uiState.update {
                         it.copy(
@@ -559,30 +679,38 @@ class AttendantDashboardViewModel @Inject constructor(
 
     // ==================== PUMP ATTENDANT SHIFT EXPENSES ====================
 
-    private fun loadAttendantExpenses() {
+    private fun loadAttendantExpenses(shiftsOverride: List<PumpShiftResponse>? = null) {
         val userId = currentUserId ?: return
         viewModelScope.launch {
-            try {
-                val res = apiService.getExpensesForAttendant(userId)
-                val allExp = res.getOrNull() ?: emptyList()
-                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
-                }.format(Date())
-                val todayExpenses = allExp.filter { ex ->
-                    !ex.status.equals("rejected", ignoreCase = true) && (
-                        ex.expenseDate.take(10) == eatToday ||
-                            toEatDateKey(ex.createdAt) == eatToday
-                        )
-                }
-                _uiState.update {
-                    it.copy(
-                        expensesToday = todayExpenses,
-                        totalExpensesToday = todayExpenses.sumOf { ex -> ex.amount }
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Attendant expenses load skipped: ${e.message}")
+            val shifts = resolveActiveShifts(userId, shiftsOverride)
+            loadAttendantExpensesInternal(userId, shifts)
+        }
+    }
+
+    private suspend fun loadAttendantExpensesInternal(userId: Int, shifts: List<PumpShiftResponse>) {
+        try {
+            val res = apiService.getExpensesForAttendant(userId)
+            val allExp = res.getOrNull() ?: emptyList()
+            val window = buildShiftDateWindow(shifts)
+            val shiftTagRegex = Regex("\\[SHIFT:#(\\d+)]")
+            val activeExpenses = allExp.filter { ex ->
+                if (ex.status.equals("rejected", ignoreCase = true)) return@filter false
+                val noteShiftId = shiftTagRegex.find(ex.notes ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
+                isRecordInShiftWindow(
+                    window = window,
+                    rawTimestamp = ex.createdAt ?: ex.expenseDate,
+                    recordShiftId = noteShiftId,
+                    recordDateOnly = ex.expenseDate
+                )
             }
+            _uiState.update {
+                it.copy(
+                    expensesToday = activeExpenses,
+                    totalExpensesToday = activeExpenses.sumOf { ex -> ex.amount }
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Attendant expenses load skipped: ${e.message}")
         }
     }
 
@@ -671,7 +799,7 @@ class AttendantDashboardViewModel @Inject constructor(
                             successMessage = "✅ Shift Expense ($expCode) KES ${String.format(Locale.US, "%,.0f", amt)} saved & synced with Close Shift"
                         )
                     }
-                    loadAttendantExpenses()
+                    loadAllData(showLoading = false)
                 } else {
                     _uiState.update {
                         it.copy(
@@ -1586,30 +1714,44 @@ class AttendantDashboardViewModel @Inject constructor(
 
     // ==================== SALES DATA ====================
 
-    private fun toEatDateKey(rawTimestamp: String?): String {
+    private fun parseTimestampMs(rawTimestamp: String?): Long {
         val raw = rawTimestamp?.trim().orEmpty()
-        if (raw.isEmpty()) return ""
-        val eatFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("Africa/Nairobi")
-        }
+        if (raw.isEmpty()) return 0L
+        val normalized = raw
+            .replace(" ", "T")
+            .replace(Regex("\\.\\d+"), "")
         val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
             "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
             "yyyy-MM-dd'T'HH:mm:ss'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss"
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd"
         )
         for (pattern in patterns) {
             try {
                 val parser = SimpleDateFormat(pattern, Locale.US).apply {
-                    if (!pattern.contains("XXX")) {
-                        timeZone = TimeZone.getTimeZone("UTC")
+                    when (pattern) {
+                        "yyyy-MM-dd" -> timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+                        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                        "yyyy-MM-dd'T'HH:mm:ss" -> timeZone = TimeZone.getTimeZone("UTC")
                     }
                 }
-                val parsed = parser.parse(raw)
-                if (parsed != null) return eatFmt.format(parsed)
+                val candidate = if (pattern == "yyyy-MM-dd") normalized.take(10) else normalized
+                val parsed = parser.parse(candidate)
+                if (parsed != null) return parsed.time
             } catch (_: Exception) {
             }
+        }
+        return 0L
+    }
+
+    private fun toEatDateKey(rawTimestamp: String?): String {
+        val raw = rawTimestamp?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        val ts = parseTimestampMs(raw)
+        if (ts > 0L) {
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+            }.format(Date(ts))
         }
         return raw.take(10)
     }
@@ -1621,124 +1763,161 @@ class AttendantDashboardViewModel @Inject constructor(
             st == "visa" || st == "card" || st == "visa_card" || st == "pdq"
     }
 
-    private fun loadSalesData() {
-        val userId = currentUserId ?: return
+    private fun saleRowAmount(row: SaleResponse): Double =
+        if (row.amount > 0.0) row.amount else (row.totalAmount ?: 0.0)
 
+    private fun loadSalesData(shiftsOverride: List<PumpShiftResponse>? = null) {
+        val userId = currentUserId ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
+            val shifts = resolveActiveShifts(userId, shiftsOverride)
+            loadSalesDataInternal(userId, shifts)
+        }
+    }
 
-            try {
-                val eatToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("Africa/Nairobi")
-                }.format(Date())
-                val utcToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }.format(Date())
+    private suspend fun loadSalesDataInternal(userId: Int, shifts: List<PumpShiftResponse>) {
+        try {
+            val window = buildShiftDateWindow(shifts)
 
-                fun isToday(raw: String?): Boolean {
-                    val key = toEatDateKey(raw)
-                    return key == eatToday || raw?.take(10) == eatToday || raw?.take(10) == utcToday
+            // Fetch both attendant-attributed sales AND all sales linked to attendant's active pump_shift_ids
+            // so active overnight / multi-day / multi-pump shifts always include every shift sale.
+            val (attendantSales, shiftSalesList, lubesList, gasesList) = coroutineScope {
+                val attDeferred = async { apiService.getSalesByAttendant(userId).getOrNull() ?: emptyList() }
+                val shiftDeferred = async {
+                    if (shifts.isNotEmpty()) {
+                        shifts.map { shift ->
+                            async { apiService.getSalesByPumpShift(shift.pumpShiftId).getOrNull() ?: emptyList() }
+                        }.awaitAll().flatten()
+                    } else {
+                        emptyList()
+                    }
                 }
+                val lubesDeferred = async {
+                    try {
+                        apiService.getRecentLubricantSales(limit = 200).getOrNull() ?: emptyList()
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+                val gasesDeferred = async {
+                    try {
+                        apiService.getRecentGasSales(limit = 200).getOrNull() ?: emptyList()
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+                Tuple4(
+                    attDeferred.await(),
+                    shiftDeferred.await(),
+                    lubesDeferred.await(),
+                    gasesDeferred.await()
+                )
+            }
 
-                val salesResult = apiService.getSalesByAttendant(userId)
-                val sales = salesResult.getOrNull() ?: emptyList()
-                val todaySales = sales.filter { isToday(it.saleTime) }
+            val mergedById = LinkedHashMap<Int, SaleResponse>()
+            for (s in attendantSales) mergedById[s.saleId] = s
+            for (s in shiftSalesList) mergedById[s.saleId] = s
 
-                val creditFuelRows = todaySales.filter {
-                    it.transactionStatus.equals("CREDIT", ignoreCase = true) ||
-                        it.paymentMethod.equals("credit", ignoreCase = true)
-                }
-                val visaFuelRows = todaySales.filter {
-                    it !in creditFuelRows && isVisaOrCardPayment(it.paymentMethod, it.transactionStatus)
-                }
-                val mpesaFuelRows = todaySales.filter {
-                    it !in creditFuelRows && it !in visaFuelRows && (
-                        !it.mpesaReceiptNumber.isNullOrEmpty() ||
-                            it.paymentMethod.equals("mpesa", ignoreCase = true) ||
-                            it.paymentMethod.equals("c2b", ignoreCase = true) ||
-                            it.transactionStatus.equals("M-PESA", ignoreCase = true)
-                        )
-                }
-                val cashFuelRows = todaySales.filter {
-                    it !in creditFuelRows && it !in visaFuelRows && it !in mpesaFuelRows
-                }
+            val activeFuelSales = mergedById.values.filter { row ->
+                val statusUpper = row.transactionStatus.trim().uppercase(Locale.US)
+                if (statusUpper in setOf("FAILED", "CANCELLED", "PENDING", "VOIDED")) return@filter false
+                isRecordInShiftWindow(
+                    window = window,
+                    rawTimestamp = row.saleTime,
+                    recordShiftId = row.pumpShiftId
+                )
+            }
 
-                val lubesList = try {
-                    apiService.getRecentLubricantSales(limit = 200).getOrNull() ?: emptyList()
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                val todayLubes = lubesList.filter { row ->
-                    (row.attendantId == userId || row.attendantId == null) && isToday(row.createdAt)
-                }
-
-                val gasesList = try {
-                    apiService.getRecentGasSales(limit = 200).getOrNull() ?: emptyList()
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                val todayGases = gasesList.filter { row ->
-                    (row.attendantId == userId || row.attendantId == null) && isToday(row.createdAt)
-                }
-
-                val lubesVisa = todayLubes.filter { isVisaOrCardPayment(it.paymentMethod) }
-                val gasesVisa = todayGases.filter { isVisaOrCardPayment(it.paymentMethod) }
-                val lubesCredit = todayLubes.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
-                val gasesCredit = todayGases.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
-                val lubesMpesa = todayLubes.filter {
-                    it.paymentMethod.equals("mpesa", ignoreCase = true) ||
-                        it.paymentMethod.equals("c2b", ignoreCase = true)
-                }
-                val gasesMpesa = todayGases.filter {
-                    it.paymentMethod.equals("mpesa", ignoreCase = true) ||
-                        it.paymentMethod.equals("c2b", ignoreCase = true)
-                }
-                val lubesCash = todayLubes.filter {
-                    it !in lubesVisa && it !in lubesCredit && it !in lubesMpesa
-                }
-                val gasesCash = todayGases.filter {
-                    it !in gasesVisa && it !in gasesCredit && it !in gasesMpesa
-                }
-
-                val mpesaSales = mpesaFuelRows.sumOf { it.amount }
-                val cashSales = cashFuelRows.sumOf { it.amount } +
-                    lubesCash.sumOf { it.totalAmount } +
-                    gasesCash.sumOf { it.totalAmount }
-                val creditSales = creditFuelRows.sumOf { it.amount } +
-                    lubesCredit.sumOf { it.totalAmount } +
-                    gasesCredit.sumOf { it.totalAmount }
-                val creditCount = creditFuelRows.size + lubesCredit.size + gasesCredit.size
-
-                val visaSales = visaFuelRows.sumOf { it.amount } +
-                    lubesVisa.sumOf { it.totalAmount } +
-                    gasesVisa.sumOf { it.totalAmount }
-                val visaCount = visaFuelRows.size + lubesVisa.size + gasesVisa.size
-
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        totalMpesaSales = mpesaSales,
-                        totalCashSales = cashSales,
-                        totalCreditSales = creditSales,
-                        totalCreditCount = creditCount,
-                        totalVisaCardSales = visaSales,
-                        totalVisaCardCount = visaCount,
-                        totalLubesSold = todayLubes.sumOf { l -> l.totalAmount },
-                        totalLubesUnits = todayLubes.sumOf { l -> l.quantity },
-                        totalGasesSold = todayGases.sumOf { g -> g.totalAmount },
-                        totalGasesUnits = todayGases.sumOf { g -> g.quantity }
+            val creditFuelRows = activeFuelSales.filter {
+                it.transactionStatus.equals("CREDIT", ignoreCase = true) ||
+                    it.paymentMethod.equals("credit", ignoreCase = true)
+            }
+            val visaFuelRows = activeFuelSales.filter {
+                it !in creditFuelRows && isVisaOrCardPayment(it.paymentMethod, it.transactionStatus)
+            }
+            val mpesaFuelRows = activeFuelSales.filter {
+                it !in creditFuelRows && it !in visaFuelRows && (
+                    !it.mpesaReceiptNumber.isNullOrEmpty() ||
+                        it.paymentMethod.equals("mpesa", ignoreCase = true) ||
+                        it.paymentMethod.equals("c2b", ignoreCase = true) ||
+                        it.transactionStatus.equals("M-PESA", ignoreCase = true)
                     )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        error = "Failed to load sales: ${e.message}"
-                    )
-                }
+            }
+            val cashFuelRows = activeFuelSales.filter {
+                it !in creditFuelRows && it !in visaFuelRows && it !in mpesaFuelRows
+            }
+
+            val stationId = _uiState.value.assignedStationId
+            val activeLubes = lubesList.filter { row ->
+                val belongsToAttendant = row.attendantId == userId ||
+                    (row.attendantId == null && (stationId <= 0 || row.stationId == null || row.stationId == stationId))
+                belongsToAttendant && isRecordInShiftWindow(window, row.createdAt)
+            }
+            val activeGases = gasesList.filter { row ->
+                val belongsToAttendant = row.attendantId == userId ||
+                    (row.attendantId == null && (stationId <= 0 || row.stationId == null || row.stationId == stationId))
+                belongsToAttendant && isRecordInShiftWindow(window, row.createdAt)
+            }
+
+            val lubesVisa = activeLubes.filter { isVisaOrCardPayment(it.paymentMethod) }
+            val gasesVisa = activeGases.filter { isVisaOrCardPayment(it.paymentMethod) }
+            val lubesCredit = activeLubes.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
+            val gasesCredit = activeGases.filter { it.paymentMethod.equals("credit", ignoreCase = true) }
+            val lubesMpesa = activeLubes.filter {
+                it.paymentMethod.equals("mpesa", ignoreCase = true) ||
+                    it.paymentMethod.equals("c2b", ignoreCase = true)
+            }
+            val gasesMpesa = activeGases.filter {
+                it.paymentMethod.equals("mpesa", ignoreCase = true) ||
+                    it.paymentMethod.equals("c2b", ignoreCase = true)
+            }
+            val lubesCash = activeLubes.filter {
+                it !in lubesVisa && it !in lubesCredit && it !in lubesMpesa
+            }
+            val gasesCash = activeGases.filter {
+                it !in gasesVisa && it !in gasesCredit && it !in gasesMpesa
+            }
+
+            val mpesaSales = mpesaFuelRows.sumOf(::saleRowAmount)
+            val cashSales = cashFuelRows.sumOf(::saleRowAmount) +
+                lubesCash.sumOf { it.totalAmount } +
+                gasesCash.sumOf { it.totalAmount }
+            val creditSales = creditFuelRows.sumOf(::saleRowAmount) +
+                lubesCredit.sumOf { it.totalAmount } +
+                gasesCredit.sumOf { it.totalAmount }
+            val creditCount = creditFuelRows.size + lubesCredit.size + gasesCredit.size
+
+            val visaSales = visaFuelRows.sumOf(::saleRowAmount) +
+                lubesVisa.sumOf { it.totalAmount } +
+                gasesVisa.sumOf { it.totalAmount }
+            val visaCount = visaFuelRows.size + lubesVisa.size + gasesVisa.size
+
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    totalMpesaSales = mpesaSales,
+                    totalCashSales = cashSales,
+                    totalCreditSales = creditSales,
+                    totalCreditCount = creditCount,
+                    totalVisaCardSales = visaSales,
+                    totalVisaCardCount = visaCount,
+                    totalLubesSold = activeLubes.sumOf { l -> l.totalAmount },
+                    totalLubesUnits = activeLubes.sumOf { l -> l.quantity },
+                    totalGasesSold = activeGases.sumOf { g -> g.totalAmount },
+                    totalGasesUnits = activeGases.sumOf { g -> g.quantity }
+                )
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    error = "Failed to load sales: ${e.message}"
+                )
             }
         }
     }
+
+    private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     /**
      * Build an ISO-8601 UTC time string from custom hour:minute on today's date.

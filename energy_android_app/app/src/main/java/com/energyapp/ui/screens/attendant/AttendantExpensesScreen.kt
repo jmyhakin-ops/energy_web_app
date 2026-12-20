@@ -129,8 +129,9 @@ fun AttendantExpensesScreen(
                                 shape = RoundedCornerShape(20.dp),
                                 color = Color(0xFFE11D48).copy(alpha = 0.30f)
                             ) {
+                                val badgeSuffix = if (uiState.activeShifts.isNotEmpty()) "Shift" else "Today"
                                 Text(
-                                    text = "${uiState.expensesToday.size} Today",
+                                    text = "${uiState.expensesToday.size} $badgeSuffix",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFFECDD3),
@@ -143,13 +144,13 @@ fun AttendantExpensesScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Expenses Today", fontSize = 10.sp, color = Color(0xFFFDA4AF))
+                                Text("Sold Cash", fontSize = 10.sp, color = Color(0xFFBFDBFE))
                                 Text(
-                                    text = String.format(Locale.US, "KES %,.0f", uiState.totalExpensesToday),
-                                    fontSize = 15.sp,
+                                    text = String.format(Locale.US, "KES %,.0f", uiState.totalCashSales),
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.Black,
                                     color = Color.White,
                                     maxLines = 1,
@@ -157,23 +158,44 @@ fun AttendantExpensesScreen(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Drops Safe", fontSize = 10.sp, color = Color(0xFFA7F3D0))
+                                Text("Cash Left w/ You", fontSize = 10.sp, color = Color(0xFFFDE68A))
                                 Text(
-                                    text = String.format(Locale.US, "KES %,.0f", uiState.totalCashDroppedToday),
-                                    fontSize = 15.sp,
+                                    text = String.format(Locale.US, "KES %,.0f", uiState.remainingCashWithAttendant),
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color(0xFF6EE7B7),
+                                    color = Color(0xFFFCD34D),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Shift Expenses", fontSize = 10.sp, color = Color(0xFFFDA4AF))
+                                Text(
+                                    text = String.format(Locale.US, "KES %,.0f", uiState.totalExpensesToday),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFECDD3),
                                     maxLines = 1,
                                     softWrap = false
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Cash w/ You", fontSize = 10.sp, color = Color(0xFFFDE68A))
+                                Text("Drops Safe / RTT", fontSize = 10.sp, color = Color(0xFFA7F3D0))
                                 Text(
-                                    text = String.format(Locale.US, "KES %,.0f", uiState.remainingCashWithAttendant),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color(0xFFFCD34D),
+                                    text = String.format(
+                                        Locale.US,
+                                        "KES %,.0f",
+                                        uiState.totalCashDroppedToday + uiState.cashOffsetRttToday
+                                    ),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF6EE7B7),
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -186,7 +208,15 @@ fun AttendantExpensesScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Expenses captured here automatically appear on Close Shift Summary & Expenses Management, and deduct from Cash Left With You.",
+                                text = if (uiState.isLoading) {
+                                    "Syncing live Sold Cash, Drops & Shift Expenses..."
+                                } else {
+                                    String.format(
+                                        Locale.US,
+                                        "Deducts directly from Sold Cash (KES %,.0f) & syncs to Close Shift Summary.",
+                                        uiState.totalCashSales
+                                    )
+                                },
                                 fontSize = 10.5.sp,
                                 color = Color(0xFFE2E8F0),
                                 lineHeight = 14.sp,
@@ -320,27 +350,52 @@ fun AttendantExpensesScreen(
                             border = BorderStroke(1.dp, Color(0xFFFECDD3)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Net Cash Left With You After Expense:",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF9F1239),
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "KES %,.0f", previewCashLeft),
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color(0xFF881337),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                                 Text(
-                                    text = "Net Cash Left With You After Expense:",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF9F1239),
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "KES %,.0f", previewCashLeft),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color(0xFF881337),
-                                    maxLines = 1,
-                                    softWrap = false
+                                    text = buildString {
+                                        append(String.format(Locale.US, "Sold Cash KES %,.0f", uiState.totalCashSales))
+                                        if (uiState.totalCashDroppedToday > 0.0) {
+                                            append(String.format(Locale.US, " − Drops KES %,.0f", uiState.totalCashDroppedToday))
+                                        }
+                                        if (uiState.cashOffsetRttToday > 0.0) {
+                                            append(String.format(Locale.US, " − RTT KES %,.0f", uiState.cashOffsetRttToday))
+                                        }
+                                        if (uiState.totalExpensesToday > 0.0) {
+                                            append(String.format(Locale.US, " − Logged KES %,.0f", uiState.totalExpensesToday))
+                                        }
+                                        if (amtVal > 0.0) {
+                                            append(String.format(Locale.US, " − This KES %,.0f", amtVal))
+                                        }
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF9F1239)
                                 )
                             }
                         }
@@ -388,7 +443,7 @@ fun AttendantExpensesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Shift Expenses Logged Today (${uiState.expensesToday.size})",
+                            text = "Shift Expenses Logged (${uiState.expensesToday.size})",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = AuroraNavy
@@ -396,7 +451,7 @@ fun AttendantExpensesScreen(
 
                         if (uiState.expensesToday.isEmpty()) {
                             Text(
-                                text = "No shift expenses recorded today yet.",
+                                text = "No shift expenses recorded for this shift yet.",
                                 fontSize = 11.5.sp,
                                 color = Color(0xFF64748B),
                                 modifier = Modifier.padding(vertical = 8.dp)
