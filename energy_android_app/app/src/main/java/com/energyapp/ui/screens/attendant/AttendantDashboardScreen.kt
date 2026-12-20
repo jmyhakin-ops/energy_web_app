@@ -139,7 +139,6 @@ fun AttendantDashboardScreen(
                         activeShifts = uiState.activeShifts,
                         shiftLabel = if (isDayShift) "Day Shift" else "Night Shift",
                         currentTime = currentTime,
-                        onOpenShiftClick = { viewModel.showStartShiftDialog() },
                         onCloseShiftClick = { shift -> viewModel.showCloseShiftDialogForPump(shift) }
                     )
 
@@ -838,11 +837,8 @@ private fun AlphaPlusStationTelemetryStrip(
     activeShifts: List<PumpShiftResponse>,
     shiftLabel: String,
     currentTime: String,
-    onOpenShiftClick: () -> Unit,
     onCloseShiftClick: (PumpShiftResponse) -> Unit
 ) {
-    val activePumpIds = activeShifts.map { it.pumpId }.toSet()
-    val hasAvailablePumpToOpen = pumps.any { it.pumpId !in activePumpIds }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -891,27 +887,6 @@ private fun AlphaPlusStationTelemetryStrip(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (hasAvailablePumpToOpen) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color(0xFFEFF6FF),
-                            border = BorderStroke(1.dp, Color(0xFF93C5FD)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onOpenShiftClick() }
-                        ) {
-                            Text(
-                                text = "+ Open Shift",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF1D4ED8),
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = Color(0xFFECFDF5),
