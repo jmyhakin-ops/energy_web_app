@@ -1452,6 +1452,11 @@ export function EndShiftModal({
     total: 0,
     detail: "",
   })
+  const [posCreditHint, setPosCreditHint] = useState<{ total: number; detail: string; count: number }>({
+    total: 0,
+    detail: "",
+    count: 0,
+  })
   const [c2bStationUnlinkedHint, setC2bStationUnlinkedHint] = useState<{ count: number; total: number }>({
     count: 0,
     total: 0,
@@ -1574,6 +1579,31 @@ export function EndShiftModal({
         let totalVisaFuel = 0
         let totalCashFuel = 0
 
+        const isCreditSale = (pm?: string | null, st?: string | null) => {
+          const m = (pm || "").trim().toLowerCase()
+          const s = (st || "").trim().toUpperCase()
+          return m === "credit" || s === "CREDIT"
+        }
+        const isCardSale = (pm?: string | null, st?: string | null) => {
+          const m = (pm || "").trim().toLowerCase()
+          const s = (st || "").trim().toUpperCase()
+          return (
+            m === "visa" ||
+            m === "card" ||
+            m === "visa_card" ||
+            m === "pdq" ||
+            m === "debit_card" ||
+            m === "credit_card" ||
+            m === "bank_card" ||
+            s === "VISA" ||
+            s === "CARD" ||
+            s === "PDQ" ||
+            s === "VISA_CARD"
+          )
+        }
+        const creditByCustomer = new Map<string, number>()
+        let creditCountAll = 0
+
         for (const s of mergedSales) {
           const psId = Number(s.pump_shift_id || shift.pump_shift_id)
           const target = byShift[psId] || {
@@ -1601,13 +1631,18 @@ export function EndShiftModal({
           target.liters += ltrs
 
           const method = (s.payment_method || "").toLowerCase()
-          if (method === "mpesa") {
-            target.mpesa += amt
-            totalMpesaFuel += amt
-          } else if (method === "credit") {
+          if (isCreditSale(s.payment_method, s.transaction_status)) {
             target.credit += amt
             totalCreditFuel += amt
-          } else if (method === "visa" || method === "card") {
+            if (amt > 0) {
+              const custLabel = String(s.customer_mobile_no || s.sale_id_no || "Credit Customer").trim()
+              creditByCustomer.set(custLabel, (creditByCustomer.get(custLabel) || 0) + amt)
+              creditCountAll += 1
+            }
+          } else if (method === "mpesa") {
+            target.mpesa += amt
+            totalMpesaFuel += amt
+          } else if (isCardSale(s.payment_method, s.transaction_status)) {
             target.visa += amt
             totalVisaFuel += amt
           } else {
@@ -1651,6 +1686,28 @@ export function EndShiftModal({
           }
         })
 
+        const lubesCreditRows = dbLubes.filter((l) => isCreditSale(l.paymentMethod, null))
+        const gasesCreditRows = dbGases.filter((g) => isCreditSale(g.paymentMethod, null))
+        const lubesCredit = lubesCreditRows.reduce((sum, l) => sum + l.amount, 0)
+        const gasesCredit = gasesCreditRows.reduce((sum, g) => sum + g.amount, 0)
+        for (const l of lubesCreditRows) {
+          if (l.amount > 0) {
+            creditByCustomer.set(`Lube: ${l.item}`, (creditByCustomer.get(`Lube: ${l.item}`) || 0) + l.amount)
+            creditCountAll += 1
+          }
+        }
+        for (const g of gasesCreditRows) {
+          if (g.amount > 0) {
+            creditByCustomer.set(`Gas: ${g.item}`, (creditByCustomer.get(`Gas: ${g.item}`) || 0) + g.amount)
+            creditCountAll += 1
+          }
+        }
+        const totalCreditAll = Number((totalCreditFuel + lubesCredit + gasesCredit).toFixed(2))
+        const creditDetailStr = Array.from(creditByCustomer.entries())
+          .map(([k, v]) => `${k}: ${v.toLocaleString("en-KE", { maximumFractionDigits: 2 })}`)
+          .join(" · ")
+        setPosCreditHint({ total: totalCreditAll, detail: creditDetailStr, count: creditCountAll })
+
         const lubesMpesa = dbLubes
           .filter((l) => (l.paymentMethod || "").toLowerCase() === "mpesa")
           .reduce((sum, l) => sum + l.amount, 0)
@@ -1658,27 +1715,21 @@ export function EndShiftModal({
           .filter((g) => (g.paymentMethod || "").toLowerCase() === "mpesa")
           .reduce((sum, g) => sum + g.amount, 0)
         const lubesVisa = dbLubes
-          .filter((l) => {
-            const m = (l.paymentMethod || "").toLowerCase()
-            return m === "visa" || m === "card"
-          })
+          .filter((l) => isCardSale(l.paymentMethod, null))
           .reduce((sum, l) => sum + l.amount, 0)
         const gasesVisa = dbGases
-          .filter((g) => {
-            const m = (g.paymentMethod || "").toLowerCase()
-            return m === "visa" || m === "card"
-          })
+          .filter((g) => isCardSale(g.paymentMethod, null))
           .reduce((sum, g) => sum + g.amount, 0)
         const lubesCash = dbLubes
           .filter((l) => {
             const m = (l.paymentMethod || "").toLowerCase()
-            return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+            return m !== "mpesa" && !isCreditSale(l.paymentMethod, null) && !isCardSale(l.paymentMethod, null)
           })
           .reduce((sum, l) => sum + l.amount, 0)
         const gasesCash = dbGases
           .filter((g) => {
             const m = (g.paymentMethod || "").toLowerCase()
-            return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+            return m !== "mpesa" && !isCreditSale(g.paymentMethod, null) && !isCardSale(g.paymentMethod, null)
           })
           .reduce((sum, g) => sum + g.amount, 0)
 
@@ -1778,7 +1829,7 @@ export function EndShiftModal({
               forceReseed || prev === "" ? String(Number(expectedDip.toFixed(2))) : prev
             )
           }
-          setInvoicesText(String(Number(totalCreditFuel.toFixed(2))))
+          setInvoicesText(String(totalCreditAll))
           setMpesaText(String(Number((totalMpesaFuel + lubesMpesa + gasesMpesa).toFixed(2))))
           const totalVisaAll = Number((totalVisaFuel + lubesVisa + gasesVisa).toFixed(2))
           if (totalVisaAll > 0 || forceReseed) {
@@ -2128,6 +2179,7 @@ export function EndShiftModal({
     rttAmount,
     grossTotalSales,
     expectedTotalSales,
+    invoicesDetail: posCreditHint.detail || "",
     invoicesTotal,
     mpesaTotal,
     visaDetail: visaDetailText.trim(),
@@ -3186,9 +3238,21 @@ export function EndShiftModal({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
             {/* Invoices Total (Credit) */}
             <div className="p-2 rounded-lg bg-purple-50/50 border border-purple-200/80 space-y-0.5">
-              <label className="flex items-center gap-1 text-[9px] font-black uppercase text-purple-800">
-                <Receipt className="w-3 h-3" /> Invoices Total (Credit)
-              </label>
+              <div className="flex items-center justify-between gap-1">
+                <label className="flex items-center gap-1 text-[9px] font-black uppercase text-purple-800">
+                  <Receipt className="w-3 h-3" /> Invoices Total (Credit{posCreditHint.count > 0 ? ` · ${posCreditHint.count}` : ""})
+                </label>
+                {posCreditHint.total > 0 && Math.abs(posCreditHint.total - (parseFloat(invoicesText) || 0)) > 0.5 && (
+                  <button
+                    type="button"
+                    onClick={() => setInvoicesText(String(posCreditHint.total))}
+                    className="px-1.5 py-0.5 rounded bg-purple-700 text-white text-[8.5px] font-black hover:bg-purple-800"
+                    title={posCreditHint.detail}
+                  >
+                    Sync POS ({posCreditHint.total.toLocaleString()})
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 inputMode="decimal"
@@ -3198,6 +3262,11 @@ export function EndShiftModal({
                 }}
                 className="w-full h-7 px-2 bg-white border border-purple-200 rounded-md font-mono font-black text-[11.5px] text-purple-900 outline-none focus:border-purple-500"
               />
+              {posCreditHint.detail && (
+                <p className="text-[8.5px] font-semibold text-purple-700 leading-tight truncate" title={posCreditHint.detail}>
+                  {posCreditHint.detail}
+                </p>
+              )}
             </div>
 
             {/* M-Pesa Total */}

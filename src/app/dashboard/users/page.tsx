@@ -526,10 +526,10 @@ function UserFormModal({
               <input
                 type="number"
                 min={0}
-                step="100"
+                step="0.01"
                 value={formData.monthly_salary || ""}
                 onChange={(e) => setFormData({ ...formData, monthly_salary: parseFloat(e.target.value) || 0 })}
-                placeholder="e.g. 25000"
+                placeholder="e.g. 25000.00"
                 className={plainInputCls}
               />
             </div>

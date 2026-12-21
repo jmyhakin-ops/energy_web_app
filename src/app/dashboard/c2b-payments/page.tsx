@@ -55,6 +55,7 @@ import {
   enrichC2BTransactions,
   matchesC2BSearch,
   nairobiDateDaysAgo,
+  toNairobiDateKey,
   type C2BAttendantAssignmentMeta,
   type C2BCreditCustomerMeta,
   type C2BCreditPaymentMeta,
@@ -152,6 +153,7 @@ export default function C2BPaymentsPage() {
   const [filterReceipt, setFilterReceipt] = useState("")
   const [filterTill, setFilterTill] = useState<number | "">("")
   const [filterAttendant, setFilterAttendant] = useState<number | "">("")
+  const [filterPumpShiftId, setFilterPumpShiftId] = useState<number | "">("")
   const [filterShiftWindow, setFilterShiftWindow] = useState<"all" | "day" | "night">("all")
   const [filterMinAmount, setFilterMinAmount] = useState("")
   const [filterMaxAmount, setFilterMaxAmount] = useState("")
@@ -246,6 +248,51 @@ export default function C2BPaymentsPage() {
         const isIsolatedTenant = currentSchema !== "public"
         const emptyPxRes = Promise.resolve({ data: [] as C2BTransactionRaw[], count: 0, error: null })
 
+        // Apply Nairobi EAT (+03:00) date, receipt & amount filters cleanly to primary schema C2B query as well
+        // so closed-shift & historical Day/Night Shift lookups are never cut off at 500 rows.
+        let modpTxnQ = supabase
+          .from("c2b_transactions")
+          .select("*")
+          .order("transaction_time", { ascending: false })
+          .limit(2500)
+
+        let salesQ = supabase
+          .from("sales")
+          .select(
+            "sale_id, sale_id_no, amount, total_amount, liters_sold, price_per_liter, station_id, pump_id, pump_shift_id, attendant_id, fuel_type_id, mpesa_receipt_number, created_at, sale_time, transaction_status"
+          )
+          .order("sale_id", { ascending: false })
+          .limit(3500)
+
+        if (filterPumpShiftId !== "") {
+          salesQ = salesQ.eq("pump_shift_id", Number(filterPumpShiftId))
+        }
+        if (filterDateFrom) {
+          const fromIso = `${filterDateFrom}T00:00:00+03:00`
+          modpTxnQ = modpTxnQ.gte("transaction_time", fromIso)
+          if (filterPumpShiftId === "") {
+            salesQ = salesQ.gte("created_at", fromIso)
+          }
+        }
+        if (filterDateTo) {
+          const toIso = `${filterDateTo}T23:59:59+03:00`
+          modpTxnQ = modpTxnQ.lte("transaction_time", toIso)
+          if (filterPumpShiftId === "") {
+            salesQ = salesQ.lte("created_at", toIso)
+          }
+        }
+        if (filterReceipt.trim()) {
+          modpTxnQ = modpTxnQ.ilike("mpesa_receipt", `%${filterReceipt.trim()}%`)
+        }
+        if (filterMinAmount) {
+          const minA = parseFloat(filterMinAmount)
+          if (Number.isFinite(minA)) modpTxnQ = modpTxnQ.gte("amount", minA)
+        }
+        if (filterMaxAmount) {
+          const maxA = parseFloat(filterMaxAmount)
+          if (Number.isFinite(maxA)) modpTxnQ = modpTxnQ.lte("amount", maxA)
+        }
+
         const [
           pxUnlinkedRes,
           pxLinkedRes,
@@ -275,7 +322,7 @@ export default function C2BPaymentsPage() {
           isIsolatedTenant
             ? emptyPxRes
             : c2bHostClient.from("c2b_transactions").select("id", { count: "exact", head: true }).eq("is_linked", true),
-          supabase.from("c2b_transactions").select("*").order("created_at", { ascending: false }).limit(500),
+          modpTxnQ,
           supabase
             .from("stations")
             .select("station_id, station_name, station_code, mpesa_till_number, last_sync_at")
@@ -295,22 +342,16 @@ export default function C2BPaymentsPage() {
               "pump_shift_id, pump_id, station_id, attendant_id, shift_id, is_closed, opening_time, closing_time, mpesa_sales, total_sales, total_liters"
             )
             .order("opening_time", { ascending: false })
-            .limit(350),
+            .limit(800),
           supabase
             .from("attendant_stations")
             .select("attendant_id, station_id, station_role, is_active")
             .eq("is_active", true),
-          supabase
-            .from("sales")
-            .select(
-              "sale_id, sale_id_no, amount, total_amount, liters_sold, price_per_liter, station_id, pump_id, pump_shift_id, attendant_id, fuel_type_id, mpesa_receipt_number, created_at, sale_time, transaction_status"
-            )
-            .order("sale_id", { ascending: false })
-            .limit(1500),
+          salesQ,
+          // Include closed-shift (locked / is_active=false) pump attendants so historical Day/Night shift filters work 100%
           supabase
             .from("users_new")
             .select("user_id, full_name, role_id, is_active")
-            .eq("is_active", true)
             .order("full_name"),
           supabase
             .from("credit_customers")
@@ -419,7 +460,7 @@ export default function C2BPaymentsPage() {
         setRefreshing(false)
       }
     },
-    [filterDateFrom, filterDateTo, filterReceipt, filterMinAmount, filterMaxAmount, rawTransactions.length]
+    [filterDateFrom, filterDateTo, filterReceipt, filterMinAmount, filterMaxAmount, filterPumpShiftId, rawTransactions.length]
   )
 
   useEffect(() => {
@@ -493,6 +534,13 @@ export default function C2BPaymentsPage() {
           t.splitAllocations.some((sp) => sp.attendantId === targetAttId)
         if (!matchesAtt) return false
       }
+      if (filterPumpShiftId !== "") {
+        const targetPsId = Number(filterPumpShiftId)
+        const matchesPs =
+          t.shiftId === targetPsId ||
+          t.splitAllocations.some((sp) => sp.shiftId === targetPsId)
+        if (!matchesPs) return false
+      }
       if (filterShiftWindow !== "all" && t.shiftWindow !== filterShiftWindow) {
         return false
       }
@@ -516,6 +564,7 @@ export default function C2BPaymentsPage() {
     filterDateTo,
     filterTill,
     filterAttendant,
+    filterPumpShiftId,
     filterShiftWindow,
     filterReceipt,
     filterMinAmount,
@@ -1498,6 +1547,7 @@ export default function C2BPaymentsPage() {
     filterReceipt !== "" ||
     filterTill !== "" ||
     filterAttendant !== "" ||
+    filterPumpShiftId !== "" ||
     filterShiftWindow !== "all" ||
     filterMinAmount !== "" ||
     filterMaxAmount !== ""
@@ -1508,10 +1558,35 @@ export default function C2BPaymentsPage() {
     setFilterReceipt("")
     setFilterTill("")
     setFilterAttendant("")
+    setFilterPumpShiftId("")
     setFilterShiftWindow("all")
     setFilterMinAmount("")
     setFilterMaxAmount("")
     setStatusTab("all")
+  }
+
+  const handleSelectPumpShiftFilter = (rawVal: string) => {
+    if (!rawVal) {
+      setFilterPumpShiftId("")
+      return
+    }
+    const psId = Number(rawVal)
+    setFilterPumpShiftId(psId)
+    const matched = shifts.find((sh) => sh.pump_shift_id === psId)
+    if (matched) {
+      // Automatically align date & shift window so server pulls all transactions for that shift cleanly
+      const openKey = toNairobiDateKey(matched.opening_time)
+      const closeKey = matched.closing_time ? toNairobiDateKey(matched.closing_time) : nairobiDateDaysAgo(0)
+      if (openKey) {
+        setDatePreset("all")
+        setFilterDateFrom(openKey)
+        setFilterDateTo(closeKey && closeKey >= openKey ? closeKey : openKey)
+      }
+      if (matched.shift_id === 4) setFilterShiftWindow("day")
+      else if (matched.shift_id === 5) setFilterShiftWindow("night")
+      else setFilterShiftWindow("all")
+      setFilterAttendant(matched.attendant_id || "")
+    }
   }
 
   return (
@@ -1821,7 +1896,7 @@ export default function C2BPaymentsPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-9 gap-2.5">
               <div className="relative xl:col-span-2">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -1860,15 +1935,39 @@ export default function C2BPaymentsPage() {
 
               <select
                 value={filterAttendant}
-                onChange={(e) => setFilterAttendant(e.target.value === "" ? "" : Number(e.target.value))}
+                onChange={(e) => {
+                  setFilterAttendant(e.target.value === "" ? "" : Number(e.target.value))
+                  setFilterPumpShiftId("")
+                }}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-800 outline-none focus:bg-white"
               >
                 <option value="">All Pump Attendants</option>
                 {users.map((u) => (
                   <option key={u.user_id} value={u.user_id}>
                     {u.full_name}
+                    {u.is_active === false ? " (Closed/Locked)" : ""}
                   </option>
                 ))}
+              </select>
+
+              <select
+                value={filterPumpShiftId}
+                onChange={(e) => handleSelectPumpShiftFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-indigo-200 bg-[#f4f7ff] text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:border-indigo-500"
+                title="Load exact transactions for any live or previously closed shift"
+              >
+                <option value="">All Live &amp; Closed Shifts</option>
+                {shifts.map((sh) => {
+                  const attName = users.find((u) => u.user_id === sh.attendant_id)?.full_name || `Staff #${sh.attendant_id}`
+                  const pumpName = pumps.find((p) => p.pump_id === sh.pump_id)?.pump_name || `Pump #${sh.pump_id}`
+                  const shiftType = sh.shift_id === 5 ? "Night" : sh.shift_id === 4 ? "Day" : "Shift"
+                  const dt = sh.opening_time ? toNairobiDateKey(sh.opening_time) : ""
+                  return (
+                    <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
+                      {sh.is_closed ? "[Closed]" : "[Live]"} #{sh.pump_shift_id} · {attName} · {pumpName} · {shiftType} ({dt})
+                    </option>
+                  )
+                })}
               </select>
 
               <input

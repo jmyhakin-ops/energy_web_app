@@ -60,6 +60,8 @@ export interface FuelTypeOption {
 export interface UserOption {
   user_id: number
   full_name: string
+  is_active?: boolean
+  role_id?: number | null
 }
 
 export interface ShiftOption {
@@ -73,6 +75,20 @@ export interface PumpShiftOption {
   shift_id: number
   attendant_id: number
   is_closed: boolean
+  opening_time?: string | null
+  closing_time?: string | null
+}
+
+export function toSalesNairobiDateKey(iso?: string | null): string {
+  if (!iso) return ""
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10)
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(dt)
 }
 
 export interface EnrichedSale {
@@ -275,7 +291,7 @@ export function buildDailySalesTrend(rows: EnrichedSale[]): DailySalesPoint[] {
 
   for (const r of rows) {
     if (!r.raw.created_at) continue
-    const dateKey = new Date(r.raw.created_at).toISOString().slice(0, 10)
+    const dateKey = toSalesNairobiDateKey(r.raw.created_at)
     let pt = map.get(dateKey)
     if (!pt) {
       const dt = new Date(dateKey + "T00:00:00")

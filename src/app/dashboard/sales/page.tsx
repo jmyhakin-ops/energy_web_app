@@ -35,6 +35,7 @@ import {
   enrichSalesRecords,
   buildDailySalesTrend,
   buildSalesLeaderboard,
+  toSalesNairobiDateKey,
   type SaleRecord,
   type StationOption,
   type PumpOption,
@@ -61,9 +62,8 @@ type ViewSection = "all" | "analytics" | "grid"
 type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
 
 function isoDateDaysAgo(days: number): string {
-  const d = new Date()
-  d.setDate(d.getDate() - days)
-  return d.toISOString().slice(0, 10)
+  const dt = new Date(Date.now() - days * 86_400_000)
+  return toSalesNairobiDateKey(dt.toISOString())
 }
 
 export default function SalesPage() {
@@ -90,6 +90,7 @@ export default function SalesPage() {
   const [selectedFuelType, setSelectedFuelType] = useState<number | null>(null)
   const [selectedUser, setSelectedUser] = useState<number | null>(null)
   const [selectedShift, setSelectedShift] = useState<number | null>(null)
+  const [selectedPumpShiftId, setSelectedPumpShiftId] = useState<number | null>(null)
   const [activeTender, setActiveTender] = useState<TenderFilterKey>("all")
   const [searchQuery, setSearchQuery] = useState("")
   const [viewSection, setViewSection] = useState<ViewSection>("all")
@@ -125,22 +126,33 @@ export default function SalesPage() {
     else setLoading(true)
 
     try {
+      // Query sales directly for selected closed/live shift or EAT date range so records never miss due to 2500 cap
+      let salesQ = supabase
+        .from("sales")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(3500)
+
+      if (selectedPumpShiftId) {
+        salesQ = salesQ.eq("pump_shift_id", selectedPumpShiftId)
+      } else {
+        if (dateFrom) salesQ = salesQ.gte("created_at", `${dateFrom}T00:00:00+03:00`)
+        if (dateTo) salesQ = salesQ.lte("created_at", `${dateTo}T23:59:59+03:00`)
+      }
+
       const [stRes, pmpRes, ftRes, usrRes, shRes, psRes, salesRes, countRes] = await Promise.all([
         supabase.from("stations").select("*").eq("is_active", true).order("station_name"),
         supabase.from("pumps").select("pump_id, pump_name, station_id, fuel_type_id").eq("is_active", true).order("pump_name"),
         supabase.from("fuel_types").select("fuel_type_id, fuel_name, color_code, price_per_liter").eq("is_active", true).order("fuel_name"),
-        supabase.from("users_new").select("user_id, full_name").eq("is_active", true).order("full_name"),
+        // Include closed-shift (locked / is_active=false) pump attendants so Day/Night & historical shift filters work
+        supabase.from("users_new").select("user_id, full_name, is_active, role_id").order("full_name"),
         supabase.from("shifts").select("shift_id, shift_name").order("shift_name"),
         supabase
           .from("pump_shifts")
-          .select("pump_shift_id, pump_id, shift_id, attendant_id, is_closed")
+          .select("pump_shift_id, pump_id, shift_id, attendant_id, is_closed, opening_time, closing_time")
           .order("opening_time", { ascending: false })
           .limit(1000),
-        supabase
-          .from("sales")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(2500),
+        salesQ,
         supabase.from("sales").select("sale_id", { count: "exact", head: true }),
       ])
 
@@ -161,7 +173,7 @@ export default function SalesPage() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [])
+  }, [dateFrom, dateTo, selectedPumpShiftId])
 
   useEffect(() => {
     fetchData(false)
@@ -232,8 +244,9 @@ export default function SalesPage() {
   const filteredBase = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return enrichedAll.filter((r) => {
-      if (dateFrom || dateTo) {
-        const saleDate = r.raw.created_at?.split("T")[0]
+      if (selectedPumpShiftId && r.raw.pump_shift_id !== selectedPumpShiftId) return false
+      if (!selectedPumpShiftId && (dateFrom || dateTo)) {
+        const saleDate = toSalesNairobiDateKey(r.raw.created_at)
         if (!saleDate) return false
         if (dateFrom && saleDate < dateFrom) return false
         if (dateTo && saleDate > dateTo) return false
@@ -263,6 +276,7 @@ export default function SalesPage() {
     selectedFuelType,
     selectedUser,
     selectedShift,
+    selectedPumpShiftId,
     searchQuery,
   ])
 
@@ -343,8 +357,31 @@ export default function SalesPage() {
     setSelectedFuelType(null)
     setSelectedUser(null)
     setSelectedShift(null)
+    setSelectedPumpShiftId(null)
     setActiveTender("all")
     setSearchQuery("")
+  }
+
+  const handleSelectClosedOrLiveShift = (rawVal: string) => {
+    if (!rawVal) {
+      setSelectedPumpShiftId(null)
+      return
+    }
+    const psId = Number(rawVal)
+    setSelectedPumpShiftId(psId)
+    const ps = pumpShifts.find((p) => p.pump_shift_id === psId)
+    if (ps) {
+      if (ps.opening_time) {
+        const openKey = toSalesNairobiDateKey(ps.opening_time)
+        const closeKey = ps.closing_time ? toSalesNairobiDateKey(ps.closing_time) : isoDateDaysAgo(0)
+        setDatePreset("all")
+        setDateFrom(openKey)
+        setDateTo(closeKey >= openKey ? closeKey : openKey)
+      }
+      setSelectedShift(ps.shift_id || null)
+      setSelectedUser(ps.attendant_id || null)
+      setSelectedPump(ps.pump_id || null)
+    }
   }
 
   const hasCustomFilters =
@@ -356,6 +393,7 @@ export default function SalesPage() {
     selectedFuelType !== null ||
     selectedUser !== null ||
     selectedShift !== null ||
+    selectedPumpShiftId !== null ||
     activeTender !== "all" ||
     searchQuery.trim() !== ""
 
@@ -618,7 +656,7 @@ export default function SalesPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-8 gap-2.5">
               <div>
                 <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">From</label>
                 <input
@@ -695,22 +733,29 @@ export default function SalesPage() {
                 <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">Attendant</label>
                 <select
                   value={selectedUser || ""}
-                  onChange={(e) => setSelectedUser(e.target.value ? Number(e.target.value) : null)}
+                  onChange={(e) => {
+                    setSelectedUser(e.target.value ? Number(e.target.value) : null)
+                    setSelectedPumpShiftId(null)
+                  }}
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-700 outline-none focus:border-blue-500"
                 >
                   <option value="">All Staff</option>
                   {users.map((u) => (
                     <option key={u.user_id} value={u.user_id}>
                       {u.full_name}
+                      {u.is_active === false ? " (Closed/Locked)" : ""}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">Shift</label>
+                <label className="block text-[9.5px] font-bold uppercase text-slate-400 mb-1">Shift Type</label>
                 <select
                   value={selectedShift || ""}
-                  onChange={(e) => setSelectedShift(e.target.value ? Number(e.target.value) : null)}
+                  onChange={(e) => {
+                    setSelectedShift(e.target.value ? Number(e.target.value) : null)
+                    setSelectedPumpShiftId(null)
+                  }}
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-[#f8fbff] text-xs font-semibold text-slate-700 outline-none focus:border-blue-500"
                 >
                   <option value="">All Shifts</option>
@@ -719,6 +764,27 @@ export default function SalesPage() {
                       {s.shift_name}
                     </option>
                   ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[9.5px] font-bold uppercase text-indigo-500 mb-1">Closed / Live Shift</label>
+                <select
+                  value={selectedPumpShiftId || ""}
+                  onChange={(e) => handleSelectClosedOrLiveShift(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-xl border border-indigo-200 bg-[#f4f7ff] text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
+                >
+                  <option value="">All Shift Sessions</option>
+                  {pumpShifts.map((ps) => {
+                    const attName = users.find((u) => u.user_id === ps.attendant_id)?.full_name || `Staff #${ps.attendant_id}`
+                    const pumpName = pumps.find((p) => p.pump_id === ps.pump_id)?.pump_name || `Pump #${ps.pump_id}`
+                    const shName = shifts.find((s) => s.shift_id === ps.shift_id)?.shift_name || "Shift"
+                    const dt = ps.opening_time ? toSalesNairobiDateKey(ps.opening_time) : ""
+                    return (
+                      <option key={ps.pump_shift_id} value={ps.pump_shift_id}>
+                        {ps.is_closed ? "[Closed]" : "[Live]"} #{ps.pump_shift_id} · {attName} · {pumpName} · {shName} ({dt})
+                      </option>
+                    )
+                  })}
                 </select>
               </div>
             </div>

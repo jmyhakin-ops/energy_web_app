@@ -228,6 +228,7 @@ export interface AttendantShiftSummaryRecord {
   rttAmount: number
   grossTotalSales: number
   expectedTotalSales: number
+  invoicesDetail?: string
   invoicesTotal: number
   mpesaTotal: number
   visaDetail: string

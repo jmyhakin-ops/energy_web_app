@@ -232,6 +232,71 @@ function buildShiftDiagnostics(d: PrintableCloseShiftReportData) {
   }
 }
 
+function isCreditSaleRow(paymentMethod?: string | null, status?: string | null): boolean {
+  const m = (paymentMethod || "").trim().toLowerCase()
+  const st = (status || "").trim().toUpperCase()
+  return m === "credit" || st === "CREDIT"
+}
+
+function isCardSaleRow(paymentMethod?: string | null, status?: string | null): boolean {
+  const m = (paymentMethod || "").trim().toLowerCase()
+  const st = (status || "").trim().toUpperCase()
+  return (
+    m === "visa" ||
+    m === "card" ||
+    m === "visa_card" ||
+    m === "pdq" ||
+    m === "debit_card" ||
+    m === "credit_card" ||
+    m === "bank_card" ||
+    st === "VISA" ||
+    st === "CARD" ||
+    st === "PDQ" ||
+    st === "VISA_CARD"
+  )
+}
+
+function buildCreditBreakdownLabel(salesRows: PrintableShiftSaleItem[], lubes: NonFuelLineItem[] = [], gases: NonFuelLineItem[] = []): {
+  total: number
+  detail: string
+  count: number
+} {
+  const byCustomer = new Map<string, number>()
+  let total = 0
+  let count = 0
+  for (const s of salesRows) {
+    const st = (s.transaction_status || "").toUpperCase()
+    if (st === "FAILED" || st === "CANCELLED" || st === "PENDING") continue
+    if (!isCreditSaleRow(s.payment_method, s.transaction_status)) continue
+    const amt = Number(s.total_amount ?? s.amount ?? 0)
+    if (amt <= 0) continue
+    const name = (s.customer_mobile_no || s.sale_id_no || "Credit Customer").trim()
+    byCustomer.set(name, (byCustomer.get(name) || 0) + amt)
+    total += amt
+    count += 1
+  }
+  for (const l of lubes) {
+    if (!isCreditSaleRow(l.paymentMethod, null)) continue
+    if (l.amount <= 0) continue
+    const name = `Lube: ${l.item}`
+    byCustomer.set(name, (byCustomer.get(name) || 0) + l.amount)
+    total += l.amount
+    count += 1
+  }
+  for (const g of gases) {
+    if (!isCreditSaleRow(g.paymentMethod, null)) continue
+    if (g.amount <= 0) continue
+    const name = `Gas: ${g.item}`
+    byCustomer.set(name, (byCustomer.get(name) || 0) + g.amount)
+    total += g.amount
+    count += 1
+  }
+  const detail = Array.from(byCustomer.entries())
+    .map(([name, amt]) => `${name}: ${fmtMoneyVal(amt)}`)
+    .join(" · ")
+  return { total: Number(total.toFixed(2)), detail, count }
+}
+
 /**
  * Build a fallback AttendantShiftSummaryRecord from single-shift data if no multi-nozzle batch record was attached.
  */
@@ -891,8 +956,16 @@ export function openPrintableCloseShiftReport(
     <div class="payments-panel break-avoid">
       <div class="pay-title">Payments</div>
       <div class="pay-row">
-        <span class="pay-label">Invoices Total</span>
-        <span class="pay-detail">Credit / Fleet Customer Invoices</span>
+        <span class="pay-label">Invoices Total (Credit)</span>
+        <span class="pay-detail">${(() => {
+          const annexCredit = buildCreditBreakdownLabel(data.salesAnnex || [], summary.lubesLines || [], summary.gasesLines || [])
+          const baseText = summary.invoicesDetail || annexCredit.detail || "Credit / Fleet Customer Invoices"
+          const mismatch =
+            annexCredit.total > 0 && Math.abs(annexCredit.total - (summary.invoicesTotal || 0)) > 0.5
+              ? ` <strong style="color:#b45309;background:#fef3c7;padding:1px 5px;border-radius:4px;">(POS Credit: KES ${escapeHtml(fmtMoneyVal(annexCredit.total))} — Click Re-Sync)</strong>`
+              : ""
+          return escapeHtml(baseText) + mismatch
+        })()}</span>
         <span class="pay-total">KES ${escapeHtml(fmtMoneyVal(summary.invoicesTotal))}</span>
       </div>
       <div class="pay-row">
@@ -1423,48 +1496,41 @@ export async function printShiftAuditFromRecord(
     const expectedTotalSales = Math.max(0, Number((grossTotalSales - draftRttAmount).toFixed(2)))
 
     const creditFuel = validSales
-      .filter((s) => (s.payment_method || "").toLowerCase() === "credit")
+      .filter((s) => isCreditSaleRow(s.payment_method, s.transaction_status))
       .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
     const mpesaFuel = validSales
-      .filter((s) => (s.payment_method || "").toLowerCase() === "mpesa")
+      .filter((s) => (s.payment_method || "").toLowerCase() === "mpesa" && !isCreditSaleRow(s.payment_method, s.transaction_status))
       .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
     const visaFuel = validSales
-      .filter((s) => {
-        const m = (s.payment_method || "").toLowerCase()
-        return m === "visa" || m === "card"
-      })
+      .filter((s) => isCardSaleRow(s.payment_method, s.transaction_status))
       .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
     const cashFuel = validSales
       .filter((s) => {
         const m = (s.payment_method || "").toLowerCase()
-        return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+        return m !== "mpesa" && !isCreditSaleRow(s.payment_method, s.transaction_status) && !isCardSaleRow(s.payment_method, s.transaction_status)
       })
       .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
 
+    const creditLubes = effectiveLubesLines.filter((l) => isCreditSaleRow(l.paymentMethod, null)).reduce((s, l) => s + l.amount, 0)
+    const creditGases = effectiveGasesLines.filter((g) => isCreditSaleRow(g.paymentMethod, null)).reduce((s, g) => s + g.amount, 0)
     const mpesaLubes = fetchedLubes.filter((l) => (l.paymentMethod || "").toLowerCase() === "mpesa").reduce((s, l) => s + l.amount, 0)
     const mpesaGases = fetchedGases.filter((g) => (g.paymentMethod || "").toLowerCase() === "mpesa").reduce((s, g) => s + g.amount, 0)
     const visaLubes = fetchedLubes
-      .filter((l) => {
-        const m = (l.paymentMethod || "").toLowerCase()
-        return m === "visa" || m === "card"
-      })
+      .filter((l) => isCardSaleRow(l.paymentMethod, null))
       .reduce((s, l) => s + l.amount, 0)
     const visaGases = fetchedGases
-      .filter((g) => {
-        const m = (g.paymentMethod || "").toLowerCase()
-        return m === "visa" || m === "card"
-      })
+      .filter((g) => isCardSaleRow(g.paymentMethod, null))
       .reduce((s, g) => s + g.amount, 0)
     const cashLubes = fetchedLubes
       .filter((l) => {
         const m = (l.paymentMethod || "").toLowerCase()
-        return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+        return m !== "mpesa" && !isCreditSaleRow(l.paymentMethod, null) && !isCardSaleRow(l.paymentMethod, null)
       })
       .reduce((s, l) => s + l.amount, 0)
     const cashGases = fetchedGases
       .filter((g) => {
         const m = (g.paymentMethod || "").toLowerCase()
-        return m !== "mpesa" && m !== "credit" && m !== "visa" && m !== "card"
+        return m !== "mpesa" && !isCreditSaleRow(g.paymentMethod, null) && !isCardSaleRow(g.paymentMethod, null)
       })
       .reduce((s, g) => s + g.amount, 0)
 
@@ -1482,9 +1548,13 @@ export async function printShiftAuditFromRecord(
       .map((e) => String(e.amount))
       .join(" + ")
 
-    const invoicesTotal = savedDraft
-      ? Number((parseFloat(savedDraft.invoicesText) || 0).toFixed(2))
-      : Number((savedCreditSum > 0 ? savedCreditSum : creditFuel).toFixed(2))
+    const totalPosCreditInfo = buildCreditBreakdownLabel(validSales, effectiveLubesLines, effectiveGasesLines)
+    const totalPosCredit = creditFuel + creditLubes + creditGases
+    const draftInvoicesRaw = savedDraft?.invoicesText?.trim() ?? ""
+    const invoicesTotal =
+      savedDraft && draftInvoicesRaw !== ""
+        ? Number((parseFloat(draftInvoicesRaw) || 0).toFixed(2))
+        : Number((savedCreditSum > 0 ? savedCreditSum : totalPosCredit).toFixed(2))
     const mpesaTotal = savedDraft
       ? Number((parseFloat(savedDraft.mpesaText) || 0).toFixed(2))
       : Number((savedMpesaSum > 0 ? savedMpesaSum : mpesaFuel + mpesaLubes + mpesaGases).toFixed(2))
@@ -1534,6 +1604,7 @@ export async function printShiftAuditFromRecord(
       rttAmount: draftRttAmount,
       grossTotalSales,
       expectedTotalSales,
+      invoicesDetail: totalPosCreditInfo.detail || "",
       invoicesTotal,
       mpesaTotal,
       visaDetail: savedDraft?.visaDetailText || (visaTotal > 0 ? String(visaTotal) : ""),
@@ -1577,12 +1648,12 @@ export async function printShiftAuditFromRecord(
     .filter((s) => (s.payment_method || "").toLowerCase() === "mpesa")
     .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
   const creditFromSales = validSales
-    .filter((s) => (s.payment_method || "").toLowerCase() === "credit")
+    .filter((s) => isCreditSaleRow(s.payment_method, s.transaction_status))
     .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
   const cashFromSales = validSales
     .filter((s) => {
       const m = (s.payment_method || "").toLowerCase()
-      return m !== "mpesa" && m !== "credit" && m !== "visa"
+      return m !== "mpesa" && !isCreditSaleRow(s.payment_method, s.transaction_status) && !isCardSaleRow(s.payment_method, s.transaction_status)
     })
     .reduce((sum, s) => sum + Number(s.total_amount ?? s.amount ?? 0), 0)
 

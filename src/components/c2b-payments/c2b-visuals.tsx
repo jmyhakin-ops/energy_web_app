@@ -381,8 +381,10 @@ function StationPumpShiftAttendantPicker({
         .filter((a) => a.station_id === value.stationId && a.is_active !== false)
         .map((a) => a.attendant_id)
     )
-    const list = users.filter((u) => u.is_active !== false)
-    return [...list].sort((a, b) => {
+    return [...users].sort((a, b) => {
+      const aActive = a.is_active !== false ? 0 : 1
+      const bActive = b.is_active !== false ? 0 : 1
+      if (aActive !== bActive) return aActive - bActive
       const aAssigned = assignedSet.has(a.user_id) ? 0 : 1
       const bAssigned = assignedSet.has(b.user_id) ? 0 : 1
       if (aAssigned !== bAssigned) return aAssigned - bAssigned
@@ -563,7 +565,7 @@ function StationPumpShiftAttendantPicker({
             {sortedAttendants.map((u) => (
               <option key={u.user_id} value={u.user_id}>
                 {u.full_name}
-                {assignedSet.has(u.user_id) ? " (Station Attendant)" : u.role_id === 2 ? " (Attendant)" : ""}
+                {u.is_active === false ? " (Closed/Locked)" : assignedSet.has(u.user_id) ? " (Station Attendant)" : u.role_id === 2 ? " (Attendant)" : ""}
               </option>
             ))}
           </select>
@@ -821,7 +823,7 @@ export function C2BInspectorModal({
 
   if (!txn) return null
 
-  const activeUsers = users.filter((u) => u.is_active !== false)
+  const activeUsers = users
   const matchingAmountSales = candidateSales.filter(
     (s) => Math.abs(Number(s.total_amount ?? s.amount) - targetToAllocateKes) < 1 && !s.mpesa_receipt_number
   )
