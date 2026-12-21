@@ -288,6 +288,37 @@ fun SalesScreen(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    // Card / Visa (PDQ) Payment — direct save just like Cash (icon only to keep bar slim)
+                    Surface(
+                        onClick = {
+                            if (!uiState.isProcessing) {
+                                viewModel.setPaymentMethod(PaymentMethod.CARD)
+                                viewModel.processPayment(print58mmAfter = false)
+                            }
+                        },
+                        modifier = Modifier.size(42.dp),
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        shadowElevation = 5.dp
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0284C7), Color(0xFF2563EB))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreditCard,
+                                contentDescription = "Record Card / Visa Payment",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     // Credit Sale (Customers Icon Only — zero text to keep bar compact)
                     Surface(
                         onClick = {
@@ -296,7 +327,7 @@ fun SalesScreen(
                                 viewModel.toggleCreditDialog()
                             }
                         },
-                        modifier = Modifier.size(46.dp),
+                        modifier = Modifier.size(42.dp),
                         shape = CircleShape,
                         color = Color.Transparent,
                         shadowElevation = 5.dp
@@ -315,7 +346,7 @@ fun SalesScreen(
                                 imageVector = Icons.Rounded.Groups,
                                 contentDescription = "Record Credit Sale",
                                 tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -1942,21 +1973,25 @@ fun SuccessDialog(
     isPrintingReceipt: Boolean = false
 ) {
     val isMpesa = paymentMethod == PaymentMethod.MPESA
+    val isCard = paymentMethod == PaymentMethod.CARD
     val isCredit = paymentMethod == PaymentMethod.CREDIT
     val themeGrad = when {
         isMpesa -> listOf(AuroraNavyDark, Color(0xFF047857), AuroraMint)
+        isCard -> listOf(AuroraNavyDark, Color(0xFF0284C7), Color(0xFF2563EB))
         isCredit -> listOf(AuroraNavyDark, AuroraIndigo, AuroraBlue)
         else -> listOf(AuroraNavyDark, AuroraAmber, AuroraAmberBright)
     }
     AuroraModalShell(
         title = when {
             isMpesa -> "Payment Linked & Confirmed"
+            isCard -> "Card / Visa Sale Recorded"
             isCredit -> "Credit Sale Recorded"
             else -> "Cash Sale Recorded"
         },
         subtitle = "Receipt issued cleanly",
         icon = when {
             isMpesa -> Icons.Rounded.CheckCircle
+            isCard -> Icons.Rounded.CreditCard
             isCredit -> Icons.Rounded.Groups
             else -> Icons.Rounded.Payments
         },

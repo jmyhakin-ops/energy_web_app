@@ -68,7 +68,7 @@ data class Pump(
  * Payment method enum
  */
 enum class PaymentMethod {
-    MPESA, CASH, CREDIT
+    MPESA, CASH, CARD, CREDIT
 }
 
 /**
@@ -1330,10 +1330,11 @@ fun switchToFuelType(fuelTypeId: Int) {
                 _uiState.value = state.copy(validationError = basketErr, error = null)
                 return
             }
+            val isCard = state.paymentMethod == PaymentMethod.CARD
             processCombinedSale(
-                paymentMode = "cash",
+                paymentMode = if (isCard) "card" else "cash",
                 c2bTransaction = null,
-                cashAmount = state.combinedGrandTotal,
+                cashAmount = if (isCard) 0.0 else state.combinedGrandTotal,
                 creditCustomerName = null,
                 selectedCustomerId = null,
                 print58mmAfter = print58mmAfter
@@ -1341,10 +1342,10 @@ fun switchToFuelType(fuelTypeId: Int) {
             return
         }
         val paymentMethod = state.paymentMethod
-        if (paymentMethod == PaymentMethod.MPESA) {
-            initiateMpesaPayment()
-        } else {
-            processCashPayment(print58mmAfter = print58mmAfter)
+        when (paymentMethod) {
+            PaymentMethod.MPESA -> initiateMpesaPayment()
+            PaymentMethod.CARD -> processCashPayment(print58mmAfter = print58mmAfter, isCard = true)
+            else -> processCashPayment(print58mmAfter = print58mmAfter, isCard = false)
         }
     }
 
@@ -1382,10 +1383,14 @@ fun switchToFuelType(fuelTypeId: Int) {
     }
 
     /**
-     * Process Cash Payment - Direct save without M-Pesa
+     * Process Cash or Card (Visa/PDQ) Payment - Direct save without M-Pesa
      */
-    private fun processCashPayment(print58mmAfter: Boolean = false) {
-        Log.d(TAG, "💵 Processing cash payment...")
+    private fun processCashPayment(print58mmAfter: Boolean = false, isCard: Boolean = false) {
+        val methodCode = if (isCard) "card" else "cash"
+        val statusCode = if (isCard) "CARD" else "CASH"
+        val defaultCustomer = if (isCard) "CARD" else "CASH"
+        val receiptLabel = if (isCard) "CARD / VISA" else "CASH"
+        Log.d(TAG, if (isCard) "💳 Processing card payment..." else "💵 Processing cash payment...")
 
         _uiState.value = _uiState.value.copy(
             error = null,
@@ -1418,7 +1423,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                 _uiState.value = _uiState.value.copy(salesCount = freshCount)
                 generateReceiptNumber(freshCount)
                 val saleIdNo = _uiState.value.receiptNumber
-                Log.d(TAG, "📝 Fresh receipt for cash sale: $saleIdNo (count=$freshCount)")
+                Log.d(TAG, "📝 Fresh receipt for $methodCode sale: $saleIdNo (count=$freshCount)")
 
                 // Create sale with ALL fields matching web app
                 var result = supabaseApiService.createSale(
@@ -1428,14 +1433,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                         pumpId = pump.pumpId,
                         attendantId = userId,
                         amount = amount,
-                        customerMobileNo = _uiState.value.customerMobile.ifEmpty { "CASH" },
-                        transactionStatus = "CASH",
+                        customerMobileNo = _uiState.value.customerMobile.ifEmpty { defaultCustomer },
+                        transactionStatus = statusCode,
                         stationId = _uiState.value.assignedStationId,
                         fuelTypeId = pump.fuelTypeId,
                         litersSold = litersSold,
                         pricePerLiter = pricePerLiter,
                         totalAmount = amount,
-                        paymentMethod = "cash",
+                        paymentMethod = methodCode,
                         saleTime = currentTime
                     )
                 )
@@ -1459,14 +1464,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                                 pumpId = pump.pumpId,
                                 attendantId = userId,
                                 amount = amount,
-                                customerMobileNo = _uiState.value.customerMobile.ifEmpty { "CASH" },
-                                transactionStatus = "CASH",
+                                customerMobileNo = _uiState.value.customerMobile.ifEmpty { defaultCustomer },
+                                transactionStatus = statusCode,
                                 stationId = _uiState.value.assignedStationId,
                                 fuelTypeId = pump.fuelTypeId,
                                 litersSold = litersSold,
                                 pricePerLiter = pricePerLiter,
                                 totalAmount = amount,
-                                paymentMethod = "cash",
+                                paymentMethod = methodCode,
                                 saleTime = currentTime
                             )
                         )
@@ -1482,14 +1487,15 @@ fun switchToFuelType(fuelTypeId: Int) {
                         amount = amount,
                         litersSold = litersSold,
                         pricePerLiter = pricePerLiter,
-                        paymentMethodLabel = "CASH",
+                        paymentMethodLabel = receiptLabel,
                         isCreditSale = false,
-                        customerName = _uiState.value.customerMobile.ifBlank { "Walk-in Customer" }
+                        customerName = _uiState.value.customerMobile.ifBlank { if (isCard) "Card Customer" else "Walk-in Customer" }
                     )
-                    Log.d(TAG, "✅ Cash sale recorded successfully: $usedReceipt")
+                    Log.d(TAG, "✅ $receiptLabel sale recorded successfully: $usedReceipt")
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
-                        successMessage = "💵 Cash Payment Recorded!\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L",
+                        paymentMethod = if (isCard) PaymentMethod.CARD else PaymentMethod.CASH,
+                        successMessage = "${if (isCard) "💳 Card / Visa" else "💵 Cash"} Payment Recorded!\nNozzle: ${pump.pumpName} Nozzle ${_uiState.value.selectedNozzle}\nReceipt: $usedReceipt\nAmount: KES ${String.format("%,.2f", amount)}\nLiters: ${String.format("%.2f", litersSold)} L",
                         mpesaReceipt = usedReceipt,
                         salesCount = newSalesCount,
                         lastPrintableReceipt = receiptPayload
@@ -1505,10 +1511,10 @@ fun switchToFuelType(fuelTypeId: Int) {
                 }
 
             } catch (e: Exception) {
-                Log.e(TAG, "❌ Cash payment error: ${e.message}")
+                Log.e(TAG, "❌ $receiptLabel payment error: ${e.message}")
                 _uiState.value = _uiState.value.copy(
                     isProcessing = false,
-                    error = e.message ?: "Failed to record cash payment"
+                    error = e.message ?: "Failed to record $methodCode payment"
                 )
             }
         }
@@ -2611,6 +2617,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                 val baseReceipt = _uiState.value.receiptNumber
 
                 val isCredit = paymentMode == "credit"
+                val isCard = paymentMode == "card"
                 val isSplit = paymentMode == "split" && c2bTransaction != null
                 val isFullMpesa = paymentMode == "mpesa" && c2bTransaction != null
 
@@ -2697,21 +2704,21 @@ fun switchToFuelType(fuelTypeId: Int) {
                             salesInsertedCount++
                         }
                     } else {
-                        insertFuelSaleWithRetry("RCP-CH", "${baseReceipt}F") { rcp ->
+                        insertFuelSaleWithRetry(if (isCard) "RCP-CD" else "RCP-CH", "${baseReceipt}F") { rcp ->
                             CreateSaleRequest(
                                 saleIdNo = rcp,
                                 pumpShiftId = shiftId,
                                 pumpId = pump.pumpId,
                                 attendantId = userId,
                                 amount = fuelAmt,
-                                customerMobileNo = state.customerMobile.ifEmpty { "CASH" },
-                                transactionStatus = "CASH",
+                                customerMobileNo = state.customerMobile.ifEmpty { if (isCard) "CARD" else "CASH" },
+                                transactionStatus = if (isCard) "CARD" else "CASH",
                                 stationId = state.assignedStationId,
                                 fuelTypeId = pump.fuelTypeId,
                                 litersSold = totalFuelLiters,
                                 pricePerLiter = pricePerLiter,
                                 totalAmount = fuelAmt,
-                                paymentMethod = "cash",
+                                paymentMethod = if (isCard) "card" else "cash",
                                 saleTime = currentTime
                             )
                         }
@@ -2765,7 +2772,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                                 lubricant = item.lubricant,
                                 quantity = item.quantity,
                                 lineTotalAmount = lineTotal,
-                                paymentMethod = "cash",
+                                paymentMethod = if (isCard) "card" else "cash",
                                 mpesaReceipt = null,
                                 deductStockUnits = item.quantity
                             )
@@ -2773,7 +2780,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     }
                     val lubeRes = supabaseApiService.recordLubricantCartSale(
                         lines = lubeLines,
-                        paymentMethod = if (isCredit) "credit" else if (c2bTransaction != null) "mpesa" else "cash",
+                        paymentMethod = if (isCredit) "credit" else if (isCard) "card" else if (c2bTransaction != null) "mpesa" else "cash",
                         stationId = state.assignedStationId,
                         attendantId = userId,
                         c2bTransaction = c2bTransaction,
@@ -2830,7 +2837,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                                 gas = item.gas,
                                 quantity = item.quantity,
                                 lineTotalAmount = lineTotal,
-                                paymentMethod = "cash",
+                                paymentMethod = if (isCard) "card" else "cash",
                                 mpesaReceipt = null,
                                 deductStockUnits = item.quantity
                             )
@@ -2838,7 +2845,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     }
                     val gasRes = supabaseApiService.recordGasCartSale(
                         lines = gasLines,
-                        paymentMethod = if (isCredit) "credit" else if (c2bTransaction != null) "mpesa" else "cash",
+                        paymentMethod = if (isCredit) "credit" else if (isCard) "card" else if (c2bTransaction != null) "mpesa" else "cash",
                         stationId = state.assignedStationId,
                         attendantId = userId,
                         c2bTransaction = c2bTransaction,
@@ -2924,6 +2931,7 @@ fun switchToFuelType(fuelTypeId: Int) {
 
                 val payLabel = when {
                     isCredit -> "CREDIT SALE"
+                    isCard -> "CARD / VISA"
                     isSplit -> "CASH + M-PESA"
                     isFullMpesa -> "M-PESA (C2B)"
                     else -> "CASH"
@@ -2977,6 +2985,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     append(
                         when {
                             isCredit -> "Combined Credit Sale Saved!"
+                            isCard -> "Combined Card / Visa Sale Saved!"
                             isSplit -> "Combined Split Cash + M-Pesa Saved!"
                             isFullMpesa -> "Combined M-Pesa C2B Sale Linked!"
                             else -> "Combined Cash Sale Saved!"
@@ -3019,7 +3028,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     combinedPendingReconciliation = null,
                     c2bTransactions = remainingC2b,
                     salesCount = nextSalesCount,
-                    paymentMethod = if (isCredit) PaymentMethod.CREDIT else if (c2bTransaction != null) PaymentMethod.MPESA else PaymentMethod.CASH,
+                    paymentMethod = if (isCredit) PaymentMethod.CREDIT else if (isCard) PaymentMethod.CARD else if (c2bTransaction != null) PaymentMethod.MPESA else PaymentMethod.CASH,
                     mpesaReceipt = c2bTransaction?.mpesaReceipt ?: baseReceipt,
                     creditPaidUpfrontText = "",
                     creditUpfrontMpesaCode = "",
