@@ -434,6 +434,23 @@ interface SupabaseApi {
     ): List<C2BTransactionResponse>
 
     @GET("c2b_transactions")
+    suspend fun searchUnlinkedC2BTransactions(
+        @Query("is_linked") isLinked: String = "eq.false",
+        @Query("mpesa_receipt") mpesaReceiptFilter: String,
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 30
+    ): List<C2BTransactionResponse>
+
+    @GET("c2b_transactions")
+    suspend fun searchUnlinkedC2BTransactionsByStation(
+        @Query("station_id") stationId: String,
+        @Query("is_linked") isLinked: String = "eq.false",
+        @Query("mpesa_receipt") mpesaReceiptFilter: String,
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 30
+    ): List<C2BTransactionResponse>
+
+    @GET("c2b_transactions")
     suspend fun getAllC2BTransactions(
         @Query("order") order: String = "created_at.desc"
     ): List<C2BTransactionResponse>
@@ -3841,6 +3858,101 @@ class SupabaseApiService @Inject constructor(
             Result.success(combined)
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching C2B transactions: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Search unlinked C2B transactions STRICTLY by M-Pesa transaction code (mpesa_receipt) only —
+     * never by customer name (since different customers can share the same name).
+     * Bypasses the 3-minute age limit so attendants can locate payments made from home before arrival,
+     * while strictly respecting tenant/station isolation and is_linked=false.
+     */
+    suspend fun searchUnlinkedC2BTransactions(
+        query: String,
+        stationId: Int? = null,
+        limit: Int = 30
+    ): Result<List<C2BTransactionResponse>> = withContext(Dispatchers.IO) {
+        try {
+            val cleanCode = query.trim()
+                .replace(Regex("[^A-Za-z0-9_-]"), "")
+                .uppercase(Locale.ROOT)
+            if (cleanCode.length < 4) {
+                return@withContext Result.success(emptyList())
+            }
+            val receiptFilter = "ilike.*$cleanCode*"
+            val activeSchema = preferencesManager.getDbSchemaSync()
+            val isIsolatedTenant = activeSchema != "public"
+
+            val sharesLegacyPublicFeed = if (!isIsolatedTenant && stationId != null && stationId > 0) {
+                try {
+                    val st = getStationById(stationId).getOrNull()
+                    val ownTill = st?.mpesaTillNumber?.trim().orEmpty()
+                    val ownSc = st?.mpesaShortcode?.trim().orEmpty()
+                    stationId == 3 || (ownTill.isEmpty() && ownSc.isEmpty())
+                } catch (_: Exception) {
+                    true
+                }
+            } else {
+                !isIsolatedTenant
+            }
+
+            val liveTx = if (isIsolatedTenant) {
+                emptyList()
+            } else {
+                try {
+                    if (stationId != null && stationId > 0 && !sharesLegacyPublicFeed) {
+                        c2bApi.searchUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId", mpesaReceiptFilter = receiptFilter, limit = limit)
+                    } else {
+                        c2bApi.searchUnlinkedC2BTransactions(mpesaReceiptFilter = receiptFilter, limit = limit)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed C2B code search on c2bApi: ${e.message}")
+                    emptyList()
+                }
+            }
+
+            val modpTx = try {
+                if (stationId != null && stationId > 0 && (isIsolatedTenant || !sharesLegacyPublicFeed)) {
+                    val stTx = try {
+                        api.searchUnlinkedC2BTransactionsByStation(stationId = "eq.$stationId", mpesaReceiptFilter = receiptFilter, limit = limit)
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    if (stTx.isNotEmpty()) stTx else api.searchUnlinkedC2BTransactions(mpesaReceiptFilter = receiptFilter, limit = limit)
+                } else {
+                    api.searchUnlinkedC2BTransactions(mpesaReceiptFilter = receiptFilter, limit = limit)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed C2B code search on api ($activeSchema): ${e.message}")
+                emptyList()
+            }
+
+            val combined = (liveTx + modpTx)
+                .filter { !it.isLinked && it.mpesaReceipt.uppercase(Locale.ROOT).contains(cleanCode) }
+                .distinctBy { it.mpesaReceipt }
+                .filter { tx ->
+                    when {
+                        stationId == null || stationId <= 0 -> true
+                        isIsolatedTenant -> tx.stationId == null || tx.stationId == stationId
+                        sharesLegacyPublicFeed -> tx.stationId == null || tx.stationId == 3 || tx.stationId == stationId
+                        tx.stationId != null -> tx.stationId == stationId
+                        else -> {
+                            val ref = (tx.accountReference ?: "").uppercase(Locale.ROOT)
+                            ref.contains("STN$stationId") || ref.contains("TP${stationId.toString().padStart(2, '0')}")
+                        }
+                    }
+                }
+                .sortedWith(
+                    compareByDescending<C2BTransactionResponse> {
+                        it.mpesaReceipt.trim().equals(cleanCode, ignoreCase = true)
+                    }.thenByDescending { it.createdAt ?: it.transactionTime ?: "" }
+                )
+
+            Log.d(TAG, "Receipt code search '$cleanCode' returned ${combined.size} unlinked C2B rows (schema=$activeSchema)")
+            Result.success(combined)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error searching C2B transactions by code: ${e.message}")
             Result.failure(e)
         }
     }

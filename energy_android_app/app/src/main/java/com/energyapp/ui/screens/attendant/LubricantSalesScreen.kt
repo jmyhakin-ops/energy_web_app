@@ -129,7 +129,12 @@ fun LubricantSalesScreen(
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
                         onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) },
-                        awaitingMatchAmount = awaitingSplitLubes
+                        awaitingMatchAmount = awaitingSplitLubes,
+                        remoteSearchQuery = uiState.c2bSearchQuery,
+                        onRemoteSearchQueryChange = viewModel::onC2BSearchQueryChange,
+                        remoteSearchResults = uiState.c2bSearchResults,
+                        isSearchingRemote = uiState.isSearchingC2B,
+                        expiryWindowMs = uiState.c2bVisibilityWindowMs
                     )
 
                     // 2. Compact Lubricants Catalog Header Banner + History & Search Actions
@@ -365,6 +370,7 @@ fun LubricantSalesScreen(
             onDriverOrLpoChange = viewModel::onCreditDriverOrLpoChange,
             allowOverLimitOverride = uiState.allowOverCreditLimitOverride,
             onToggleOverLimitOverride = viewModel::toggleAllowOverCreditLimit,
+            hideSensitiveCustomerInfo = uiState.isAttendantUser,
             isProcessing = uiState.isProcessing,
             onConfirm = { viewModel.recordCreditCartSale(print58mmAfter = false) },
             onConfirmAndPrint = { viewModel.recordCreditCartSale(print58mmAfter = true) },

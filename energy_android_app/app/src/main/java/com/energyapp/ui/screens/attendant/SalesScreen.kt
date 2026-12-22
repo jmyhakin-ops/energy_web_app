@@ -190,7 +190,12 @@ fun SalesScreen(
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
                         onLinkAndPrintPayment = null,
-                        awaitingMatchAmount = awaitingMpesaAmt
+                        awaitingMatchAmount = awaitingMpesaAmt,
+                        remoteSearchQuery = uiState.c2bSearchQuery,
+                        onRemoteSearchQueryChange = viewModel::onC2BSearchQueryChange,
+                        remoteSearchResults = uiState.c2bSearchResults,
+                        isSearchingRemote = uiState.isSearchingC2B,
+                        expiryWindowMs = uiState.c2bVisibilityWindowMs
                     )
 
                     // 3. Amount (KES) & Volume (Litres) Dual Card + Denominations + Split (Cash + M-Pesa C2B)
@@ -476,6 +481,7 @@ fun SalesScreen(
             onDriverOrLpoChange = viewModel::onCreditDriverOrLpoChange,
             allowOverLimitOverride = uiState.allowOverCreditLimitOverride,
             onToggleOverLimitOverride = viewModel::toggleAllowOverCreditLimit,
+            hideSensitiveCustomerInfo = uiState.isAttendantUser,
             isProcessing = uiState.isProcessing,
             onConfirm = { viewModel.processCreditPayment(print58mmAfter = false) },
             onConfirmAndPrint = { viewModel.processCreditPayment(print58mmAfter = true) },
@@ -2654,21 +2660,34 @@ fun C2BTransactionGrid(
     isProcessing: Boolean,
     tillNumber: String = "",
     onLinkAndPrintPayment: ((com.energyapp.data.remote.C2BTransactionResponse) -> Unit)? = null,
-    awaitingMatchAmount: Double? = null
+    awaitingMatchAmount: Double? = null,
+    remoteSearchQuery: String? = null,
+    onRemoteSearchQueryChange: ((String) -> Unit)? = null,
+    remoteSearchResults: List<com.energyapp.data.remote.C2BTransactionResponse> = emptyList(),
+    isSearchingRemote: Boolean = false,
+    expiryWindowMs: Long = com.energyapp.util.CreditorC2BFilter.DEFAULT_APK_VISIBILITY_MS
 ) {
-    var searchQuery by remember { mutableStateOf("") }
+    var localSearchQuery by remember { mutableStateOf("") }
+    val searchQuery = remoteSearchQuery ?: localSearchQuery
+    val updateSearch: (String) -> Unit = { q ->
+        if (onRemoteSearchQueryChange != null) onRemoteSearchQueryChange(q) else localSearchQuery = q
+    }
     var isSearchExpanded by remember { mutableStateOf(false) }
 
-    val filteredTransactions = remember(transactions, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) transactions
-        else transactions.filter { tx ->
-            (tx.customerName ?: "").lowercase().contains(q) ||
-                tx.mpesaReceipt.lowercase().contains(q) ||
-                tx.maskedPhone.lowercase().contains(q) ||
-                (tx.phone ?: "").lowercase().contains(q) ||
-                String.format(java.util.Locale.US, "%.0f", tx.amount).contains(q) ||
-                tx.displayRealDate.lowercase().contains(q)
+    val filteredTransactions = remember(transactions, remoteSearchResults, searchQuery) {
+        val codeQuery = searchQuery.trim().replace(Regex("[^A-Za-z0-9_-]"), "").lowercase(java.util.Locale.US)
+        if (codeQuery.isEmpty()) {
+            transactions
+        } else {
+            val localMatches = transactions.filter { tx ->
+                tx.mpesaReceipt.lowercase(java.util.Locale.US).contains(codeQuery)
+            }
+            val remoteMatches = remoteSearchResults.filter { tx ->
+                tx.mpesaReceipt.lowercase(java.util.Locale.US).contains(codeQuery)
+            }
+            (localMatches + remoteMatches)
+                .distinctBy { it.id }
+                .sortedByDescending { it.mpesaReceipt.trim().equals(codeQuery, ignoreCase = true) }
         }
     }
 
@@ -2768,7 +2787,7 @@ fun C2BTransactionGrid(
                             .clip(CircleShape)
                             .clickable {
                                 isSearchExpanded = !isSearchExpanded
-                                if (!isSearchExpanded) searchQuery = ""
+                                if (!isSearchExpanded) updateSearch("")
                             }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -2813,7 +2832,7 @@ fun C2BTransactionGrid(
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                     if (searchQuery.isEmpty()) {
                                         Text(
-                                            text = "Filter customer, phone, M-Pesa ref, KES...",
+                                            text = "Search M-Pesa transaction code only...",
                                             fontSize = 11.5.sp,
                                             color = TextTertiary,
                                             maxLines = 1,
@@ -2822,7 +2841,7 @@ fun C2BTransactionGrid(
                                     }
                                     BasicTextField(
                                         value = searchQuery,
-                                        onValueChange = { searchQuery = it },
+                                        onValueChange = { updateSearch(it) },
                                         singleLine = true,
                                         textStyle = TextStyle(
                                             color = AuroraNavy,
@@ -2833,6 +2852,13 @@ fun C2BTransactionGrid(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
+                                if (isSearchingRemote) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = AuroraBlue
+                                    )
+                                }
                                 if (searchQuery.isNotEmpty()) {
                                     Icon(
                                         Icons.Rounded.Close,
@@ -2840,7 +2866,7 @@ fun C2BTransactionGrid(
                                         tint = TextSecondary,
                                         modifier = Modifier
                                             .size(16.dp)
-                                            .clickable { searchQuery = "" }
+                                            .clickable { updateSearch("") }
                                     )
                                 }
                             }
@@ -2867,7 +2893,7 @@ fun C2BTransactionGrid(
             }
         }
 
-        if (filteredTransactions.isEmpty() && !isLoading) {
+        if (filteredTransactions.isEmpty() && !isLoading && !isSearchingRemote) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -2897,14 +2923,16 @@ fun C2BTransactionGrid(
                         )
                     }
                     Column {
+                        val cleanLen = searchQuery.trim().replace(Regex("[^A-Za-z0-9_-]"), "").length
                         Text(
-                            text = if (searchQuery.isNotBlank()) "No matching Till payments" else "No unlinked Till payments",
+                            text = if (cleanLen in 1..3) "Keep typing transaction code..." else if (searchQuery.isNotBlank()) "No matching M-Pesa code found" else "No unlinked Till payments",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF0F172A)
                         )
                         Text(
-                            text = if (searchQuery.isNotBlank()) "Clear search to show waiting receipts."
+                            text = if (cleanLen in 1..3) "Enter at least 4 characters of the M-Pesa code to search older (>3m) payments."
+                            else if (searchQuery.isNotBlank()) "Searched by unique transaction code only (not name). Verify code or clear search."
                             else "Listening live for new M-Pesa Till payments.",
                             fontSize = 10.sp,
                             color = TextSecondary
@@ -2923,12 +2951,18 @@ fun C2BTransactionGrid(
                     val isSplitMatch = awaitingMatchAmount != null &&
                         awaitingMatchAmount > 0.01 &&
                         kotlin.math.abs(transaction.amount - awaitingMatchAmount) <= 1.0
+                    val isExpiredSearchMatch = searchQuery.isNotBlank() &&
+                        com.energyapp.util.CreditorC2BFilter.isTimestampExpired(
+                            rawTimestamp = transaction.createdAt ?: transaction.transactionTime,
+                            maxAgeMillis = expiryWindowMs
+                        )
                     C2BTransactionCard(
                         index = index + 1,
                         transaction = transaction,
                         isSelected = selectedTransaction?.id == transaction.id,
                         alternate = index % 2 == 1,
                         isMatchHighlighted = isSplitMatch,
+                        isExpiredSearchMatch = isExpiredSearchMatch,
                         onClick = {
                             if (!isProcessing) {
                                 onTransactionSelect(transaction)
@@ -2956,6 +2990,7 @@ fun C2BTransactionCard(
     index: Int = 1,
     alternate: Boolean = false,
     isMatchHighlighted: Boolean = false,
+    isExpiredSearchMatch: Boolean = false,
     onPrintClick: (() -> Unit)? = null
 ) {
     Surface(
@@ -3117,19 +3152,40 @@ fun C2BTransactionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, Color(0xFF4ADE80))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = transaction.mpesaReceipt,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF15803D),
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, Color(0xFF4ADE80))
+                    ) {
+                        Text(
+                            text = transaction.mpesaReceipt,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF15803D),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (isExpiredSearchMatch) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFFEF3C7),
+                            border = BorderStroke(0.8.dp, Color(0xFFF59E0B))
+                        ) {
+                            Text(
+                                text = ">3m",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFFB45309),
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
 
                 val realDate = transaction.displayRealDate
@@ -3353,24 +3409,12 @@ fun CreditSaleDialog(
                         creditCustomers.forEach { customer ->
                             DropdownMenuItem(
                                 text = {
-                                    Column {
-                                        Text(
-                                            customer.customerName,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp,
-                                            color = OnSurface
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            customer.phone?.let {
-                                                Text(it, fontSize = 11.sp, color = TextSecondary)
-                                            }
-                                            Text(
-                                                "Balance: KES ${String.format("%,.0f", customer.outstandingBalance ?: 0.0)}",
-                                                fontSize = 11.sp,
-                                                color = if ((customer.outstandingBalance ?: 0.0) > 0) AuroraRose else AuroraEmerald
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        customer.customerName,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = OnSurface
+                                    )
                                 },
                                 onClick = {
                                     onSelectCustomer(customer)

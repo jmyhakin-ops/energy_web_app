@@ -150,10 +150,16 @@ data class SalesUiState(
     val selectedPendingTransaction: PendingTransaction? = null,
     // C2B Transaction Linking
     val c2bTransactions: List<com.energyapp.data.remote.C2BTransactionResponse> = emptyList(),
+    val c2bSearchQuery: String = "",
+    val c2bSearchResults: List<com.energyapp.data.remote.C2BTransactionResponse> = emptyList(),
+    val isSearchingC2B: Boolean = false,
+    val c2bVisibilityWindowMs: Long = CreditorC2BFilter.DEFAULT_APK_VISIBILITY_MS,
     val selectedC2BTransaction: com.energyapp.data.remote.C2BTransactionResponse? = null,
     val isLoadingC2B: Boolean = false,
     val c2bError: String? = null,
     val showOnlyTodayC2B: Boolean = true,
+    // Role guard: hide customer balances, credit limits & phone numbers from pump attendants
+    val isAttendantUser: Boolean = true,
     // Credit Sale fields (matches Web RecordCreditSaleModal: partial upfront + limit check + vehicle/LPO)
     val creditCustomerName: String = "",
     val showCreditDialog: Boolean = false,
@@ -250,6 +256,7 @@ class SalesViewModel @Inject constructor(
     // Track known unlinked C2B IDs so new incoming Till payments trigger audio chime
     private var hasLoadedC2BOnce: Boolean = false
     private var knownUnlinkedC2BIds: Set<Int> = emptySet()
+    private var c2bSearchJob: Job? = null
 
     // Cached stations for Web-configured APK unlinked C2B timeout (max 3 mins)
     private var cachedStations: List<com.energyapp.data.remote.models.StationResponse> = emptyList()
@@ -263,7 +270,11 @@ class SalesViewModel @Inject constructor(
                 lastStationsFetchMs = now
             }
         }
-        return CreditorC2BFilter.resolveVisibilityWindowMillis(cachedStations, _uiState.value.assignedStationId)
+        val windowMs = CreditorC2BFilter.resolveVisibilityWindowMillis(cachedStations, _uiState.value.assignedStationId)
+        if (_uiState.value.c2bVisibilityWindowMs != windowMs) {
+            _uiState.value = _uiState.value.copy(c2bVisibilityWindowMs = windowMs)
+        }
+        return windowMs
     }
 
     init {
@@ -387,6 +398,7 @@ class SalesViewModel @Inject constructor(
                     val roleName = preferencesManager.roleName.first()
                     val perms = preferencesManager.userPermissions.first()
                     val isAttendant = CreditorC2BFilter.isAttendantRole(roleName, perms)
+                    _uiState.value = _uiState.value.copy(isAttendantUser = isAttendant)
 
                     val activeOpenShifts = openShifts.filter { !it.isClosed }
                     // Strictly scope to the logged-in user's open shift(s) and ONLY the nozzle(s) linked at shift start
@@ -1013,9 +1025,14 @@ fun switchToFuelType(fuelTypeId: Int) {
             val curBal = selCust?.outstandingBalance ?: 0.0
             val netDebt = maxOf(0.0, grandTotal - paidUpfront)
             if (limit > 0.0 && netDebt > 0.01 && curBal + netDebt > limit + 0.01 && !currentState.allowOverCreditLimitOverride) {
+                val msg = if (currentState.isAttendantUser) {
+                    "This credit sale requires manager approval."
+                } else {
+                    "Credit limit exceeded. Approve override or collect more upfront."
+                }
                 _uiState.value = currentState.copy(
-                    validationError = "Credit limit exceeded for ${selCust?.customerName ?: creditCustomer}",
-                    error = "Credit limit exceeded. Approve override or collect more upfront."
+                    validationError = msg,
+                    error = msg
                 )
                 return
             }
@@ -1056,7 +1073,11 @@ fun switchToFuelType(fuelTypeId: Int) {
             paidUpfront > 0.01 && upfrontMethod == "mpesa" && (upfrontCode?.length ?: 0) < 4 ->
                 "Please enter upfront M-Pesa code (min 4 characters)"
             custLimit > 0.0 && netDebt > 0.01 && custBalance + netDebt > custLimit + 0.01 && !currentState.allowOverCreditLimitOverride ->
-                "Exceeds credit limit (${String.format(java.util.Locale.US, "%,.0f", custLimit)} KES). Collect upfront or enable Manager Override."
+                if (currentState.isAttendantUser) {
+                    "This credit sale requires manager approval."
+                } else {
+                    "Exceeds credit limit (${String.format(java.util.Locale.US, "%,.0f", custLimit)} KES). Collect upfront or enable Manager Override."
+                }
             else -> null
         }
 
@@ -1160,6 +1181,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     loadCreditCustomers()
 
                     val updatedTotalDebt = if (debtResult.isSuccess) debtResult.getOrNull() else null
+                    val hideDebtInfo = _uiState.value.isAttendantUser
                     val debtSummaryLine = buildString {
                         if (paidUpfront > 0.01) {
                             append("\nPaid Upfront ($upfrontMethod): KES ${String.format("%,.2f", paidUpfront)}")
@@ -1168,10 +1190,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                         if (!vehicleReg.isNullOrBlank()) {
                             append("\nVehicle: $vehicleReg")
                         }
-                        if (updatedTotalDebt != null) {
-                            append("\nUpdated Balance: KES ${String.format("%,.2f", updatedTotalDebt)}")
-                        } else {
-                            append("\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update balance"}")
+                        if (!hideDebtInfo) {
+                            if (updatedTotalDebt != null) {
+                                append("\nUpdated Balance: KES ${String.format("%,.2f", updatedTotalDebt)}")
+                            } else {
+                                append("\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update balance"}")
+                            }
+                        } else if (debtResult.isFailure) {
+                            append("\n⚠️ Debt sync note: ${debtResult.exceptionOrNull()?.message ?: "Could not update account"}")
                         }
                     }
 
@@ -1193,7 +1219,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         customerName = creditCustomer,
                         creditPaidAmount = paidUpfront,
                         todayDebtAmount = netDebt,
-                        totalOutstandingDebt = updatedTotalDebt,
+                        totalOutstandingDebt = if (hideDebtInfo) null else updatedTotalDebt,
                         vehicleReg = vehicleReg.orEmpty()
                     )
 
@@ -2202,7 +2228,10 @@ fun switchToFuelType(fuelTypeId: Int) {
                             val freshIds = freshTx.map { it.id }
                             if (currentIds != freshIds) {
                                 val currentSelectedId = _uiState.value.selectedC2BTransaction?.id
-                                val preserved = if (currentSelectedId != null) freshTx.find { it.id == currentSelectedId } else null
+                                val preserved = if (currentSelectedId != null) {
+                                    freshTx.find { it.id == currentSelectedId }
+                                        ?: _uiState.value.c2bSearchResults.find { it.id == currentSelectedId }
+                                } else null
                                 _uiState.value = _uiState.value.copy(
                                     c2bTransactions = freshTx,
                                     selectedC2BTransaction = preserved
@@ -2362,6 +2391,57 @@ fun switchToFuelType(fuelTypeId: Int) {
     }
 
     /**
+     * Search unlinked C2B transactions STRICTLY by M-Pesa transaction code (mpesa_receipt) only —
+     * never by customer name (customers can share names). Bypasses the 3-minute visibility expiry
+     * window so attendants can locate payments made from home before arrival while STILL hiding creditors.
+     */
+    fun onC2BSearchQueryChange(query: String) {
+        _uiState.value = _uiState.value.copy(c2bSearchQuery = query)
+        c2bSearchJob?.cancel()
+        val cleanCode = query.trim().replace(Regex("[^A-Za-z0-9_-]"), "").uppercase(java.util.Locale.US)
+        if (cleanCode.length < 4) {
+            _uiState.value = _uiState.value.copy(c2bSearchResults = emptyList(), isSearchingC2B = false)
+            return
+        }
+        c2bSearchJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSearchingC2B = true)
+            delay(250L)
+            try {
+                val stIdFilter = _uiState.value.assignedStationId.takeIf { it > 0 }
+                val res = supabaseApiService.searchUnlinkedC2BTransactions(query = cleanCode, stationId = stIdFilter)
+                val currentCode = _uiState.value.c2bSearchQuery.trim().replace(Regex("[^A-Za-z0-9_-]"), "").uppercase(java.util.Locale.US)
+                if (currentCode != cleanCode) return@launch
+                if (res.isSuccess) {
+                    val creditors = _uiState.value.creditCustomers.ifEmpty {
+                        supabaseApiService.getCreditCustomers().getOrNull()?.also {
+                            _uiState.value = _uiState.value.copy(creditCustomers = it)
+                        } ?: emptyList()
+                    }
+                    val maxAgeMs = getMaxApkVisibilityMs()
+                    val filtered = CreditorC2BFilter.filterVisibleForAttendantApk(
+                        context = appContext,
+                        transactions = res.getOrThrow(),
+                        creditors = creditors,
+                        maxAgeMillis = maxAgeMs,
+                        enforceExpiryWindow = false // Bypass 3-min window strictly on unique transaction code search; creditors remain hidden!
+                    )
+                    _uiState.value = _uiState.value.copy(
+                        c2bSearchResults = filtered,
+                        isSearchingC2B = false
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(isSearchingC2B = false)
+                }
+            } catch (_: Exception) {
+                val currentCode = _uiState.value.c2bSearchQuery.trim().replace(Regex("[^A-Za-z0-9_-]"), "").uppercase(java.util.Locale.US)
+                if (currentCode == cleanCode) {
+                    _uiState.value = _uiState.value.copy(isSearchingC2B = false)
+                }
+            }
+        }
+    }
+
+    /**
      * Load unlinked C2B transactions (M-Pesa payments waiting to be linked)
      */
     fun loadC2BTransactions(silent: Boolean = false) {
@@ -2374,7 +2454,9 @@ fun switchToFuelType(fuelTypeId: Int) {
                     val txs = filterVisibleC2BTransactions(result.getOrThrow())
                     Log.d(TAG, "📥 Loaded ${txs.size} visible unlinked C2B transactions")
                     processUnlinkedC2BTransactions(txs)
-                    val preservedSel = _uiState.value.selectedC2BTransaction?.id?.let { id -> txs.find { it.id == id } }
+                    val preservedSel = _uiState.value.selectedC2BTransaction?.id?.let { id ->
+                        txs.find { it.id == id } ?: _uiState.value.c2bSearchResults.find { it.id == id }
+                    }
                     _uiState.value = _uiState.value.copy(
                         c2bTransactions = txs,
                         selectedC2BTransaction = preservedSel,
@@ -2974,7 +3056,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     mpesaPaidAmount = if (isSplit || isFullMpesa) (c2bTransaction?.amount ?: 0.0) else 0.0,
                     creditPaidAmount = combinedPaidUpfront,
                     todayDebtAmount = combinedNetDebt,
-                    totalOutstandingDebt = if (isCredit) updatedTotalDebt else null,
+                    totalOutstandingDebt = if (isCredit && !state.isAttendantUser) updatedTotalDebt else null,
                     taxCategory = primaryTaxCategory,
                     vehicleReg = if (isCredit) combinedVehicleReg else "",
                     qrVerificationUrl = "https://energy-web-app-sage.vercel.app/verify?rcp=${baseReceipt}&amt=${String.format(java.util.Locale.US, "%.2f", grandTotal)}"
@@ -3004,7 +3086,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     if (isCredit && combinedPaidUpfront > 0.01) {
                         append("\nPaid Upfront ($combinedUpfrontMethod): KES ${String.format("%,.2f", combinedPaidUpfront)} • Debt: KES ${String.format("%,.2f", combinedNetDebt)}")
                     }
-                    if (isCredit && updatedTotalDebt != null) {
+                    if (isCredit && !state.isAttendantUser && updatedTotalDebt != null) {
                         append("\nUpdated Balance: KES ${String.format("%,.2f", updatedTotalDebt)}")
                     }
                 }
@@ -3013,6 +3095,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                 val patchedLubs = state.lubricants.map { l -> updatedLubeStocks[l.lubricantId]?.let { l.copy(stockQuantity = it) } ?: l }
                 val patchedGases = state.gases.map { g -> updatedGasStocks[g.gasId]?.let { g.copy(stockQuantity = it) } ?: g }
                 val remainingC2b = if (c2bTransaction != null) state.c2bTransactions.filter { it.id != c2bTransaction.id } else state.c2bTransactions
+                val remainingC2bSearch = if (c2bTransaction != null) state.c2bSearchResults.filter { it.id != c2bTransaction.id } else state.c2bSearchResults
 
                 _uiState.value = state.copy(
                     isProcessing = false,
@@ -3027,6 +3110,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     selectedC2BTransaction = null,
                     combinedPendingReconciliation = null,
                     c2bTransactions = remainingC2b,
+                    c2bSearchResults = remainingC2bSearch,
                     salesCount = nextSalesCount,
                     paymentMethod = if (isCredit) PaymentMethod.CREDIT else if (isCard) PaymentMethod.CARD else if (c2bTransaction != null) PaymentMethod.MPESA else PaymentMethod.CASH,
                     mpesaReceipt = c2bTransaction?.mpesaReceipt ?: baseReceipt,
@@ -3184,6 +3268,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                 )
 
                 val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                val remainingSearch = _uiState.value.c2bSearchResults.filter { it.id != c2bTransaction.id }
                 knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
                 C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
                 C2BNotificationTracker.clearPendingOpenPos(appContext)
@@ -3196,6 +3281,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     salesCount = newSalesCount,
                     selectedC2BTransaction = null,
                     c2bTransactions = remaining,
+                    c2bSearchResults = remainingSearch,
                     isSplitPaymentMode = false,
                     splitCashAmountText = "",
                     lastPrintableReceipt = receiptPayload
@@ -3326,6 +3412,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                     )
                     Log.d(TAG, "C2B payment linked: $usedReceipt")
                     val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                    val remainingSearch = _uiState.value.c2bSearchResults.filter { it.id != c2bTransaction.id }
                     knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
                     C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
                     C2BNotificationTracker.clearPendingOpenPos(appContext)
@@ -3336,6 +3423,7 @@ fun switchToFuelType(fuelTypeId: Int) {
                         salesCount = newSalesCount,
                         selectedC2BTransaction = null,
                         c2bTransactions = remaining,
+                        c2bSearchResults = remainingSearch,
                         lastPrintableReceipt = c2bReceiptPayload
                     )
                     generateReceiptNumber(newSalesCount)
@@ -3355,12 +3443,14 @@ fun switchToFuelType(fuelTypeId: Int) {
                     friendly.contains("already claimed", ignoreCase = true)
                 if (alreadyClaimed) {
                     val remaining = _uiState.value.c2bTransactions.filter { it.id != c2bTransaction.id }
+                    val remainingSearch = _uiState.value.c2bSearchResults.filter { it.id != c2bTransaction.id }
                     knownUnlinkedC2BIds = knownUnlinkedC2BIds - c2bTransaction.id
                     C2BNotificationTracker.markIdsRemoved(appContext, listOf(c2bTransaction.id))
                     _uiState.value = _uiState.value.copy(
                         isProcessing = false,
                         selectedC2BTransaction = null,
                         c2bTransactions = remaining,
+                        c2bSearchResults = remainingSearch,
                         error = friendly
                     )
                     loadC2BTransactions(silent = true)

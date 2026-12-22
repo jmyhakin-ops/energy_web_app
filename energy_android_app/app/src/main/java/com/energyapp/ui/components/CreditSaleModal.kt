@@ -60,6 +60,7 @@ fun EnterpriseCreditSaleModal(
     onDriverOrLpoChange: (String) -> Unit,
     allowOverLimitOverride: Boolean,
     onToggleOverLimitOverride: (Boolean) -> Unit,
+    hideSensitiveCustomerInfo: Boolean = false,
     isProcessing: Boolean = false,
     onConfirm: () -> Unit,
     onConfirmAndPrint: () -> Unit,
@@ -86,14 +87,14 @@ fun EnterpriseCreditSaleModal(
     val isOverLimit = creditLimit > 0.0 && netDebtAdded > 0.01 && projectedBalance > creditLimit + 0.01
     val availableCredit = if (creditLimit > 0.0) maxOf(0.0, creditLimit - projectedBalance) else null
 
-    val filteredCustomers = remember(creditCustomers, customerName) {
+    val filteredCustomers = remember(creditCustomers, customerName, hideSensitiveCustomerInfo) {
         val q = customerName.trim().lowercase(Locale.US)
         if (q.isBlank() || selectedCustomer != null) {
             creditCustomers
         } else {
             creditCustomers.filter {
                 it.customerName.lowercase(Locale.US).contains(q) ||
-                    (it.phone ?: "").contains(q)
+                    (!hideSensitiveCustomerInfo && (it.phone ?: "").contains(q))
             }
         }
     }
@@ -127,7 +128,11 @@ fun EnterpriseCreditSaleModal(
                 Text("Cancel", color = TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
             AuroraPillButton(
-                text = if (isOverLimit && !allowOverLimitOverride) "Over Limit" else "Save Credit",
+                text = if (isOverLimit && !allowOverLimitOverride) {
+                    if (hideSensitiveCustomerInfo) "Approval Req." else "Over Limit"
+                } else {
+                    "Save Credit"
+                },
                 onClick = onConfirm,
                 icon = Icons.Rounded.CheckCircle,
                 enabled = canSave,
@@ -282,26 +287,28 @@ fun EnterpriseCreditSaleModal(
                                             fontSize = 14.sp,
                                             color = OnSurface
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            customer.phone?.takeIf { it.isNotBlank() }?.let {
-                                                Text(it, fontSize = 11.sp, color = TextSecondary)
-                                            }
-                                            Text(
-                                                balText,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = when {
-                                                    bal < -0.01 -> AuroraEmerald
-                                                    bal > 0.01 -> AuroraRose
-                                                    else -> TextSecondary
+                                        if (!hideSensitiveCustomerInfo) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                customer.phone?.takeIf { it.isNotBlank() }?.let {
+                                                    Text(it, fontSize = 11.sp, color = TextSecondary)
                                                 }
-                                            )
-                                            if (limit > 0.0) {
                                                 Text(
-                                                    "Lim: ${String.format(Locale.US, "%,.0f", limit)}",
+                                                    balText,
                                                     fontSize = 11.sp,
-                                                    color = AuroraBlue
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = when {
+                                                        bal < -0.01 -> AuroraEmerald
+                                                        bal > 0.01 -> AuroraRose
+                                                        else -> TextSecondary
+                                                    }
                                                 )
+                                                if (limit > 0.0) {
+                                                    Text(
+                                                        "Lim: ${String.format(Locale.US, "%,.0f", limit)}",
+                                                        fontSize = 11.sp,
+                                                        color = AuroraBlue
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -317,8 +324,8 @@ fun EnterpriseCreditSaleModal(
             }
         }
 
-        // 3. Live Customer Credit Exposure & Limit Telemetry Card
-        if (selectedCustomer != null) {
+        // 3. Live Customer Credit Exposure & Limit Telemetry Card (Admin/Manager only — hidden from pump attendants)
+        if (selectedCustomer != null && !hideSensitiveCustomerInfo) {
             val statusColor = if (isOverLimit) Color(0xFFDC2626) else Color(0xFF1D4ED8)
             val statusBg = if (isOverLimit) Color(0xFFFEF2F2) else Color(0xFFEFF6FF)
             val statusBorder = if (isOverLimit) Color(0xFFFCA5A5) else Color(0xFFBFDBFE)

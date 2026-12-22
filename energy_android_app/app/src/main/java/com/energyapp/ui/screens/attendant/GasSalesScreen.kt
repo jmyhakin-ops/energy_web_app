@@ -126,7 +126,12 @@ fun GasSalesScreen(
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
                         onLinkAndPrintPayment = { tx -> viewModel.selectAndPrintC2BTransaction(tx) },
-                        awaitingMatchAmount = awaitingSplitGases
+                        awaitingMatchAmount = awaitingSplitGases,
+                        remoteSearchQuery = uiState.c2bSearchQuery,
+                        onRemoteSearchQueryChange = viewModel::onC2BSearchQueryChange,
+                        remoteSearchResults = uiState.c2bSearchResults,
+                        isSearchingRemote = uiState.isSearchingC2B,
+                        expiryWindowMs = uiState.c2bVisibilityWindowMs
                     )
 
                     // 2. Compact LPG Gases Catalog Header Banner + History & Search
@@ -362,6 +367,7 @@ fun GasSalesScreen(
             onDriverOrLpoChange = viewModel::onCreditDriverOrLpoChange,
             allowOverLimitOverride = uiState.allowOverCreditLimitOverride,
             onToggleOverLimitOverride = viewModel::toggleAllowOverCreditLimit,
+            hideSensitiveCustomerInfo = uiState.isAttendantUser,
             isProcessing = uiState.isProcessing,
             onConfirm = { viewModel.recordCreditCartSale(print58mmAfter = false) },
             onConfirmAndPrint = { viewModel.recordCreditCartSale(print58mmAfter = true) },

@@ -93,7 +93,13 @@ data class LubricantSalesUiState(
     val creditUpfrontMpesaCode: String = "",
     val creditVehicleReg: String = "",
     val creditDriverOrLpo: String = "",
-    val allowOverCreditLimitOverride: Boolean = false
+    val allowOverCreditLimitOverride: Boolean = false,
+    // Role guard + C2B remote code/name search beyond 3-min window
+    val isAttendantUser: Boolean = true,
+    val c2bSearchQuery: String = "",
+    val c2bSearchResults: List<C2BTransactionResponse> = emptyList(),
+    val isSearchingC2B: Boolean = false,
+    val c2bVisibilityWindowMs: Long = CreditorC2BFilter.DEFAULT_APK_VISIBILITY_MS
 ) {
     val cartTotalAmount: Double get() = cartItems.sumOf { it.lineTotal }
     val cartTotalUnits: Int get() = cartItems.sumOf { it.quantity }
@@ -117,6 +123,7 @@ class LubricantSalesViewModel @Inject constructor(
 
     private var userId: Int = 0
     private var pollingJob: Job? = null
+    private var c2bSearchJob: Job? = null
     private var hasLoadedC2BOnce = false
     private var knownUnlinkedC2BIds: Set<Int> = emptySet()
     private var cachedStations: List<StationResponse> = emptyList()
@@ -146,7 +153,54 @@ class LubricantSalesViewModel @Inject constructor(
         return CreditorC2BFilter.resolveVisibilityWindowMillis(
             stations = cachedStations,
             assignedStationId = _uiState.value.assignedStationId
-        )
+        ).also { windowMs ->
+            if (_uiState.value.c2bVisibilityWindowMs != windowMs) {
+                _uiState.update { it.copy(c2bVisibilityWindowMs = windowMs) }
+            }
+        }
+    }
+
+    fun onC2BSearchQueryChange(query: String) {
+        _uiState.update { it.copy(c2bSearchQuery = query) }
+        c2bSearchJob?.cancel()
+        val cleanCode = query.trim().replace(Regex("[^A-Za-z0-9_-]"), "").uppercase(Locale.US)
+        if (cleanCode.length < 4) {
+            _uiState.update { it.copy(c2bSearchResults = emptyList(), isSearchingC2B = false) }
+            return
+        }
+        c2bSearchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingC2B = true) }
+            delay(250L)
+            try {
+                val stIdFilter = _uiState.value.assignedStationId.takeIf { it > 0 }
+                val res = supabaseApiService.searchUnlinkedC2BTransactions(query = cleanCode, stationId = stIdFilter)
+                val currentCode = _uiState.value.c2bSearchQuery.trim().replace(Regex("[^A-Za-z0-9_-]"), "").uppercase(Locale.US)
+                if (currentCode != cleanCode) return@launch
+                if (res.isSuccess) {
+                    val creditors = _uiState.value.creditCustomers.ifEmpty {
+                        supabaseApiService.getCreditCustomers().getOrNull()?.also { list ->
+                            _uiState.update { it.copy(creditCustomers = list) }
+                        } ?: emptyList()
+                    }
+                    val maxAgeMs = getMaxApkVisibilityMs()
+                    val filtered = CreditorC2BFilter.filterVisibleForAttendantApk(
+                        context = appContext,
+                        transactions = res.getOrThrow(),
+                        creditors = creditors,
+                        maxAgeMillis = maxAgeMs,
+                        enforceExpiryWindow = false
+                    )
+                    _uiState.update { it.copy(c2bSearchResults = filtered, isSearchingC2B = false) }
+                } else {
+                    _uiState.update { it.copy(isSearchingC2B = false) }
+                }
+            } catch (_: Exception) {
+                val currentCode = _uiState.value.c2bSearchQuery.trim().replace(Regex("[^A-Za-z0-9_-]"), "").uppercase(Locale.US)
+                if (currentCode == cleanCode) {
+                    _uiState.update { it.copy(isSearchingC2B = false) }
+                }
+            }
+        }
     }
 
     fun loadInitialData() {
@@ -182,6 +236,9 @@ class LubricantSalesViewModel @Inject constructor(
                     }
                 }
 
+                val role = preferencesManager.roleName.first()
+                val perms = preferencesManager.userPermissions.first()
+                _uiState.update { it.copy(isAttendantUser = CreditorC2BFilter.isAttendantRole(role, perms)) }
                 val lubs = supabaseApiService.getLubricants().getOrNull() ?: emptyList()
                 val recent = supabaseApiService.getRecentLubricantSales(30).getOrNull() ?: emptyList()
                 val lubsById = lubs.associateBy { it.lubricantId }
@@ -254,6 +311,7 @@ class LubricantSalesViewModel @Inject constructor(
                     _uiState.update { state ->
                         val refreshedSelected = state.selectedC2BTransaction?.let { sel ->
                             visibleTxs.find { it.id == sel.id }
+                                ?: state.c2bSearchResults.find { it.id == sel.id }
                         }
                         state.copy(
                             c2bTransactions = visibleTxs,
@@ -638,7 +696,12 @@ class LubricantSalesViewModel @Inject constructor(
         val limit = selCust?.creditLimit ?: 0.0
         val curBal = selCust?.outstandingBalance ?: 0.0
         if (limit > 0.0 && netDebt > 0.01 && curBal + netDebt > limit + 0.01 && !state.allowOverCreditLimitOverride) {
-            _uiState.update { it.copy(error = "Credit limit exceeded. Collect more upfront or approve Manager Override.") }
+            val errMsg = if (state.isAttendantUser) {
+                "This credit sale requires manager approval."
+            } else {
+                "Credit limit exceeded. Collect more upfront or approve Manager Override."
+            }
+            _uiState.update { it.copy(error = errMsg) }
             return
         }
 
@@ -719,7 +782,7 @@ class LubricantSalesViewModel @Inject constructor(
                     totalAmount = grossTotal,
                     creditPaidAmount = paidUpfront,
                     todayDebtAmount = netDebt,
-                    totalOutstandingDebt = updatedBalance,
+                    totalOutstandingDebt = if (state.isAttendantUser) null else updatedBalance,
                     taxCategory = ReceiptTaxCategory.LUBES,
                     vehicleReg = vehicleReg.orEmpty(),
                     qrVerificationUrl = "https://energy-web-app-sage.vercel.app/verify?rcp=${saleRef}&amt=${String.format(Locale.US, "%.2f", grossTotal)}"
@@ -727,7 +790,7 @@ class LubricantSalesViewModel @Inject constructor(
                 val msg = buildString {
                     append("Lubricants Credit Sale Recorded!\nCustomer: $custName\n$summaryNames\nTotal: KES ${String.format(Locale.US, "%,.0f", grossTotal)}")
                     if (paidUpfront > 0.01) append("\nPaid Upfront ($upfrontMethod): KES ${String.format(Locale.US, "%,.0f", paidUpfront)} • Debt: KES ${String.format(Locale.US, "%,.0f", netDebt)}")
-                    if (updatedBalance != null) append("\nUpdated Balance: KES ${String.format(Locale.US, "%,.2f", updatedBalance)}")
+                    if (!state.isAttendantUser && updatedBalance != null) append("\nUpdated Balance: KES ${String.format(Locale.US, "%,.2f", updatedBalance)}")
                     append("\n$stockSummary")
                 }
                 _uiState.update { prev ->
@@ -930,11 +993,14 @@ class LubricantSalesViewModel @Inject constructor(
                         val nextStock = outcome.updatedStockByLubricantId[lub.lubricantId]
                         if (nextStock != null) lub.copy(stockQuantity = nextStock) else lub
                     }
+                    val claimedId = c2b?.id
                     prev.copy(
                         isProcessing = false,
                         lubricants = patchedLubricants,
                         cartItems = emptyList(),
                         selectedC2BTransaction = null,
+                        c2bTransactions = if (claimedId != null) prev.c2bTransactions.filter { it.id != claimedId } else prev.c2bTransactions,
+                        c2bSearchResults = if (claimedId != null) prev.c2bSearchResults.filter { it.id != claimedId } else prev.c2bSearchResults,
                         pendingC2BReconciliation = null,
                         pendingPrintAfterReconcile = false,
                         isCashMode = false, // Always revert to M-Pesa C2B default after checkout
@@ -961,9 +1027,11 @@ class LubricantSalesViewModel @Inject constructor(
                 val wasAlreadyClaimed = rawErr.contains("already linked", ignoreCase = true) ||
                     rawErr.contains("already claimed", ignoreCase = true)
                 _uiState.update {
+                    val claimedId = c2b?.id
                     it.copy(
                         isProcessing = false,
                         selectedC2BTransaction = if (wasAlreadyClaimed) null else it.selectedC2BTransaction,
+                        c2bSearchResults = if (wasAlreadyClaimed && claimedId != null) it.c2bSearchResults.filter { tx -> tx.id != claimedId } else it.c2bSearchResults,
                         error = friendlyErr
                     )
                 }
