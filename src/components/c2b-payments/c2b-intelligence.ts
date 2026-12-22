@@ -333,6 +333,10 @@ export function isC2BShiftTempClosed(notes?: string | null): boolean {
   return Boolean(notes && notes.includes("[TEMP_CLOSED]") && notes.includes("[/TEMP_CLOSED]"))
 }
 
+export function isC2BShiftHandoverLocked(notes?: string | null): boolean {
+  return Boolean(notes && notes.includes("[HANDOVER_LOCKED]") && notes.includes("[/HANDOVER_LOCKED]"))
+}
+
 /**
  * Convert an ISO timestamp to HTML datetime-local value ("YYYY-MM-DDTHH:mm") in Africa/Nairobi (+03:00).
  */
@@ -417,10 +421,13 @@ export function findBestShiftForC2BTime(
     if (txnDateKey && (openKey === txnDateKey || closeKey === txnDateKey)) {
       score += 500
     }
-    if (!sh.is_closed && isRecentTxn) {
+    if (!sh.is_closed && !isC2BShiftHandoverLocked(sh.handover_notes) && isRecentTxn) {
       score += 250
-    } else if (!sh.is_closed && !isRecentTxn) {
+    } else if (!sh.is_closed && !isC2BShiftHandoverLocked(sh.handover_notes) && !isRecentTxn) {
       score -= 100
+    }
+    if (!sh.is_closed && isC2BShiftHandoverLocked(sh.handover_notes)) {
+      score += 110
     }
     if (sh.is_closed && isC2BShiftTempClosed(sh.handover_notes)) {
       score += 80
@@ -446,7 +453,8 @@ export function formatC2BShiftOptionLabel(
   pumpName?: string
 ): string {
   const isTemp = sh.is_closed && isC2BShiftTempClosed(sh.handover_notes)
-  const statusTag = !sh.is_closed ? "[LIVE]" : isTemp ? "[TEMP RECON]" : "[CLOSED]"
+  const isLockedRecon = !sh.is_closed && isC2BShiftHandoverLocked(sh.handover_notes)
+  const statusTag = !sh.is_closed ? (isLockedRecon ? "[SALES LOCKED]" : "[LIVE]") : isTemp ? "[TEMP RECON]" : "[CLOSED]"
   const openEat = toNairobiDateTimeLocalValue(sh.opening_time)
   const closeEat = sh.closing_time ? toNairobiDateTimeLocalValue(sh.closing_time) : ""
   const openDt = openEat ? `${openEat.slice(8, 10)}/${openEat.slice(5, 7)} ${openEat.slice(11, 16)}` : ""

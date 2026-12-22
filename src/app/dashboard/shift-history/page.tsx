@@ -12,7 +12,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { formatExactPrice } from "@/lib/utils"
-import { stripOpeningAuditTag } from "@/lib/shift-intelligence"
+import Link from "next/link"
+import { isShiftTempClosed, stripOpeningAuditTag } from "@/lib/shift-intelligence"
 import { printShiftAuditFromRecord } from "@/components/shifts/close-shift-report-printer"
 import { toast } from "@/components/ui/toast"
 
@@ -95,9 +96,14 @@ function ShiftHistoryCard({ shift, isExpanded, onToggle }: { shift: ShiftRecord;
                     <span className="text-lg">⛽</span>
                 </div>
                 <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-gray-900">{shift.pump?.pump_name || "Pump"}</span>
                         <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">{shift.pump?.fuel_type?.fuel_name || ""}</span>
+                        {isShiftTempClosed(shift.handover_notes) && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                TEMP CLOSED
+                            </span>
+                        )}
                     </div>
                     <p className="text-xs text-gray-500 mt-0.5">
                         👤 {shift.attendant?.full_name || "N/A"} • {shift.station?.station_name || ""}
@@ -272,6 +278,14 @@ function ShiftHistoryCard({ shift, isExpanded, onToggle }: { shift: ShiftRecord;
                         >
                             <Printer className="w-3.5 h-3.5" /> Print Shift Summary Report
                         </button>
+                        {isShiftTempClosed(shift.handover_notes) && (
+                            <Link
+                                href="/dashboard/shifts?tab=reconciling"
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-full text-xs font-bold shadow-sm transition"
+                            >
+                                ✏️ Edit Closing Readings &amp; Final Close
+                            </Link>
+                        )}
                     </div>
                 </div>
             )}

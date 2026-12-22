@@ -45,6 +45,7 @@ import {
   findBestShiftForC2BTime,
   formatC2BShiftOptionLabel,
   fromNairobiDateTimeLocalValue,
+  isC2BShiftHandoverLocked,
   isC2BShiftTempClosed,
   toNairobiDateKey,
   toNairobiDateTimeLocalValue,
@@ -399,13 +400,19 @@ function StationPumpShiftAttendantPicker({
     })
   }, [shifts, value.pumpId, value.stationId, showAllStationPumpsShifts, txnTimeIso])
 
-  const closedShiftCount = useMemo(() => baseStationShifts.filter((s) => s.is_closed).length, [baseStationShifts])
-  const openShiftCount = useMemo(() => baseStationShifts.filter((s) => !s.is_closed).length, [baseStationShifts])
+  const closedShiftCount = useMemo(
+    () => baseStationShifts.filter((s) => s.is_closed || isC2BShiftHandoverLocked(s.handover_notes)).length,
+    [baseStationShifts]
+  )
+  const openShiftCount = useMemo(
+    () => baseStationShifts.filter((s) => !s.is_closed && !isC2BShiftHandoverLocked(s.handover_notes)).length,
+    [baseStationShifts]
+  )
 
   const pumpShifts = useMemo(() => {
     let list = baseStationShifts
-    if (shiftScope === "closed") list = baseStationShifts.filter((s) => s.is_closed)
-    else if (shiftScope === "open") list = baseStationShifts.filter((s) => !s.is_closed)
+    if (shiftScope === "closed") list = baseStationShifts.filter((s) => s.is_closed || isC2BShiftHandoverLocked(s.handover_notes))
+    else if (shiftScope === "open") list = baseStationShifts.filter((s) => !s.is_closed && !isC2BShiftHandoverLocked(s.handover_notes))
     else if (shiftScope === "same_date" && txnDateKey) {
       const sameDay = baseStationShifts.filter(
         (s) =>
@@ -602,7 +609,7 @@ function StationPumpShiftAttendantPicker({
               {(
                 [
                   { id: "all", label: `All (${baseStationShifts.length})` },
-                  { id: "closed", label: `Closed (${closedShiftCount})` },
+                  { id: "closed", label: `Closed / Recon (${closedShiftCount})` },
                   { id: "open", label: `Live (${openShiftCount})` },
                   { id: "same_date", label: "Same Date" },
                 ] as const
@@ -661,7 +668,13 @@ function StationPumpShiftAttendantPicker({
                 <strong>
                   Shift #{timeMatchedShift.pump_shift_id} (
                   {userMap.get(timeMatchedShift.attendant_id)?.full_name || "Attendant"} ·{" "}
-                  {timeMatchedShift.is_closed ? "CLOSED" : "LIVE"})
+                  {timeMatchedShift.is_closed
+                    ? isC2BShiftTempClosed(timeMatchedShift.handover_notes)
+                      ? "TEMP RECON"
+                      : "CLOSED"
+                    : isC2BShiftHandoverLocked(timeMatchedShift.handover_notes)
+                      ? "SALES LOCKED"
+                      : "LIVE"})
                 </strong>
               </span>
               <button

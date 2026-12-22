@@ -140,6 +140,7 @@ const MENU_GROUPS: NavGroup[] = [
       { label: "Accounting", icon: Calculator, href: "/dashboard/accounting", keywords: "double entry profit loss" },
       { label: "Office Banking", icon: Landmark, href: "/dashboard/banking", keywords: "bank deposit statement reconciliation debtors" },
       { label: "Reconciliation 360", icon: ShieldAlert, href: "/dashboard/reconciliation", keywords: "super reconciliation audit stock c2b cash bank" },
+      { label: "Directors Report", icon: FileText, href: "/dashboard/directors-report", keywords: "directors brief thermal 80mm 58mm datewise shiftwise nozzle dips" },
       { label: "Reports", icon: BarChart3, href: "/dashboard/reports", keywords: "exports excel pdf" },
     ],
   },

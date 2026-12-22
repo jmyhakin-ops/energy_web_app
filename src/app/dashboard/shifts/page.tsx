@@ -39,6 +39,10 @@ import {
   TankRefillRow,
   TankSaleRow,
   isShiftTempClosed,
+  isShiftHandoverLocked,
+  parseHandoverLockedNotes,
+  mergeHandoverLockedIntoNotes,
+  stripHandoverLockedTag,
   stripTempClosedTag,
   parseTempClosedNotes,
 } from "@/lib/shift-intelligence"
@@ -133,10 +137,16 @@ function UltraShiftCard({
             </div>
           </div>
 
-          <span className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1.5 flex-shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Active
-          </span>
+          {!shift.is_closed && shift.handover_notes?.includes("[HANDOVER_LOCKED]") ? (
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 inline-flex items-center gap-1 flex-shrink-0">
+              Sales Locked · Recon
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1.5 flex-shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Active
+            </span>
+          )}
         </div>
 
         {/* Metrics Grid */}
@@ -240,6 +250,14 @@ export default function ShiftsPage() {
 
   useEffect(() => {
     setAutoLockOnClose(loadCreditorC2BSettings().autoLockAttendantOnShiftClose)
+    try {
+      const tabParam = new URLSearchParams(window.location.search).get("tab")
+      if (tabParam === "reconciling" || tabParam === "completed" || tabParam === "analytics" || tabParam === "active") {
+        setActiveTab(tabParam)
+      }
+    } catch {
+      // Ignore query parse failures
+    }
   }, [])
 
   const toggleAutoLockOnClose = () => {
@@ -606,6 +624,35 @@ export default function ShiftsPage() {
     fetchData()
   }
 
+  const handleToggleHandoverSalesLockBatch = async (shiftIds: number[], lockSales: boolean) => {
+    if (!supabase || shiftIds.length === 0) return
+    const targets = pumpShifts.filter((s) => shiftIds.includes(s.pump_shift_id) && !s.is_closed)
+    if (targets.length === 0) return
+    const nowIso = new Date().toISOString()
+    for (const sh of targets) {
+      const nextNotes = lockSales
+        ? mergeHandoverLockedIntoNotes(sh.handover_notes, {
+            lockedAt: nowIso,
+            lockedBy: "Supervisor Handoff",
+            note: "Sales locked without closing shift so next shift can start immediately while reconciling >3m C2B & pending sales.",
+          })
+        : stripHandoverLockedTag(sh.handover_notes)
+      const { error } = await supabase
+        .from("pump_shifts")
+        .update({ handover_notes: nextNotes || null })
+        .eq("pump_shift_id", sh.pump_shift_id)
+      if (error) throw error
+    }
+    toast.success(
+      lockSales ? "Sales Locked · Pump Freed for Next Shift" : "Sales Unlocked · Restored to Live",
+      lockSales
+        ? `${targets.length} pump shift(s) moved to Temp Close / Reconcile queue (kept open for >3m C2B). You can start the next shift now!`
+        : `${targets.length} pump shift(s) can now record live sales again.`
+    )
+    if (lockSales) setActiveTab("reconciling")
+    fetchData()
+  }
+
   // Matches shared station + shift window + search filters
   const matchesFilter = useCallback(
     (s: PumpShift) => {
@@ -630,7 +677,36 @@ export default function ShiftsPage() {
     [selectedStationId, windowFilter, searchQuery]
   )
 
-  const activeShifts = useMemo(() => pumpShifts.filter((s) => !s.is_closed && matchesFilter(s)), [pumpShifts, matchesFilter])
+  const activeShifts = useMemo(
+    () => pumpShifts.filter((s) => !s.is_closed && !isShiftHandoverLocked(s.handover_notes) && matchesFilter(s)),
+    [pumpShifts, matchesFilter]
+  )
+
+  const handoverLockedShifts = useMemo(
+    () => pumpShifts.filter((s) => !s.is_closed && isShiftHandoverLocked(s.handover_notes) && matchesFilter(s)),
+    [pumpShifts, matchesFilter]
+  )
+
+  const handoverLockedGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      { attendantName: string; shiftWindow: string; stationName: string; lockedAt: string; shifts: PumpShift[] }
+    >()
+    for (const sh of handoverLockedShifts) {
+      const hl = parseHandoverLockedNotes(sh.handover_notes)
+      const key = `hl-${sh.attendant_id}-${sh.station_id}-${sh.shift_id}-${hl?.lockedAt?.slice(0, 16) || sh.opening_time.slice(0, 13)}`
+      const cur = map.get(key) || {
+        attendantName: sh.attendant?.full_name || "Attendant",
+        shiftWindow: sh.shift?.shift_name || "Shift",
+        stationName: sh.station?.station_name || "Station",
+        lockedAt: hl?.lockedAt || sh.opening_time,
+        shifts: [],
+      }
+      cur.shifts.push(sh)
+      map.set(key, cur)
+    }
+    return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }))
+  }, [handoverLockedShifts])
 
   const activeAttendantGroups = useMemo(() => {
     const map = new Map<string, { attendantName: string; shiftWindow: string; stationName: string; shifts: PumpShift[] }>()
@@ -652,6 +728,8 @@ export default function ShiftsPage() {
     [pumpShifts, matchesFilter]
   )
 
+  const reconcilingCount = tempClosedShifts.length + handoverLockedShifts.length
+
   const tempClosedGroups = useMemo(() => {
     const map = new Map<
       string,
@@ -659,7 +737,7 @@ export default function ShiftsPage() {
     >()
     for (const sh of tempClosedShifts) {
       const tc = parseTempClosedNotes(sh.handover_notes)
-      const key = `${sh.attendant_id}-${sh.station_id}-${sh.shift_id}-${tc?.tempClosedAt?.slice(0, 16) || sh.opening_time.slice(0, 13)}`
+      const key = `${sh.attendant_id}-${sh.station_id}-${sh.shift_id}`
       const cur = map.get(key) || {
         attendantName: sh.attendant?.full_name || "Attendant",
         shiftWindow: sh.shift?.shift_name || "Shift",
@@ -1130,7 +1208,7 @@ export default function ShiftsPage() {
           <div className="flex items-center gap-1.5 overflow-x-auto">
             {[
               { key: "active", label: `Active Shifts (${activeShifts.length})`, emoji: "🟢" },
-              { key: "reconciling", label: `Temp Close / Reconcile (${tempClosedShifts.length})`, emoji: "🟡" },
+              { key: "reconciling", label: `Reconcile & Final Close (${reconcilingCount})`, emoji: "🟡" },
               { key: "completed", label: `Completed Handovers (${completedShifts.length})`, emoji: "📋" },
               { key: "analytics", label: "Analytics & Variances", emoji: "📊" },
             ].map((t) => {
@@ -1164,13 +1242,12 @@ export default function ShiftsPage() {
         {/* TAB 1: ACTIVE SHIFTS GRID */}
         {activeTab === "active" && (
           <div className="bg-white/85 backdrop-blur-xl border border-white/95 rounded-[22px] p-5 shadow-[0_4px_24px_rgba(20,50,120,0.06)] space-y-4">
-            {tempClosedGroups.length > 0 && (
-              <div className="rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50/70 to-amber-50 border border-amber-300/80 p-3 flex flex-wrap items-center justify-between gap-2">
+            {reconcilingCount > 0 && (
+              <div className="rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50/70 to-indigo-50 border border-amber-300/80 p-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
                   <Clock className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>
-                    {tempClosedGroups.length} Attendant Batch{tempClosedGroups.length === 1 ? "" : "es"} ({tempClosedShifts.length} pump shift
-                    {tempClosedShifts.length === 1 ? "" : "s"}) Temporarily Closed awaiting C2B Reconciliation &amp; Final Close
+                    {tempClosedShifts.length} Temp-Closed &amp; {handoverLockedShifts.length} Sales-Locked shift(s) awaiting closing reading edits, C2B reconciliation &amp; Final Close
                   </span>
                 </div>
                 <button
@@ -1178,7 +1255,7 @@ export default function ShiftsPage() {
                   onClick={() => setActiveTab("reconciling")}
                   className="px-3 py-1 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black transition shadow-xs"
                 >
-                  Open Reconcile Queue &rarr;
+                  Edit &amp; Finalize Reconcile Queue &rarr;
                 </button>
               </div>
             )}
@@ -1255,6 +1332,23 @@ export default function ShiftsPage() {
                             </button>
                             <button
                               type="button"
+                              onClick={async () => {
+                                try {
+                                  await handleToggleHandoverSalesLockBatch(
+                                    grp.shifts.map((s) => s.pump_shift_id),
+                                    true
+                                  )
+                                } catch (err) {
+                                  toast.error("Handoff Lock Failed", getErrorMessage(err))
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[10.5px] font-bold text-amber-900 inline-flex items-center gap-1 transition"
+                              title="Lock sales on these pumps without closing so next shift can start immediately while this shift reconciles >3m C2B"
+                            >
+                              <Lock size={12} /> Handoff
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 setSelectedShift(grp.shifts[0])
                                 setShowEndModal(true)
@@ -1289,128 +1383,277 @@ export default function ShiftsPage() {
           </div>
         )}
 
-        {/* TAB 1B: TEMPORARILY CLOSED / PENDING RECONCILIATION */}
+        {/* TAB 1B: TEMPORARILY CLOSED & SALES-LOCKED RECONCILIATION */}
         {activeTab === "reconciling" && (
-          <div className="bg-white/90 backdrop-blur-xl border border-amber-200/80 rounded-[22px] p-5 shadow-[0_4px_24px_rgba(20,50,120,0.06)] space-y-4">
+          <div className="bg-white/90 backdrop-blur-xl border border-amber-200/80 rounded-[22px] p-5 shadow-[0_4px_24px_rgba(20,50,120,0.06)] space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-amber-600" /> Temporarily Closed Shifts — Pending Reconciliation ({tempClosedShifts.length})
+                  <Clock className="w-4 h-4 text-amber-600" /> Temp Closed &amp; Sales-Locked Reconciliation ({reconcilingCount})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Pumps have been freed for incoming attendants. Link any pending M-Pesa C2B transactions or expenses, then click{" "}
-                  <strong>Reconcile &amp; Final Close</strong> to lock permanently.
+                  Pumps are free for the next attendant&apos;s shift. Link &gt;3 min expired C2B transactions, edit any pump closing meter readings below, and click{" "}
+                  <strong>Edit Closing &amp; Final Close</strong> to finalize permanently.
                 </p>
               </div>
-              <Link
-                href="/dashboard/c2b-payments"
-                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition"
-              >
-                <ArrowRight size={13} /> Go to C2B Reconciliation
-              </Link>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button variant="outline" size="sm" onClick={() => setShowStartModal(true)}>
+                  <Play className="w-3.5 h-3.5 text-emerald-600" /> Start Next Shift
+                </Button>
+                <Link
+                  href="/dashboard/c2b-payments"
+                  className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition"
+                >
+                  <ArrowRight size={13} /> C2B Reconciliation
+                </Link>
+              </div>
             </div>
 
-            {tempClosedGroups.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400 font-medium">
-                No temporarily closed shifts awaiting finalization.
+            {handoverLockedGroups.length > 0 && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] font-black uppercase tracking-wider text-indigo-800 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-indigo-600" /> Sales-Locked Unclosed Shifts — Ready for &gt;3m C2B Reconcile &amp; Final Closure ({handoverLockedShifts.length})
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {handoverLockedGroups.map((grp) => {
+                    const liveSum = grp.shifts.reduce((acc, s) => acc + (liveSalesMap[s.pump_shift_id]?.totalSales || 0), 0)
+                    const liveMpesa = grp.shifts.reduce((acc, s) => acc + (liveSalesMap[s.pump_shift_id]?.mpesaSales || 0), 0)
+                    const liveLiters = grp.shifts.reduce((acc, s) => acc + (liveSalesMap[s.pump_shift_id]?.liters || 0), 0)
+                    return (
+                      <div
+                        key={grp.key}
+                        className="rounded-2xl bg-gradient-to-br from-indigo-50/70 via-white to-white border border-indigo-300 p-4 shadow-xs space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-300 text-[10px] font-black uppercase mb-1">
+                              <Lock className="w-2.5 h-2.5" /> SALES LOCKED · OPEN FOR RECON
+                            </span>
+                            <p className="text-sm font-black text-slate-900 truncate">{grp.attendantName}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {grp.stationName} · {grp.shiftWindow} · {grp.shifts.length} pump(s)
+                            </p>
+                            <p className="text-[10px] text-indigo-800 font-semibold mt-0.5">
+                              Locked: {formatDateTime(grp.lockedAt)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] tabular-nums">
+                          <div>
+                            <span className="text-slate-400 block text-[9.5px] font-bold">POS LTRS</span>
+                            <span className="font-black text-slate-900">{liveLiters.toFixed(1)} L</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[9.5px] font-bold">M-PESA</span>
+                            <span className="font-black text-emerald-700">{formatCurrency(liveMpesa)}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[9.5px] font-bold">POS SALES</span>
+                            <span className="font-black text-slate-900">{formatCurrency(liveSum)}</span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          {grp.shifts.map((sh) => (
+                            <div
+                              key={sh.pump_shift_id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-indigo-50/50 border border-indigo-100 text-[11px]"
+                            >
+                              <span className="font-bold text-slate-800 truncate">
+                                {sh.pump?.pump_name || `Pump #${sh.pump_id}`} (#{sh.pump_shift_id}) · Open {sh.opening_reading.toFixed(1)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedShift(sh)
+                                  setShowEndModal(true)
+                                }}
+                                className="px-2 py-0.5 rounded-md bg-white hover:bg-indigo-600 hover:text-white border border-indigo-200 text-indigo-700 text-[10px] font-extrabold shrink-0 transition"
+                              >
+                                Enter Closing
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedShift(grp.shifts[0])
+                              setShowEndModal(true)
+                            }}
+                            className="flex-1 px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:brightness-105 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition"
+                          >
+                            <CheckCircle2 size={13} /> Enter Readings &amp; Final Close
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await handleToggleHandoverSalesLockBatch(
+                                  grp.shifts.map((s) => s.pump_shift_id),
+                                  false
+                                )
+                              } catch (err) {
+                                toast.error("Unlock Failed", getErrorMessage(err))
+                              }
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 text-xs font-bold inline-flex items-center gap-1 transition"
+                            title="Unlock Sales & restore back to Live Selling Shift"
+                          >
+                            <Unlock size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-                {tempClosedGroups.map((grp) => {
-                  const totalLiters = grp.shifts.reduce(
-                    (s, sh) => s + Number(sh.total_liters ?? Math.max(0, (sh.closing_reading || 0) - sh.opening_reading)),
-                    0
-                  )
-                  const totalSales = grp.shifts.reduce((s, sh) => s + Number(sh.total_sales || 0), 0)
-                  const totalMpesa = grp.shifts.reduce((s, sh) => s + Number(sh.mpesa_sales || 0), 0)
-                  const cashVar = grp.shifts.reduce((s, sh) => s + Number(sh.cash_variance || 0), 0)
-                  return (
-                    <div
-                      key={grp.key}
-                      className="rounded-2xl bg-gradient-to-br from-amber-50/60 via-white to-white border border-amber-300 p-4 shadow-xs space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase mb-1">
-                            TEMP CLOSED · RECONCILING
+            )}
+
+            {tempClosedGroups.length === 0 && handoverLockedGroups.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400 font-medium">
+                No temporarily closed or sales-locked shifts awaiting finalization.
+              </div>
+            ) : tempClosedGroups.length > 0 && (
+              <div className="space-y-2.5">
+                {handoverLockedGroups.length > 0 && (
+                  <p className="text-[11px] font-black uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-amber-600" /> Temporarily Closed Shifts — Edit Closing Readings &amp; Finalize ({tempClosedShifts.length})
+                  </p>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {tempClosedGroups.map((grp) => {
+                    const totalLiters = grp.shifts.reduce(
+                      (s, sh) => s + Number(sh.total_liters ?? Math.max(0, (sh.closing_reading || 0) - sh.opening_reading)),
+                      0
+                    )
+                    const totalSales = grp.shifts.reduce((s, sh) => s + Number(sh.total_sales || 0), 0)
+                    const totalMpesa = grp.shifts.reduce((s, sh) => s + Number(sh.mpesa_sales || 0), 0)
+                    const cashVar = grp.shifts.reduce((s, sh) => s + Number(sh.cash_variance || 0), 0)
+                    return (
+                      <div
+                        key={grp.key}
+                        className="rounded-2xl bg-gradient-to-br from-amber-50/60 via-white to-white border border-amber-300 p-4 shadow-xs space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase mb-1">
+                              TEMP CLOSED · EDITABLE
+                            </span>
+                            <p className="text-sm font-black text-slate-900 truncate">{grp.attendantName}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {grp.stationName} · {grp.shiftWindow} · {grp.shifts.length} pump(s)
+                            </p>
+                            <p className="text-[10px] text-amber-800 font-semibold mt-0.5">
+                              Temp Closed: {formatDateTime(grp.tempClosedAt)}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono shrink-0 ${
+                              cashVar < 0
+                                ? "bg-rose-100 text-rose-700"
+                                : cashVar > 0
+                                  ? "bg-blue-100 text-blue-700"
+                                  : "bg-emerald-100 text-emerald-700"
+                            }`}
+                          >
+                            Var: {cashVar >= 0 ? "+" : ""}
+                            {formatCurrency(cashVar)}
                           </span>
-                          <p className="text-sm font-black text-slate-900 truncate">{grp.attendantName}</p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {grp.stationName} · {grp.shiftWindow} · {grp.shifts.length} pump(s)
-                          </p>
-                          <p className="text-[10px] text-amber-800 font-semibold mt-0.5">
-                            Temp Closed: {formatDateTime(grp.tempClosedAt)}
-                          </p>
                         </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono shrink-0 ${
-                            cashVar < 0
-                              ? "bg-rose-100 text-rose-700"
-                              : cashVar > 0
-                                ? "bg-blue-100 text-blue-700"
-                                : "bg-emerald-100 text-emerald-700"
-                          }`}
-                        >
-                          Var: {cashVar >= 0 ? "+" : ""}
-                          {formatCurrency(cashVar)}
-                        </span>
-                      </div>
 
-                      <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] tabular-nums">
-                        <div>
-                          <span className="text-slate-400 block text-[9.5px] font-bold">FUEL</span>
-                          <span className="font-black text-slate-900">{totalLiters.toFixed(1)} L</span>
+                        <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] tabular-nums">
+                          <div>
+                            <span className="text-slate-400 block text-[9.5px] font-bold">FUEL</span>
+                            <span className="font-black text-slate-900">{totalLiters.toFixed(1)} L</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[9.5px] font-bold">M-PESA</span>
+                            <span className="font-black text-emerald-700">{formatCurrency(totalMpesa)}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[9.5px] font-bold">TOTAL</span>
+                            <span className="font-black text-slate-900">{formatCurrency(totalSales)}</span>
+                          </div>
                         </div>
-                        <div>
-                          <span className="text-slate-400 block text-[9.5px] font-bold">M-PESA</span>
-                          <span className="font-black text-emerald-700">{formatCurrency(totalMpesa)}</span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400 block text-[9.5px] font-bold">TOTAL</span>
-                          <span className="font-black text-slate-900">{formatCurrency(totalSales)}</span>
-                        </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedShift(grp.shifts[0])
-                            setShowEndModal(true)
-                          }}
-                          className="flex-1 px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition"
-                        >
-                          <CheckCircle2 size={13} /> Reconcile &amp; Final Close
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const ok = await printShiftAuditFromRecord(supabase, grp.shifts[0], grp.shifts)
-                            if (!ok) toast.error("Popup Blocked", "Allow popups to print Provisional Shift Sheet")
-                          }}
-                          className="px-2.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-bold inline-flex items-center gap-1 transition"
-                          title="Print Provisional Handover Sheet"
-                        >
-                          <Printer size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await handleReopenTempShift(grp.shifts.map((s) => s.pump_shift_id))
-                            } catch (err) {
-                              toast.error("Cannot Re-Open", getErrorMessage(err))
-                            }
-                          }}
-                          className="px-2.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 text-xs font-bold inline-flex items-center gap-1 transition"
-                          title="Restore back to Live Active Shift (if pump is free)"
-                        >
-                          <Unlock size={13} />
-                        </button>
+                        {/* Individual Pump Reading Breakdown with Direct Edit Action */}
+                        <div className="space-y-1">
+                          {grp.shifts.map((sh) => {
+                            const pumpL = Number(sh.total_liters ?? Math.max(0, (sh.closing_reading || sh.opening_reading) - sh.opening_reading))
+                            return (
+                              <div
+                                key={sh.pump_shift_id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-50/50 border border-amber-200/70 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-800 truncate">
+                                    {sh.pump?.pump_name || `Pump #${sh.pump_id}`} (#{sh.pump_shift_id})
+                                  </p>
+                                  <p className="text-[10px] font-mono text-slate-600 truncate">
+                                    {sh.opening_reading.toFixed(2)} &rarr;{" "}
+                                    <strong>{(sh.closing_reading ?? sh.opening_reading).toFixed(2)}</strong> ({pumpL.toFixed(2)} L)
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedShift(sh)
+                                    setShowEndModal(true)
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-600 hover:text-white border border-amber-300 text-amber-900 text-[10px] font-extrabold shrink-0 transition"
+                                >
+                                  Edit Reading
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedShift(grp.shifts[0])
+                              setShowEndModal(true)
+                            }}
+                            className="flex-1 px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition"
+                          >
+                            <CheckCircle2 size={13} /> Edit Closing &amp; Final Close
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await printShiftAuditFromRecord(supabase, grp.shifts[0], grp.shifts)
+                              if (!ok) toast.error("Popup Blocked", "Allow popups to print Provisional Shift Sheet")
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-bold inline-flex items-center gap-1 transition"
+                            title="Print Provisional Handover Sheet"
+                          >
+                            <Printer size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await handleReopenTempShift(grp.shifts.map((s) => s.pump_shift_id))
+                              } catch (err) {
+                                toast.error("Cannot Re-Open", getErrorMessage(err))
+                              }
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 text-xs font-bold inline-flex items-center gap-1 transition"
+                            title="Restore back to Live Active Shift (if pump is free)"
+                          >
+                            <Unlock size={13} />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )
-                })}
+                    )
+                  })}
+                </div>
               </div>
             )}
           </div>

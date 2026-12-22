@@ -77,6 +77,7 @@ export interface PumpShiftOption {
   is_closed: boolean
   opening_time?: string | null
   closing_time?: string | null
+  handover_notes?: string | null
 }
 
 export function toSalesNairobiDateKey(iso?: string | null): string {

@@ -149,7 +149,7 @@ export default function SalesPage() {
         supabase.from("shifts").select("shift_id, shift_name").order("shift_name"),
         supabase
           .from("pump_shifts")
-          .select("pump_shift_id, pump_id, shift_id, attendant_id, is_closed, opening_time, closing_time")
+          .select("pump_shift_id, pump_id, shift_id, attendant_id, is_closed, opening_time, closing_time, handover_notes")
           .order("opening_time", { ascending: false })
           .limit(1000),
         salesQ,
@@ -779,9 +779,10 @@ export default function SalesPage() {
                     const pumpName = pumps.find((p) => p.pump_id === ps.pump_id)?.pump_name || `Pump #${ps.pump_id}`
                     const shName = shifts.find((s) => s.shift_id === ps.shift_id)?.shift_name || "Shift"
                     const dt = ps.opening_time ? toSalesNairobiDateKey(ps.opening_time) : ""
+                    const isLockedRecon = !ps.is_closed && Boolean(ps.handover_notes?.includes("[HANDOVER_LOCKED]"))
                     return (
                       <option key={ps.pump_shift_id} value={ps.pump_shift_id}>
-                        {ps.is_closed ? "[Closed]" : "[Live]"} #{ps.pump_shift_id} · {attName} · {pumpName} · {shName} ({dt})
+                        {ps.is_closed ? "[Closed]" : isLockedRecon ? "[Sales Locked]" : "[Live]"} #{ps.pump_shift_id} · {attName} · {pumpName} · {shName} ({dt})
                       </option>
                     )
                   })}

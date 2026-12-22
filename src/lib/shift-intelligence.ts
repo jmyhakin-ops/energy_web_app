@@ -815,3 +815,59 @@ export function resolvePumpDualNozzles(params: {
     },
   ]
 }
+
+export interface HandoverLockedRecord {
+  lockedAt: string
+  lockedBy?: string
+  nextShiftPumpShiftId?: number | null
+  note?: string
+}
+
+export const HANDOVER_LOCKED_START = "[HANDOVER_LOCKED]"
+export const HANDOVER_LOCKED_END = "[/HANDOVER_LOCKED]"
+
+/**
+ * Parse [HANDOVER_LOCKED]...[/HANDOVER_LOCKED] tag from handover_notes.
+ * A handover-locked shift keeps is_closed = false so >3m C2B & pending sales can still be
+ * reconciled onto it, while blocking ALL new POS / Android APK fuel sales on that shift.
+ */
+export function parseHandoverLockedNotes(notes?: string | null): HandoverLockedRecord | null {
+  if (!notes) return null
+  const start = notes.indexOf(HANDOVER_LOCKED_START)
+  const end = notes.indexOf(HANDOVER_LOCKED_END)
+  if (start === -1 || end === -1 || end <= start) return null
+  try {
+    const raw = notes.slice(start + HANDOVER_LOCKED_START.length, end).trim()
+    const parsed = JSON.parse(raw) as HandoverLockedRecord
+    return parsed && typeof parsed === "object" && parsed.lockedAt ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function isShiftHandoverLocked(notes?: string | null): boolean {
+  return parseHandoverLockedNotes(notes) !== null
+}
+
+export function buildHandoverLockedTag(record: HandoverLockedRecord): string {
+  return `${HANDOVER_LOCKED_START}${JSON.stringify(record)}${HANDOVER_LOCKED_END}`
+}
+
+export function stripHandoverLockedTag(notes?: string | null): string {
+  if (!notes) return ""
+  const start = notes.indexOf(HANDOVER_LOCKED_START)
+  const end = notes.indexOf(HANDOVER_LOCKED_END)
+  if (start === -1 || end === -1 || end <= start) return notes.trim()
+  return `${notes.slice(0, start)} ${notes.slice(end + HANDOVER_LOCKED_END.length)}`
+    .replace(/\s{2,}/g, " ")
+    .trim()
+}
+
+export function mergeHandoverLockedIntoNotes(
+  existingNotes: string | null | undefined,
+  record: HandoverLockedRecord
+): string {
+  const cleaned = stripHandoverLockedTag(existingNotes)
+  const tag = buildHandoverLockedTag(record)
+  return cleaned ? `${cleaned}\n${tag}` : tag
+}

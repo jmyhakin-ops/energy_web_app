@@ -28,6 +28,7 @@ import {
 } from "@/lib/credit-receipt-print"
 import { computeInclusiveVat, isVatEnabledForCategory, loadTaxConfig } from "@/lib/tax-settings"
 import { formatPumpNozzleName, getNozzleLetter, getNozzlesForPump } from "@/lib/pump-nozzles"
+import { isShiftHandoverLocked } from "@/lib/shift-intelligence"
 import { loadUndergroundTanks, resolveTankForPump, type UndergroundTank } from "@/lib/underground-tanks"
 import {
   PAYMENT_BADGE_MAP,
@@ -519,7 +520,14 @@ export function UltraAddSaleModal({
 }) {
   const receiptNumber = `RCP-${(nextSaleNumber + 1).toString().padStart(5, "0")}`
   const defaultStationId = stations[0]?.station_id || 0
-  const openPumpShifts = useMemo(() => pumpShifts.filter((ps) => !ps.is_closed), [pumpShifts])
+  const openPumpShifts = useMemo(
+    () => pumpShifts.filter((ps) => !ps.is_closed && !isShiftHandoverLocked(ps.handover_notes)),
+    [pumpShifts]
+  )
+  const lockedReconPumpShifts = useMemo(
+    () => pumpShifts.filter((ps) => !ps.is_closed && isShiftHandoverLocked(ps.handover_notes)),
+    [pumpShifts]
+  )
 
   const [stationId, setStationId] = useState(defaultStationId)
   const [pumpId, setPumpId] = useState<number>(0)
@@ -833,16 +841,20 @@ export function UltraAddSaleModal({
               )}
             </div>
 
-            <div
+          <div
               className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between ${
                 matchedOpenShift
                 ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                : lockedReconPumpShifts.some((ps) => ps.pump_id === pumpId && ps.shift_id === shiftId)
+                ? "bg-amber-50 border-amber-300 text-amber-800"
                 : "bg-rose-50 border-rose-200 text-rose-700"
             }`}
           >
             <span>
               {matchedOpenShift
                 ? `Active Open Shift #${matchedOpenShift.pump_shift_id} ready for POS posting`
+                : lockedReconPumpShifts.some((ps) => ps.pump_id === pumpId && ps.shift_id === shiftId)
+                ? "Previous shift is Sales-Locked (open for reconciliation) — start next shift to post new sales"
                 : "No active open shift on this pump & shift — open shift first"}
             </span>
           </div>

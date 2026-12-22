@@ -1979,9 +1979,10 @@ export default function C2BPaymentsPage() {
                   const shiftType = sh.shift_id === 5 ? "Night" : sh.shift_id === 4 ? "Day" : "Shift"
                   const dt = sh.opening_time ? toNairobiDateKey(sh.opening_time) : ""
                   const isTemp = sh.is_closed && sh.handover_notes?.includes("[TEMP_CLOSED]")
+                  const isLockedRecon = !sh.is_closed && sh.handover_notes?.includes("[HANDOVER_LOCKED]")
                   return (
                     <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
-                      {!sh.is_closed ? "[Live]" : isTemp ? "[Temp Recon]" : "[Closed]"} #{sh.pump_shift_id} · {attName} · {pumpName} · {shiftType} ({dt})
+                      {!sh.is_closed ? (isLockedRecon ? "[Sales Locked]" : "[Live]") : isTemp ? "[Temp Recon]" : "[Closed]"} #{sh.pump_shift_id} · {attName} · {pumpName} · {shiftType} ({dt})
                     </option>
                   )
                 })}

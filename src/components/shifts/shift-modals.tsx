@@ -43,6 +43,7 @@ import {
   Clock,
   AlertTriangle,
   Save,
+  Lock,
   Unlock,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -69,6 +70,10 @@ import {
   parseShiftDraftNotes,
   parseTempClosedNotes,
   isShiftTempClosed,
+  isShiftHandoverLocked,
+  parseHandoverLockedNotes,
+  mergeHandoverLockedIntoNotes,
+  stripHandoverLockedTag,
   stripOpeningAuditTag,
   resolvePumpDualNozzles,
   sumPlusExpression,
@@ -154,6 +159,31 @@ function buildDualNozzleDraftsForShift(s: PumpShift): NozzleEditableDraft[] {
     configuredFuelNames: [configured[0].fuelName, configured[1].fuelName],
     configuredPrices: [configured[0].pricePerLiter, configured[1].pricePerLiter],
   })
+
+  // Preserve previously saved closing readings (for Temp Closed / Handover shifts)
+  const savedCloseAudit = parseClosingAuditNotes(s.handover_notes)
+  const savedSummary = parseShiftSummaryNotes(s.handover_notes)
+  const savedSummaryNozzles =
+    savedSummary?.nozzles?.filter(
+      (n) => n.pumpShiftId === s.pump_shift_id || (!n.pumpShiftId && n.pumpId === s.pump_id)
+    ) || []
+
+  const resolveSavedStop = (nz: NozzleOpeningReading): string => {
+    const startVal = Number(nz.physicalMeter || 0)
+    const auditMatch = savedCloseAudit?.nozzles?.find((n) => n.nozzleNumber === nz.nozzleNumber)
+    if (auditMatch && Number.isFinite(auditMatch.stopMeter) && auditMatch.stopMeter >= startVal && (auditMatch.stopMeter > 0 || startVal === 0)) {
+      return String(auditMatch.stopMeter)
+    }
+    const summaryMatch = savedSummaryNozzles.find((n) => (n.nozzleNumber || 1) === nz.nozzleNumber)
+    if (summaryMatch && Number.isFinite(summaryMatch.stopMeter) && summaryMatch.stopMeter >= startVal && (summaryMatch.stopMeter > 0 || startVal === 0)) {
+      return String(summaryMatch.stopMeter)
+    }
+    if (nz.nozzleNumber === 1 && s.closing_reading != null && Number(s.closing_reading) > startVal) {
+      return String(Number(s.closing_reading))
+    }
+    return String(startVal)
+  }
+
   const buildEntry = (nz: NozzleOpeningReading): NozzleEditableDraft => ({
     lineKey: `${s.pump_shift_id}-n${nz.nozzleNumber}`,
     pumpShiftId: s.pump_shift_id,
@@ -166,7 +196,7 @@ function buildDualNozzleDraftsForShift(s: PumpShift): NozzleEditableDraft[] {
     fuelColor: s.pump?.fuel_type?.color_code,
     openingTime: s.opening_time,
     startMeterText: String(nz.physicalMeter || 0),
-    stopMeterText: String(nz.physicalMeter || 0),
+    stopMeterText: resolveSavedStop(nz),
     priceText: String(Number((nz.pricePerLiter || defaultPrice || 0).toPrecision(12))),
   })
   return [buildEntry(n1), buildEntry(n2)]
@@ -363,9 +393,32 @@ export function StartShiftModal({
   const stationPumps = pumps.filter((p) => p.station_id === stationId)
   const selectedShift = shifts.find((s) => s.shift_id === shiftId)
   const isNightShift = selectedShift?.shift_name?.toLowerCase().includes("night")
+  const [handoffLockPrevShift, setHandoffLockPrevShift] = useState(false)
+
+  // Live selling shifts (excluding already-handed-over sales-locked shifts)
+  const activeLiveShiftByPump = useMemo(() => {
+    const map = new Map<number, PumpShift>()
+    for (const ps of pumpShifts) {
+      if (!ps.is_closed && !isShiftHandoverLocked(ps.handover_notes)) {
+        map.set(ps.pump_id, ps)
+      }
+    }
+    return map
+  }, [pumpShifts])
+
+  const handedOverReconShiftByPump = useMemo(() => {
+    const map = new Map<number, PumpShift>()
+    for (const ps of pumpShifts) {
+      if (!ps.is_closed && isShiftHandoverLocked(ps.handover_notes)) {
+        map.set(ps.pump_id, ps)
+      }
+    }
+    return map
+  }, [pumpShifts])
+
   const activePumpIds = useMemo(
-    () => new Set(pumpShifts.filter((ps) => !ps.is_closed).map((ps) => ps.pump_id)),
-    [pumpShifts]
+    () => new Set(handoffLockPrevShift ? [] : Array.from(activeLiveShiftByPump.keys())),
+    [activeLiveShiftByPump, handoffLockPrevShift]
   )
 
   const buildDraftForPump = React.useCallback(
@@ -508,9 +561,12 @@ export function StartShiftModal({
       toast.error("Required Fields", "Select at least one fuel pump and an attendant")
       return
     }
-    const occupied = selectedPumpsList.find((p) => activePumpIds.has(p.pump_id))
-    if (occupied) {
-      toast.error("Pump Already Active", `${occupied.pump_name} already has an open shift`)
+    const occupied = selectedPumpsList.find((p) => activeLiveShiftByPump.has(p.pump_id))
+    if (occupied && !handoffLockPrevShift) {
+      toast.error(
+        "Pump Already Active",
+        `${occupied.pump_name} has a live shift — turn ON "Open Next Shift Without Closing Previous" to lock its sales & hand off`
+      )
       return
     }
 
@@ -625,6 +681,33 @@ export function StartShiftModal({
               notes: dipNote,
             })
           }
+        }
+      }
+
+      // If manager toggled "Open Next Shift Without Closing Previous", lock sales on outgoing live shifts (keep is_closed = false for reconcile)
+      if (handoffLockPrevShift && supabase) {
+        const prevShiftsToLock = selectedPumpsList
+          .map((p) => activeLiveShiftByPump.get(p.pump_id))
+          .filter((ps): ps is PumpShift => Boolean(ps))
+        if (prevShiftsToLock.length > 0) {
+          const lockedAtIso = new Date().toISOString()
+          const nextAttName = users.find((u) => u.user_id === attendantId)?.full_name
+          for (const prevPs of prevShiftsToLock) {
+            const nextNotes = mergeHandoverLockedIntoNotes(prevPs.handover_notes, {
+              lockedAt: lockedAtIso,
+              lockedBy: nextAttName ? `Handoff to ${nextAttName}` : "Shift Handoff",
+              note: "Previous shift kept open (is_closed=false) for >3m C2B & pending sales reconciliation while sales are locked.",
+            })
+            const { error: lockErr } = await supabase
+              .from("pump_shifts")
+              .update({ handover_notes: nextNotes })
+              .eq("pump_shift_id", prevPs.pump_shift_id)
+            if (lockErr) throw lockErr
+          }
+          toast.success(
+            "Previous Shift Sales Locked",
+            `${prevShiftsToLock.length} outgoing shift(s) locked from new sales & left open for reconciliation`
+          )
         }
       }
 
@@ -781,11 +864,26 @@ export function StartShiftModal({
             <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500">
               Assign Fuel Dispensers / Pumps * ({selectedPumpsList.length} selected · {selectedPumpsList.length * 2} nozzles)
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {syncingTelemetry && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600">
                   <Loader2 className="w-3 h-3 animate-spin" /> Syncing Tanks &amp; Dips...
                 </span>
+              )}
+              {activeLiveShiftByPump.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHandoffLockPrevShift((prev) => !prev)}
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border transition inline-flex items-center gap-1 ${
+                    handoffLockPrevShift
+                      ? "bg-amber-600 text-white border-amber-700 shadow-xs"
+                      : "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                  }`}
+                  title="Allow opening next shift on active pumps without closing the previous shift. Previous shift sales are locked automatically while remaining open to reconcile 3+ min C2B & pending sales."
+                >
+                  <Clock className="w-3 h-3" />
+                  {handoffLockPrevShift ? "Handoff Mode ON (Lock Prev Sales)" : "Open Next Without Closing Prev"}
+                </button>
               )}
               <button
                 type="button"
@@ -800,6 +898,12 @@ export function StartShiftModal({
             </div>
           </div>
 
+          {handoffLockPrevShift && activeLiveShiftByPump.size > 0 && (
+            <div className="mb-2.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-semibold text-amber-900">
+              <strong>Handoff Mode Active:</strong> Starting a pump below automatically <strong>locks POS &amp; APK fuel sales</strong> on the previous live shift without closing it (`is_closed = false`), so the outgoing attendant can keep reconciling &gt;3 min C2B &amp; unlinked sales while the new shift sells normally.
+            </div>
+          )}
+
           {stationPumps.length === 0 ? (
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-xs font-bold text-amber-800">
               No active pumps configured for this station
@@ -807,7 +911,9 @@ export function StartShiftModal({
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {stationPumps.map((pump) => {
-                const isOccupied = activePumpIds.has(pump.pump_id)
+                const liveShift = activeLiveShiftByPump.get(pump.pump_id)
+                const reconShift = handedOverReconShiftByPump.get(pump.pump_id)
+                const isOccupied = Boolean(liveShift) && !handoffLockPrevShift
                 const isSelected = selectedPumpIds.includes(pump.pump_id)
                 const linkedTk = resolveTankForPump(
                   undergroundTanks,
@@ -824,16 +930,30 @@ export function StartShiftModal({
                     className={`p-3 rounded-2xl border-2 text-left transition-all relative ${
                       isOccupied
                         ? "border-slate-200 bg-slate-100/80 opacity-60 cursor-not-allowed"
+                        : isSelected && liveShift
+                        ? "border-amber-500 bg-amber-50/90 shadow-sm ring-2 ring-amber-500/20"
                         : isSelected
                         ? "border-emerald-500 bg-emerald-50/90 shadow-sm ring-2 ring-emerald-500/15"
                         : "border-slate-200/80 bg-white hover:border-blue-300"
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-1">
-                      <Fuel className={`w-4 h-4 ${isSelected ? "text-emerald-600" : "text-slate-400"}`} />
+                    <div className="flex items-center justify-between mb-1 gap-1">
+                      <Fuel className={`w-4 h-4 shrink-0 ${isSelected ? (liveShift ? "text-amber-600" : "text-emerald-600") : "text-slate-400"}`} />
                       {isOccupied ? (
                         <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">
                           IN SHIFT
+                        </span>
+                      ) : isSelected && liveShift ? (
+                        <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-amber-600 text-white">
+                          HANDOFF · LOCK PREV
+                        </span>
+                      ) : liveShift ? (
+                        <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                          LOCK PREV #{liveShift.pump_shift_id}
+                        </span>
+                      ) : reconShift ? (
+                        <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                          {isSelected ? "ASSIGNED (PREV RECON)" : "PREV RECONCILING"}
                         </span>
                       ) : isSelected ? (
                         <span className="text-[8.5px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">
@@ -1311,8 +1431,9 @@ export function EndShiftModal({
 
   const tempClosedInfo = useMemo(() => parseTempClosedNotes(shift.handover_notes), [shift.handover_notes])
   const isTempClosedMode = Boolean(shift.is_closed && tempClosedInfo)
+  const initialHandoverLocked = !shift.is_closed && isShiftHandoverLocked(shift.handover_notes)
 
-  // Candidate open OR matching temp-closed sibling shifts for this same attendant & station
+  // Candidate open, handover-locked, OR matching temp-closed sibling shifts for this same attendant & station
   const [discoveredSiblings, setDiscoveredSiblings] = useState<PumpShift[]>(() => {
     const shiftDraftMeta = parseShiftDraftNotes(shift.handover_notes)
     const draftIdSet = new Set(shiftDraftMeta?.pumpShiftIds || [])
@@ -1323,11 +1444,14 @@ export function EndShiftModal({
       if (s.attendant_id !== shift.attendant_id || s.station_id !== shift.station_id || s.shift_id !== shift.shift_id) {
         return false
       }
-      if (!isThisTemp) return !s.is_closed
+      if (!isThisTemp) {
+        if (s.is_closed) return false
+        return isShiftHandoverLocked(s.handover_notes) === initialHandoverLocked
+      }
       if (draftIdSet.has(s.pump_shift_id)) return true
       if (s.is_closed && isShiftTempClosed(s.handover_notes)) {
         const sMs = new Date(s.opening_time).getTime()
-        return Number.isFinite(targetOpenMs) && Number.isFinite(sMs) && Math.abs(sMs - targetOpenMs) < 3600_000
+        return Number.isFinite(targetOpenMs) && Number.isFinite(sMs) && Math.abs(sMs - targetOpenMs) < 3 * 3600_000
       }
       return false
     })
@@ -1396,18 +1520,18 @@ export function EndShiftModal({
   )
 
   // Payments Section (exact sheet breakdown)
-  const [invoicesText, setInvoicesText] = useState(() => initialDraft?.invoicesText ?? "0")
-  const [mpesaText, setMpesaText] = useState(() => initialDraft?.mpesaText ?? "0")
+  const [invoicesText, setInvoicesText] = useState(() => initialDraft?.invoicesText ?? String(shift.credit_sales || 0))
+  const [mpesaText, setMpesaText] = useState(() => initialDraft?.mpesaText ?? String(shift.mpesa_sales || 0))
   const [visaDetailText, setVisaDetailText] = useState(() => initialDraft?.visaDetailText ?? "")
   const [visaTotalText, setVisaTotalText] = useState(() => initialDraft?.visaTotalText ?? "0")
   const [expensesDetailText, setExpensesDetailText] = useState(() => initialDraft?.expensesDetailText ?? "")
-  const [expensesTotalText, setExpensesTotalText] = useState(() => initialDraft?.expensesTotalText ?? "0")
+  const [expensesTotalText, setExpensesTotalText] = useState(() => initialDraft?.expensesTotalText ?? String(shift.shift_expenses || 0))
   const [cashCoinsText, setCashCoinsText] = useState(() => initialDraft?.cashCoinsText ?? "0")
-  const [cashNotesText, setCashNotesText] = useState(() => initialDraft?.cashNotesText ?? "0")
+  const [cashNotesText, setCashNotesText] = useState(() => initialDraft?.cashNotesText ?? String(shift.amount_received || 0))
   const [shiftCashDropsTotal, setShiftCashDropsTotal] = useState(0)
   const [shiftCashDropsCount, setShiftCashDropsCount] = useState(0)
   const [shiftCashDropsDetail, setShiftCashDropsDetail] = useState("")
-  const [hasManualCashCount, setHasManualCashCount] = useState<boolean>(false)
+  const [hasManualCashCount, setHasManualCashCount] = useState<boolean>(() => Boolean(initialDraft && isTempClosedMode))
 
   // Sign-off fields
   const [timeOutText, setTimeOutText] = useState(
@@ -1514,11 +1638,14 @@ export function EndShiftModal({
       const { data } = await query
       if (!mounted || !data || data.length === 0) return
       const targetOpenMs = new Date(shift.opening_time).getTime()
+      const isThisHandoverLocked = !isTempClosedMode && isShiftHandoverLocked(shift.handover_notes)
       const list = (data as PumpShift[]).filter((s) => {
-        if (!isTempClosedMode) return !s.is_closed
+        if (!isTempClosedMode) {
+          return !s.is_closed && isShiftHandoverLocked(s.handover_notes) === isThisHandoverLocked
+        }
         if (!isShiftTempClosed(s.handover_notes)) return false
         const sMs = new Date(s.opening_time).getTime()
-        return Number.isFinite(targetOpenMs) && Number.isFinite(sMs) && Math.abs(sMs - targetOpenMs) < 3600_000
+        return Number.isFinite(targetOpenMs) && Number.isFinite(sMs) && Math.abs(sMs - targetOpenMs) < 3 * 3600_000
       })
       if (list.length === 0) return
       setDiscoveredSiblings(list)
@@ -2508,6 +2635,10 @@ export function EndShiftModal({
 
     if (closeMode === "final_close" && !showConfirm) {
       setShowConfirm(true)
+      toast.info(
+        "Review & Confirm Final Close",
+        "Verify total liters, expected sales & cash variance in the banner above the footer, then click Confirm Final Close."
+      )
       return
     }
 
@@ -2785,6 +2916,52 @@ export function EndShiftModal({
     }
   }
 
+  const handoverLockedInfo = useMemo(
+    () => (!shift.is_closed ? parseHandoverLockedNotes(shift.handover_notes) : null),
+    [shift.is_closed, shift.handover_notes]
+  )
+  const isHandoverLockedMode = Boolean(!shift.is_closed && handoverLockedInfo)
+
+  const handleToggleHandoverSalesLock = async (lockSales: boolean) => {
+    if (!supabase) {
+      toast.error("Database Not Configured", "Cannot update shift handover lock status")
+      return
+    }
+    setSavingTempClose(true)
+    try {
+      const updatedList: Array<{ pump_shift_id: number; handover_notes: string }> = []
+      const nowIso = new Date().toISOString()
+      for (const sh of includedShifts) {
+        const nextNotes = lockSales
+          ? mergeHandoverLockedIntoNotes(sh.handover_notes, {
+              lockedAt: nowIso,
+              lockedBy: "Supervisor Handoff",
+              note: "Previous shift sales locked so next shift can start immediately; shift stays open (is_closed=false) to reconcile >3m C2B & pending sales.",
+            })
+          : stripHandoverLockedTag(sh.handover_notes)
+        const { error: updErr } = await supabase
+          .from("pump_shifts")
+          .update({ handover_notes: nextNotes })
+          .eq("pump_shift_id", sh.pump_shift_id)
+        if (updErr) throw updErr
+        updatedList.push({ pump_shift_id: sh.pump_shift_id, handover_notes: nextNotes })
+      }
+      onDraftSaved?.(updatedList)
+      if (lockSales) {
+        toast.success(
+          "Sales Locked · Pump Freed for Next Shift",
+          `Shift stays open for >3m C2B & pending sales reconciliation. You can now open the next shift!`
+        )
+      } else {
+        toast.success("Sales Unlocked · Back to Live", "Attendant can resume recording sales on this shift")
+      }
+    } catch (error: unknown) {
+      toast.error("Handoff Update Failed", getErrorMessage(error, "Could not update shift lock status"))
+    } finally {
+      setSavingTempClose(false)
+    }
+  }
+
   const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
   const isTheme2 = modalTheme === "theme2"
   const isMeterBalanced = Math.abs(totalMeterVarianceLiters) <= 0.1
@@ -2809,6 +2986,50 @@ export function EndShiftModal({
 
   const renderFormBody = () => (
       <form id="end-shift-form" onSubmit={handleSubmit} className={isTheme2 ? "p-3 space-y-2.5 bg-[#f4f8ff]" : "p-4 space-y-3"}>
+        {isHandoverLockedMode && handoverLockedInfo && !isTempClosedMode && (
+          <div className="rounded-xl bg-gradient-to-r from-indigo-50 via-blue-50 to-amber-50 border border-indigo-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-indigo-950 font-black">
+                <Lock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>
+                  HANDOVER SALES LOCKED · OPEN FOR RECONCILIATION (
+                  {new Date(handoverLockedInfo.lockedAt).toLocaleString("en-KE", {
+                    timeZone: "Africa/Nairobi",
+                    day: "2-digit",
+                    month: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                  )
+                </span>
+              </div>
+              <p className="text-[10px] text-indigo-900 font-semibold">
+                POS &amp; APK fuel sales are frozen on this shift so the next shift can run freely on the same pump. Link &gt;3 min expired C2B / pending sales, click Sync C2B &amp; POS, then click <strong>Final Close End Shift</strong> when done.
+              </p>
+              {reconcileSyncBadge && (
+                <p className="text-[10px] text-emerald-700 font-extrabold">✓ {reconcileSyncBadge}</p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => loadShiftTelemetry(true)}
+                disabled={loadingTelemetry}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 shadow-xs transition"
+              >
+                <RotateCcw className="w-3 h-3" /> Sync Reconciled C2B &amp; POS
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleHandoverSalesLock(false)}
+                disabled={savingTempClose}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 border border-blue-300 text-blue-700 text-[10px] font-black inline-flex items-center gap-1 transition"
+              >
+                <Unlock className="w-3 h-3" /> Unlock Sales
+              </button>
+            </div>
+          </div>
+        )}
         {isTempClosedMode && tempClosedInfo && (
           <div className="rounded-xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="space-y-0.5 min-w-0">
@@ -2826,8 +3047,8 @@ export function EndShiftModal({
                   )
                 </span>
               </div>
-              <p className="text-[10px] text-amber-800 font-semibold">
-                Pump was freed for next shift. Link any missed C2B / Credit / Expenses, click Re-Sync C2B &amp; POS, then click{" "}
+          <p className="text-[10px] text-amber-800 font-semibold">
+                Pump was freed for next shift. <strong>Edit any pump nozzle closing readings below</strong>, sync linked C2B / Credit / Expenses, then click{" "}
                 <strong>Final Close End Shift</strong> to lock permanently.
               </p>
               {reconcileSyncBadge && (
@@ -3863,10 +4084,23 @@ export function EndShiftModal({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <h2 className="text-sm sm:text-base font-black tracking-tight text-[#0A224E] leading-tight">
-                      Close Shift &amp; <span className="text-[#2563EB]">Summary</span>
+                      {isTempClosedMode
+                        ? "Edit Temp Closed & Finalize"
+                        : isHandoverLockedMode
+                          ? "Reconcile Sales-Locked Shift"
+                          : "Close Shift &"}{" "}
+                      {!isTempClosedMode && !isHandoverLockedMode && <span className="text-[#2563EB]">Summary</span>}
                     </h2>
-                    <span className="px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#1D4ED8] text-[9px] font-black uppercase">
-                      {nozzleLines.length} Nz · {durationHrs}h {durationMins}m
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[9px] font-black uppercase ${
+                        isTempClosedMode
+                          ? "bg-amber-100 border-amber-300 text-amber-900"
+                          : isHandoverLockedMode
+                            ? "bg-indigo-100 border-indigo-300 text-indigo-800"
+                            : "bg-blue-50 border-blue-200 text-[#1D4ED8]"
+                      }`}
+                    >
+                      {isTempClosedMode ? "TEMP CLOSED · EDITABLE" : isHandoverLockedMode ? "SALES LOCKED" : `${nozzleLines.length} Nz · ${durationHrs}h ${durationMins}m`}
                     </span>
                   </div>
                   <p className="text-[10.5px] font-bold text-[#0F2B5B] truncate leading-tight mt-0.5">
@@ -3924,6 +4158,29 @@ export function EndShiftModal({
 
           {/* Scrollable Body */}
           <div className="min-h-0 flex-1 overflow-y-auto">{renderFormBody()}</div>
+
+          {/* Sticky Visible Final Close Confirmation Strip (never hidden below scroll fold) */}
+          {showConfirm && (
+            <div className="px-3.5 py-2 bg-rose-50 border-t-2 border-rose-300 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0 no-print">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <p className="font-bold text-rose-900 truncate">
+                  Final Close {nozzleLines.length} nozzle(s) for {shift.attendant?.full_name}:{" "}
+                  <strong>{combinedFuelLiters.toFixed(2)} L</strong> · Exp{" "}
+                  <strong>{formatExactPrice(expectedTotalSales)}</strong> · Cash Var{" "}
+                  <strong>{formatExactPrice(variance, { signed: true })}</strong>
+                </p>
+              </div>
+              <button
+                type="submit"
+                form="end-shift-form"
+                disabled={loading || savingDraft || savingTempClose}
+                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-black shadow-xs transition shrink-0"
+              >
+                {loading ? "Finalizing..." : "Yes, Confirm Final Closure Now"}
+              </button>
+            </div>
+          )}
 
           {/* Single-Row Sleek Compact Footer */}
           <div className="px-3.5 py-2 bg-white border-t border-blue-100 flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
@@ -3999,6 +4256,19 @@ export function EndShiftModal({
               >
                 <Printer className="w-3 h-3" /> Save &amp; Preview
               </button>
+              {!shift.is_closed && !isHandoverLockedMode && (
+                <button
+                  type="button"
+                  disabled={loading || savingDraft || savingTempClose}
+                  onClick={() => handleToggleHandoverSalesLock(true)}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
+                  style={{ background: "linear-gradient(135deg, #4f46e5 0%, #2563eb 100%)" }}
+                  title="Lock sales on this shift WITHOUT closing it so next attendant can open immediately while outgoing shift reconciles >3m C2B & pending sales"
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>Handoff (Lock Sales)</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={loading || savingDraft || savingTempClose}
@@ -4115,6 +4385,19 @@ export function EndShiftModal({
             >
               <Printer className="w-3.5 h-3.5" /> Save &amp; Preview Summary
             </Button>
+            {!shift.is_closed && !isHandoverLockedMode && (
+              <Button
+                type="button"
+                size="sm"
+                loading={savingTempClose}
+                disabled={savingDraft || loading}
+                onClick={() => handleToggleHandoverSalesLock(true)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                title="Lock sales without closing so next shift starts immediately while this shift reconciles >3m C2B"
+              >
+                <Lock className="w-3.5 h-3.5" /> Handoff (Lock Sales)
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -4167,7 +4450,7 @@ export function ShiftDetailsModal({
   const openAudit = parseOpeningAuditNotes(shift.handover_notes)
   const closeAudit = parseClosingAuditNotes(shift.handover_notes)
   const shiftSummary = parseShiftSummaryNotes(shift.handover_notes)
-  const cleanNote = stripOpeningAuditTag(shift.handover_notes)
+  const cleanNote = stripHandoverLockedTag(stripOpeningAuditTag(shift.handover_notes))
 
   return (
     <UltraModalShell
@@ -4183,10 +4466,20 @@ export function ShiftDetailsModal({
       badge={
         <span
           className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-            shift.is_closed ? "bg-emerald-500 text-white" : "bg-amber-400 text-slate-900"
+            shift.is_closed
+              ? "bg-emerald-500 text-white"
+              : isShiftHandoverLocked(shift.handover_notes)
+                ? "bg-indigo-500 text-white"
+                : "bg-amber-400 text-slate-900"
           }`}
         >
-          {shift.is_closed ? "CLOSED" : "ACTIVE"}
+          {shift.is_closed
+            ? isShiftTempClosed(shift.handover_notes)
+              ? "TEMP RECON"
+              : "CLOSED"
+            : isShiftHandoverLocked(shift.handover_notes)
+              ? "SALES LOCKED"
+              : "ACTIVE"}
         </span>
       }
       footer={
