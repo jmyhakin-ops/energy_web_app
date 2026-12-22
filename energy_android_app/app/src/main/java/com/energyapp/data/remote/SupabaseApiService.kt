@@ -1480,21 +1480,13 @@ class SupabaseApiService @Inject constructor(
      */
     suspend fun addMpesaSalesToShift(pumpShiftId: Int, amountToAdd: Double): Result<PumpShiftResponse> = withContext(Dispatchers.IO) {
         try {
-            // First get current shift to read existing mpesa_sales
-            val currentShift = api.getPastClosedShiftsForStation(
-                stationId = "is.not.null", // get all
-                isClosed = "eq.true",
-                order = "closing_time.desc",
-                limit = 100
-            ).find { it.pumpShiftId == pumpShiftId }
-
-            val currentMpesa = currentShift?.let {
-                // We don't have mpesaSales in the response model, so we'll just add
-                0.0
-            } ?: 0.0
+            val currentShift = api.getPumpShiftById("eq.$pumpShiftId").firstOrNull()
+            val currentMpesa = currentShift?.mpesaSales ?: currentShift?.totalMpesaSales ?: 0.0
+            val currentTotal = currentShift?.totalSales ?: 0.0
 
             val body = mapOf<String, Any>(
-                "mpesa_sales" to (currentMpesa + amountToAdd)
+                "mpesa_sales" to (currentMpesa + amountToAdd),
+                "total_sales" to (currentTotal + amountToAdd)
             )
             val result = api.updatePumpShiftMpesaSales("eq.$pumpShiftId", body)
             if (result.isNotEmpty()) {

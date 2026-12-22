@@ -911,38 +911,39 @@ private fun AlphaPlusStationTelemetryStrip(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        rowShifts.forEach { shift ->
-                            val pumpName = pumps.find { it.pumpId == shift.pumpId }?.pumpName ?: "Pump ${shift.pumpId}"
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFFF3F8FF),
-                                border = BorderStroke(0.9.dp, Color(0xFFBFDBFE)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onCloseShiftClick(shift) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
+                                rowShifts.forEach { shift ->
+                                    val pumpName = pumps.find { it.pumpId == shift.pumpId }?.pumpName ?: "Pump ${shift.pumpId}"
+                                    val isSalesLocked = shift.isHandoverLocked()
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSalesLocked) Color(0xFFEEF2FF) else Color(0xFFF3F8FF),
+                                        border = BorderStroke(0.9.dp, if (isSalesLocked) Color(0xFFA5B4FC) else Color(0xFFBFDBFE)),
                                         modifier = Modifier
-                                            .size(7.dp)
-                                            .background(Color(0xFF16A34A), CircleShape)
-                                    )
-                                    Text(
-                                        text = "$pumpName • ${String.format("%,.0f", shift.openingReading)} L • Close",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0A224E),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onCloseShiftClick(shift) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .background(if (isSalesLocked) Color(0xFF4F46E5) else Color(0xFF16A34A), CircleShape)
+                                            )
+                                            Text(
+                                                text = if (isSalesLocked) "$pumpName • Locked (Recon)" else "$pumpName • ${String.format("%,.0f", shift.openingReading)} L • Close",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSalesLocked) Color(0xFF3730A3) else Color(0xFF0A224E),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                        }
                         if (rowShifts.size == 1) {
                             Spacer(modifier = Modifier.weight(1f))
                         }

@@ -208,13 +208,21 @@ data class PumpShiftResponse(
     val totalCashSales: Double? = null,
     @SerializedName("total_mpesa_sales")
     val totalMpesaSales: Double? = null,
+    @SerializedName("mpesa_sales")
+    val mpesaSales: Double? = null,
     @SerializedName("total_sales")
     val totalSales: Double? = null,
     @SerializedName("handover_notes")
     val handoverNotes: String? = null,
     @SerializedName("is_closed")
     val isClosed: Boolean
-)
+) {
+    fun isHandoverLocked(): Boolean =
+        !isClosed && !handoverNotes.isNullOrBlank() && handoverNotes.contains("[HANDOVER_LOCKED]")
+
+    fun isTempClosed(): Boolean =
+        isClosed && !handoverNotes.isNullOrBlank() && handoverNotes.contains("[TEMP_CLOSED]")
+}
 
 // ==================== Sales Models ====================
 

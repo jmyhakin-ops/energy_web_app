@@ -188,6 +188,9 @@ data class SalesUiState(
     // Lock attendant to their assigned pump in Record Sale
     val isPumpLocked: Boolean = false,
     val isAssignedPumpFiltered: Boolean = false,
+    // Handover Sales-Locked state: previous shift left open (is_closed=false) for >3m C2B reconcile while sales are frozen
+    val hasReconcileLockedShift: Boolean = false,
+    val lockedReconShiftLabel: String = "",
     // Dual / Split Payment Mode (Cash First + Remaining M-Pesa C2B Awaiting Link)
     val isSplitPaymentMode: Boolean = false,
     val splitCashAmountText: String = "",
@@ -400,15 +403,29 @@ class SalesViewModel @Inject constructor(
                     val isAttendant = CreditorC2BFilter.isAttendantRole(roleName, perms)
                     _uiState.value = _uiState.value.copy(isAttendantUser = isAttendant)
 
-                    val activeOpenShifts = openShifts.filter { !it.isClosed }
-                    // Strictly scope to the logged-in user's open shift(s) and ONLY the nozzle(s) linked at shift start
+                    val allUnclosedShifts = openShifts.filter { !it.isClosed }
+                    val activeOpenShifts = allUnclosedShifts.filter { !it.isHandoverLocked() }
+                    val userLockedReconShifts = if (userId > 0) {
+                        allUnclosedShifts.filter { it.attendantId == userId && it.isHandoverLocked() }
+                    } else {
+                        emptyList()
+                    }
+                    // Strictly scope to the logged-in user's live (unlocked) open shift(s) and ONLY the nozzle(s) linked at shift start
                     val userOpenShifts = if (userId > 0) {
                         activeOpenShifts.filter { it.attendantId == userId }
                     } else {
                         emptyList()
                     }
 
-                    val strictUserScoping = isAttendant || userOpenShifts.isNotEmpty()
+                    val hasReconOnlyShift = userOpenShifts.isEmpty() && userLockedReconShifts.isNotEmpty()
+                    val lockedShiftSummary = if (hasReconOnlyShift) {
+                        userLockedReconShifts.joinToString(", ") { sh ->
+                            val pName = pumpResponses.find { it.pumpId == sh.pumpId }?.pumpName ?: "Pump #${sh.pumpId}"
+                            "$pName (#${sh.pumpShiftId})"
+                        }
+                    } else ""
+
+                    val strictUserScoping = isAttendant || userOpenShifts.isNotEmpty() || hasReconOnlyShift
                     val effectiveOpenShifts = if (strictUserScoping) userOpenShifts else activeOpenShifts
 
                     fun mapPumpWithOpenShifts(
@@ -511,7 +528,9 @@ class SalesViewModel @Inject constructor(
                         assignedMpesaShortcode = assignedMpesaShortcode,
                         hasStationAssignment = hasAssignment,
                         isPumpLocked = shouldLockPump,
-                        isAssignedPumpFiltered = isAssignedFiltered
+                        isAssignedPumpFiltered = isAssignedFiltered,
+                        hasReconcileLockedShift = hasReconOnlyShift,
+                        lockedReconShiftLabel = lockedShiftSummary
                     )
                     
                     generateReceiptNumber(salesCount)
@@ -1064,6 +1083,8 @@ fun switchToFuelType(fuelTypeId: Int) {
         val netDebt = maxOf(0.0, rawAmt - paidUpfront)
 
         val validationError = when {
+            currentState.hasReconcileLockedShift && currentState.pumps.none { it.currentShiftId != null } ->
+                "Shift sales are locked for handover reconciliation. New sales are blocked."
             pump == null -> "Please select a dispenser pump above"
             pump.shiftIdForNozzle(currentState.selectedNozzle) == null -> "Please select a pump & nozzle with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
@@ -1294,6 +1315,8 @@ fun switchToFuelType(fuelTypeId: Int) {
         val paymentMethod = _uiState.value.paymentMethod
 
         return when {
+            _uiState.value.hasReconcileLockedShift && _uiState.value.pumps.none { it.currentShiftId != null } ->
+                "Shift sales are locked for handover reconciliation. Tap Reconcile to link >3 min M-Pesa payments."
             pump == null -> "Please select a dispenser pump above"
             pump.shiftIdForNozzle(_uiState.value.selectedNozzle) == null -> "Please select a pump & nozzle with an active shift"
             amountStr.isEmpty() -> "Please enter an amount"
@@ -1376,6 +1399,9 @@ fun switchToFuelType(fuelTypeId: Int) {
     }
 
     private fun validateCombinedBasketForSave(state: SalesUiState): String? {
+        if (state.hasReconcileLockedShift && state.pumps.none { it.currentShiftId != null }) {
+            return "Shift sales are locked for handover reconciliation. You cannot record new sales — use Reconcile for >3 min M-Pesa."
+        }
         val totalAmt = state.combinedGrandTotal
         if (totalAmt <= 0.0) return "Enter Fuel amount and/or add Lubes or Gases items first"
         if (state.fuelAmountValue > 0.0) {
@@ -3315,6 +3341,12 @@ fun switchToFuelType(fuelTypeId: Int) {
         if (_uiState.value.isProcessing) return
         val c2bTransaction = _uiState.value.selectedC2BTransaction ?: return
         val pump = _uiState.value.selectedPump
+        if (_uiState.value.hasReconcileLockedShift && _uiState.value.pumps.none { it.currentShiftId != null }) {
+            _uiState.value = _uiState.value.copy(
+                validationError = "Shift sales are locked for handover reconciliation. Tap Reconcile to link >3 min M-Pesa."
+            )
+            return
+        }
         if (pump == null) {
             _uiState.value = _uiState.value.copy(validationError = "Please select a pump")
             return
@@ -3478,6 +3510,12 @@ fun switchToFuelType(fuelTypeId: Int) {
     fun linkAllC2BTransactions() {
         if (_uiState.value.isProcessing) return
         val pump = _uiState.value.selectedPump
+        if (_uiState.value.hasReconcileLockedShift && _uiState.value.pumps.none { it.currentShiftId != null }) {
+            _uiState.value = _uiState.value.copy(
+                validationError = "Shift sales are locked for handover reconciliation. Tap Reconcile to link >3 min M-Pesa."
+            )
+            return
+        }
         if (pump == null) {
             _uiState.value = _uiState.value.copy(validationError = "Please select a pump")
             return
@@ -3606,11 +3644,25 @@ fun switchToFuelType(fuelTypeId: Int) {
         )
         viewModelScope.launch {
             try {
-                // Load past closed shifts for this station
-                val shiftsResult = supabaseApiService.getPastClosedShiftsForStation(stationId)
-                val pastShifts = shiftsResult.getOrNull() ?: emptyList()
+                // Load BOTH Sales-Locked open shifts (unclosed for >3m C2B recon) & past closed / Temp-Closed shifts
+                val openShifts = supabaseApiService.getOpenShifts().getOrNull() ?: emptyList()
+                val handoverLockedShifts = openShifts.filter {
+                    !it.isClosed &&
+                        it.isHandoverLocked() &&
+                        (it.stationId == null || it.stationId == stationId)
+                }
+                val closedShifts = supabaseApiService.getPastClosedShiftsForStation(stationId).getOrNull() ?: emptyList()
+                val combinedShifts = (handoverLockedShifts + closedShifts)
+                    .distinctBy { it.pumpShiftId }
+                    .sortedWith(
+                        compareByDescending<PumpShiftResponse> { it.attendantId == userId }
+                            .thenByDescending { it.isHandoverLocked() }
+                            .thenByDescending { it.isTempClosed() }
+                            .thenByDescending { it.closingTime ?: it.openingTime }
+                    )
 
-                // Load unlinked C2B transactions for this station (excluding saved creditors & expired items)
+                // Bypass the 3-minute expiry window inside Reconcile so >3 min passed C2B & past unlinked sales can be linked cleanly
+                // while still filtering out saved Credit Customer payments!
                 val c2bResult = supabaseApiService.getUnlinkedC2BTransactions(stationId, null)
                 val rawUnlinkedC2B = c2bResult.getOrNull() ?: emptyList()
                 val creditors = _uiState.value.creditCustomers.ifEmpty {
@@ -3618,20 +3670,24 @@ fun switchToFuelType(fuelTypeId: Int) {
                         _uiState.value = _uiState.value.copy(creditCustomers = it)
                     } ?: emptyList()
                 }
-                val maxAgeMs = getMaxApkVisibilityMs()
                 val unlinkedC2B = CreditorC2BFilter.filterVisibleForAttendantApk(
                     context = appContext,
                     transactions = rawUnlinkedC2B,
                     creditors = creditors,
-                    maxAgeMillis = maxAgeMs
+                    maxAgeMillis = CreditorC2BFilter.MAX_APK_VISIBILITY_MS,
+                    enforceExpiryWindow = false
                 )
 
+                val defaultShiftSelection = handoverLockedShifts.firstOrNull { it.attendantId == userId }
+                    ?: combinedShifts.firstOrNull { it.attendantId == userId }
+
                 _uiState.value = _uiState.value.copy(
-                    reconcilePastShifts = pastShifts,
+                    reconcilePastShifts = combinedShifts,
                     reconcileUnlinkedC2B = unlinkedC2B,
+                    reconcileSelectedShift = defaultShiftSelection,
                     isLoadingReconcile = false
                 )
-                Log.d(TAG, "📋 Reconcile: ${pastShifts.size} past shifts, ${unlinkedC2B.size} unlinked C2B")
+                Log.d(TAG, "📋 Reconcile: ${handoverLockedShifts.size} handover-locked + ${closedShifts.size} closed shifts, ${unlinkedC2B.size} unlinked C2B (including >3m)")
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Error loading reconcile data: ${e.message}")
                 _uiState.value = _uiState.value.copy(
@@ -3676,13 +3732,17 @@ fun switchToFuelType(fuelTypeId: Int) {
             try {
                 // 1. Find the pump for this shift to get fuel info
                 val pump = state.pumps.find { it.pumpId == shift.pumpId }
-                val pricePerLiter = pump?.pricePerLiter ?: state.pricePerLiter
-                val litersSold = if (pricePerLiter > 0) c2b.amount / pricePerLiter else 0.0
+                val pricePerLiter = shift.fuelPricePerLiter?.takeIf { it > 0.0 }
+                    ?: pump?.pricePerLiter?.takeIf { it > 0.0 }
+                    ?: state.fuelTypes.firstOrNull()?.pricePerLiter?.takeIf { it > 0.0 }
+                    ?: state.pricePerLiter
+                val litersSold = if (pricePerLiter > 0) kotlin.math.round((c2b.amount / pricePerLiter) * 1000.0) / 1000.0 else 0.0
 
-                // 2. Create a sale record linked to the PAST shift
+                // 2. Create a sale record linked to the handed-over / past shift
                 val saleIdNo = "RCN-${System.currentTimeMillis().toString().takeLast(5)}"
-                val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.getDefault())
-                    .format(java.util.Date())
+                val currentTime = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.format(java.util.Date())
 
                 val saleRequest = CreateSaleRequest(
                     saleIdNo = saleIdNo,
@@ -3690,8 +3750,8 @@ fun switchToFuelType(fuelTypeId: Int) {
                     pumpId = shift.pumpId,
                     attendantId = shift.attendantId,
                     amount = c2b.amount,
-                    customerMobileNo = c2b.phone ?: "Unknown",
-                    transactionStatus = "COMPLETED",
+                    customerMobileNo = c2b.maskedPhone,
+                    transactionStatus = "M-PESA",
                     stationId = shift.stationId ?: state.assignedStationId,
                     fuelTypeId = pump?.fuelTypeId,
                     litersSold = litersSold,

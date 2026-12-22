@@ -160,12 +160,63 @@ fun SalesScreen(
                         nozzleMeter = activeNozzleMeter,
                         isLoading = uiState.isLoadingPumps,
                         isPumpLocked = uiState.isPumpLocked,
+                        hasReconcileLockedShift = uiState.hasReconcileLockedShift,
                         expandSignal = pumpExpandTrigger,
                         onRefreshPumps = { viewModel.loadPumps() },
                         onRefreshNozzleMeter = { viewModel.refreshActiveNozzleMeters() },
                         onPumpSelect = { viewModel.selectPump(it) },
                         onNozzleSelect = { viewModel.selectNozzle(it) }
                     )
+
+                    if (uiState.hasReconcileLockedShift) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFEEF2FF),
+                            border = BorderStroke(1.2.dp, Color(0xFF818CF8))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = Color(0xFF4338CA),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Shift Handover Sales-Locked (${uiState.lockedReconShiftLabel.ifBlank { "Open for Reconcile" }})",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF1E1B4B)
+                                    )
+                                    Text(
+                                        text = "New sales blocked so next attendant can run. Tap Reconcile to link >3 min M-Pesa.",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF3730A3)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { viewModel.openReconcileDialog() },
+                                    shape = RoundedCornerShape(50),
+                                    color = Color(0xFF4F46E5)
+                                ) {
+                                    Text(
+                                        text = "Reconcile",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     // 2. Live M-Pesa Till Header Strip + Direct LINK Cards
                     val splitTotalVal = uiState.combinedGrandTotal
@@ -190,6 +241,7 @@ fun SalesScreen(
                         isProcessing = uiState.isProcessing,
                         tillNumber = uiState.assignedMpesaTill.ifBlank { uiState.assignedMpesaShortcode },
                         onLinkAndPrintPayment = null,
+                        onOpenReconcile = { viewModel.openReconcileDialog() },
                         awaitingMatchAmount = awaitingMpesaAmt,
                         remoteSearchQuery = uiState.c2bSearchQuery,
                         onRemoteSearchQueryChange = viewModel::onC2BSearchQueryChange,
@@ -266,8 +318,10 @@ fun SalesScreen(
                     val btnTotalAmt = uiState.combinedGrandTotal
                     val btnCashAmt = uiState.splitCashVal
                     val btnAwaitMpesa = uiState.splitAwaitingMpesaVal
+                    val salesLockedNoLiveShift = uiState.hasReconcileLockedShift && uiState.pumps.none { it.currentShiftId != null }
                     RecordSaleCapsuleButton(
                         text = when {
+                            salesLockedNoLiveShift -> "Sales Locked 🔒"
                             uiState.isProcessing -> "Saving..."
                             uiState.isSplitPaymentMode -> when {
                                 btnTotalAmt <= 0.0 -> "Enter Total First"
@@ -279,7 +333,7 @@ fun SalesScreen(
                             else -> "Record Sale"
                         },
                         isLoading = uiState.isProcessing,
-                        enabled = !uiState.isProcessing,
+                        enabled = !uiState.isProcessing && !salesLockedNoLiveShift,
                         onClick = {
                             if (uiState.isSplitPaymentMode || uiState.hasCombinedItems) {
                                 viewModel.setPaymentMethod(PaymentMethod.CASH)
@@ -296,7 +350,7 @@ fun SalesScreen(
                     // Card / Visa (PDQ) Payment — direct save just like Cash (icon only to keep bar slim)
                     Surface(
                         onClick = {
-                            if (!uiState.isProcessing) {
+                            if (!uiState.isProcessing && !salesLockedNoLiveShift) {
                                 viewModel.setPaymentMethod(PaymentMethod.CARD)
                                 viewModel.processPayment(print58mmAfter = false)
                             }
@@ -2185,6 +2239,7 @@ fun FuelTypePumpSwitcher(
     nozzleMeter: NozzleMeterSnapshot? = null,
     isLoading: Boolean = false,
     isPumpLocked: Boolean = false,
+    hasReconcileLockedShift: Boolean = false,
     expandSignal: Int = 0,
     onRefreshPumps: () -> Unit = {},
     onRefreshNozzleMeter: () -> Unit = {},
@@ -2267,6 +2322,7 @@ fun FuelTypePumpSwitcher(
                                 }
                             }
                             isLoading -> "Loading..."
+                            hasReconcileLockedShift -> "Sales Locked 🔒"
                             else -> "No Open Shift 🔒"
                         }
                         Text(
@@ -2660,6 +2716,7 @@ fun C2BTransactionGrid(
     isProcessing: Boolean,
     tillNumber: String = "",
     onLinkAndPrintPayment: ((com.energyapp.data.remote.C2BTransactionResponse) -> Unit)? = null,
+    onOpenReconcile: (() -> Unit)? = null,
     awaitingMatchAmount: Double? = null,
     remoteSearchQuery: String? = null,
     onRemoteSearchQueryChange: ((String) -> Unit)? = null,
@@ -2778,25 +2835,60 @@ fun C2BTransactionGrid(
                         }
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isSearchExpanded) Color(0xFFDBEAFE) else Color(0xFFF3F8FF),
-                        border = BorderStroke(1.2.dp, Color(0xFF93C5FD)),
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                isSearchExpanded = !isSearchExpanded
-                                if (!isSearchExpanded) updateSearch("")
-                            }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = "Search Till",
-                                tint = Color(0xFF1D4ED8),
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (onOpenReconcile != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFEEF2FF),
+                                border = BorderStroke(1.dp, Color(0xFFA5B4FC)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onOpenReconcile() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = "Reconcile Past Shift",
+                                        tint = Color(0xFF4338CA),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Reconcile",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF3730A3)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSearchExpanded) Color(0xFFDBEAFE) else Color(0xFFF3F8FF),
+                            border = BorderStroke(1.2.dp, Color(0xFF93C5FD)),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    isSearchExpanded = !isSearchExpanded
+                                    if (!isSearchExpanded) updateSearch("")
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                    contentDescription = "Search Till",
+                                    tint = Color(0xFF1D4ED8),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -3480,8 +3572,8 @@ fun ReconcileDialog(
                         ) {
                             Icon(Icons.Rounded.Link, null, tint = Color.White, modifier = Modifier.size(28.dp))
                             Column {
-                                Text("Reconcile Payments", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text("Link M-Pesa to an earlier shift", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                                Text("Reconcile >3m M-Pesa", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                Text("Link >3 min passed M-Pesa & unlinked sales to handed-over or past shift", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
                             }
                         }
                         IconButton(onClick = onDismiss) {
@@ -3637,8 +3729,30 @@ fun ReconcileDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("Shift #${shift.pumpShiftId} • Pump ${shift.pumpId}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            Text("$openTime → $closeTime", fontSize = 11.sp, color = Color.Gray)
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Shift #${shift.pumpShiftId} • Pump ${shift.pumpId}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                val statusBadge = when {
+                                                    shift.isHandoverLocked() -> "SALES LOCKED · RECON" to Color(0xFF4F46E5)
+                                                    shift.isTempClosed() -> "TEMP CLOSED" to Color(0xFFD97706)
+                                                    else -> "CLOSED" to Color(0xFF64748B)
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = statusBadge.second.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = statusBadge.first,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = statusBadge.second,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text("$openTime → ${if (!shift.isClosed) "OPEN FOR RECON" else closeTime}", fontSize = 11.sp, color = Color.Gray)
                                         }
                                         if (isSelected) {
                                             Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF7C3AED), modifier = Modifier.size(20.dp))
