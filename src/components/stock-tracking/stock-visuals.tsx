@@ -29,6 +29,7 @@ import { formatCurrency, formatDateTime, formatExactPrice, exactDecimalDiff } fr
 import {
   STATUS_STYLES,
   type LiveTankSnapshot,
+  type NozzleBalanceSnapshot,
   type EnrichedShiftAudit,
   type DailyVariancePoint,
   type RiskEntitySummary,
@@ -158,6 +159,174 @@ export function LiveTankBentoCard({
         >
           <Gauge className="w-3 h-3" /> Log Dip
         </button>
+      </div>
+    </div>
+  )
+}
+
+// ==================== 1B. PUMP & DUAL-NOZZLE BALANCES & MOVEMENT ====================
+
+export function NozzleBalancesSection({
+  snapshots,
+  selectedNozzleKey,
+  onSelectNozzleHistory,
+}: {
+  snapshots: NozzleBalanceSnapshot[]
+  selectedNozzleKey: string | null
+  onSelectNozzleHistory: (nozzleKey: string) => void
+}) {
+  const pumpGroups = useMemo(() => {
+    const map = new Map<
+      number,
+      { pumpId: number; pumpName: string; stationName: string; nozzles: NozzleBalanceSnapshot[] }
+    >()
+    for (const s of snapshots) {
+      let g = map.get(s.pumpId)
+      if (!g) {
+        g = { pumpId: s.pumpId, pumpName: s.pumpName, stationName: s.stationName, nozzles: [] }
+        map.set(s.pumpId, g)
+      }
+      g.nozzles.push(s)
+    }
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      nozzles: g.nozzles.sort((a, b) => a.nozzleNumber - b.nozzleNumber),
+    }))
+  }, [snapshots])
+
+  if (pumpGroups.length === 0) return null
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+            <Fuel className="w-4 h-4 text-indigo-600" />
+            Pump &amp; Nozzle Meter Balances &amp; Stock Movement
+          </h2>
+          <p className="text-xs text-slate-500">
+            Actual meter balance, shift opening reading, dispensed movement &amp; drift per individual Nozzle A / B
+          </p>
+        </div>
+        <span className="px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10.5px] font-extrabold">
+          {pumpGroups.length} Pump{pumpGroups.length > 1 ? "s" : ""} · {snapshots.length} Nozzles
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3.5">
+        {pumpGroups.map((group) => {
+          const hasLive = group.nozzles.some((n) => n.status === "live")
+          return (
+            <div
+              key={group.pumpId}
+              className="bg-white/95 backdrop-blur-xl rounded-[22px] border border-white/95 shadow-[0_6px_26px_rgba(15,40,95,0.06)] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">
+                    {group.stationName}
+                  </p>
+                  <h3 className="text-sm font-black text-slate-900 truncate">{group.pumpName}</h3>
+                </div>
+                {hasLive ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    LIVE
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-bold shrink-0">
+                    Standby
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {group.nozzles.map((nz) => {
+                  const isSelected = selectedNozzleKey === nz.key
+                  const statusPill =
+                    nz.status === "live"
+                      ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                      : nz.status === "closed"
+                      ? "bg-blue-50 text-blue-700 border-blue-200"
+                      : "bg-slate-100 text-slate-500 border-slate-200"
+                  return (
+                    <button
+                      key={nz.key}
+                      type="button"
+                      onClick={() => onSelectNozzleHistory(nz.key)}
+                      className={`text-left rounded-2xl p-3 border transition-all duration-150 space-y-2 ${
+                        isSelected
+                          ? "bg-blue-50/90 border-blue-500 ring-2 ring-blue-200"
+                          : "bg-[#f7fafe] border-slate-200/80 hover:border-blue-300 hover:bg-blue-50/40"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`w-5 h-5 rounded-full text-[10px] font-black text-white flex items-center justify-center ${
+                              nz.nozzleLetter === "A" ? "bg-[#1e3a8a]" : "bg-[#059669]"
+                            }`}
+                          >
+                            {nz.nozzleLetter}
+                          </span>
+                          <span className="text-[11px] font-black text-slate-900">Nozzle {nz.nozzleLetter}</span>
+                        </span>
+                        <span className={`px-1.5 py-0.5 rounded-full border text-[9px] font-extrabold uppercase ${statusPill}`}>
+                          {nz.status}
+                        </span>
+                      </div>
+
+                      <div>
+                        <p className="text-[9.5px] font-bold uppercase text-slate-400">Actual Balance Meter</p>
+                        <p className="text-base font-black font-mono text-slate-900 tracking-tight leading-tight">
+                          {nz.currentBalanceMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                          <span className="text-[10px] font-bold text-slate-400 ml-1">L</span>
+                        </p>
+                        <p className="text-[10px] text-slate-500 font-medium truncate mt-0.5">
+                          <span
+                            className="inline-block w-1.5 h-1.5 rounded-full mr-1"
+                            style={{ backgroundColor: nz.fuelColor }}
+                          />
+                          {nz.fuelName} · {formatExactPrice(nz.exactFuelPrice)}/L
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-slate-200/70 text-[10px] font-mono">
+                        <div>
+                          <span className="text-slate-400 block font-sans font-bold text-[8.5px] uppercase">Open Meter</span>
+                          <span className="font-bold text-slate-700">
+                            {nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-blue-600 block font-sans font-bold text-[8.5px] uppercase">
+                            {nz.status === "live" ? "Live Move" : "Window Move"}
+                          </span>
+                          <span className="font-black text-blue-700">
+                            +{(nz.status === "live" ? nz.liveDispensedLiters : nz.windowDispensedLiters).toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1 text-[9.5px] text-slate-500 pt-0.5">
+                        <span className="truncate font-semibold">
+                          {nz.windowVarianceLiters !== 0 ? (
+                            <span className={nz.windowVarianceLiters < 0 ? "text-rose-600 font-black" : "text-amber-700 font-black"}>
+                              Var {nz.windowVarianceLiters >= 0 ? "+" : ""}{nz.windowVarianceLiters.toFixed(2)} L
+                            </span>
+                          ) : (
+                            `${nz.shiftCount} shift${nz.shiftCount === 1 ? "" : "s"}`
+                          )}
+                        </span>
+                        <span className="font-extrabold text-indigo-700 shrink-0">History →</span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })}
       </div>
     </div>
   )
@@ -604,6 +773,54 @@ export function ShiftAuditDetailModal({
             </p>
           )}
         </div>
+
+        {/* Section 1B: Per-Nozzle Meter Movement & Balance Breakdown */}
+        {row.nozzles && row.nozzles.length > 0 && (
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-sm">
+            <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider">
+              Nozzle-Level Meter Balances &amp; Movement (A &amp; B)
+            </h4>
+            <div className="overflow-x-auto">
+              <table className="w-full text-[11px] min-w-[560px]">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-500 uppercase text-[9.5px] font-black border-b border-slate-200">
+                    <th className="py-2 px-2.5 text-left">Nozzle</th>
+                    <th className="py-2 px-2.5 text-right">Start Meter</th>
+                    <th className="py-2 px-2.5 text-right">Auto Stop</th>
+                    <th className="py-2 px-2.5 text-right">Actual Balance</th>
+                    <th className="py-2 px-2.5 text-right">Dispensed (L)</th>
+                    <th className="py-2 px-2.5 text-right">Var (L)</th>
+                    <th className="py-2 px-2.5 text-right">Sales (KES)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {row.nozzles.map((nz) => (
+                    <tr key={nz.key}>
+                      <td className="py-2 px-2.5 font-sans font-bold text-slate-900">
+                        <span
+                          className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-black text-white mr-1.5 ${
+                            nz.nozzleLetter === "A" ? "bg-[#1e3a8a]" : "bg-[#059669]"
+                          }`}
+                        >
+                          {nz.nozzleLetter}
+                        </span>
+                        {nz.nozzleLabel}
+                      </td>
+                      <td className="py-2 px-2.5 text-right text-slate-600">{nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}</td>
+                      <td className="py-2 px-2.5 text-right text-slate-500">{nz.autoClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}</td>
+                      <td className="py-2 px-2.5 text-right font-black text-slate-900">{nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}</td>
+                      <td className="py-2 px-2.5 text-right font-bold text-blue-700">{nz.dispensedLiters.toFixed(2)} L</td>
+                      <td className={`py-2 px-2.5 text-right font-bold ${Math.abs(nz.meterVarianceLiters) < 0.05 ? "text-emerald-700" : "text-rose-700"}`}>
+                        {nz.meterVarianceLiters >= 0 ? "+" : ""}{nz.meterVarianceLiters.toFixed(2)} L
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-bold text-slate-800">{formatCurrency(nz.totalAmountKes)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Section 2: Closing Reconciliation */}
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5 shadow-sm">

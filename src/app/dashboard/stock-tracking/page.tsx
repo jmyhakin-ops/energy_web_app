@@ -34,6 +34,7 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import {
   enrichClosedShiftAudits,
   computeLiveTankSnapshots,
+  buildNozzleSnapshotsAndHistory,
   buildDailyVarianceTrend,
   buildRiskLeaderboard,
   type StationInfo,
@@ -48,6 +49,7 @@ import {
 } from "@/components/stock-tracking/stock-intelligence"
 import {
   LiveTankBentoCard,
+  NozzleBalancesSection,
   VarianceTrendChartSvg,
   AuditHealthDonutAndLeaderboard,
   ShiftAuditDetailModal,
@@ -86,6 +88,7 @@ export default function StockTrackingPage() {
   const [filterFuelType, setFilterFuelType] = useState<number | null>(null)
   const [filterAttendant, setFilterAttendant] = useState<number | null>(null)
   const [filterStatus, setFilterStatus] = useState<VarStatus | null>(null)
+  const [selectedNozzleKey, setSelectedNozzleKey] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
   const [viewSection, setViewSection] = useState<ViewSection>("all")
   const [activeTab, setActiveTab] = useState<LedgerTab>("matrix")
@@ -136,7 +139,7 @@ export default function StockTrackingPage() {
           .select("fuel_type_id, fuel_name, color_code, price_per_liter")
           .eq("is_active", true)
           .order("fuel_name"),
-        supabase.from("users_new").select("user_id, full_name").eq("is_active", true).order("full_name"),
+        supabase.from("users_new").select("user_id, full_name").order("full_name"),
         supabase
           .from("pump_shifts")
           .select(
@@ -327,6 +330,39 @@ export default function StockTrackingPage() {
     })
   }, [dipReadings, fromDate, toDate, filterStation, filterFuelType])
 
+  // Pump & Nozzle Balances, Movement & History
+  const filteredPumpsForNozzles = useMemo(() => {
+    return stationPumps.filter((p) => {
+      if (filterPump && p.pump_id !== filterPump) return false
+      if (filterFuelType && p.fuel_type_id !== filterFuelType) return false
+      return true
+    })
+  }, [stationPumps, filterPump, filterFuelType])
+
+  const nozzleBundle = useMemo(
+    () =>
+      buildNozzleSnapshotsAndHistory({
+        stations,
+        pumps: filteredPumpsForNozzles,
+        fuelTypes,
+        allClosedShifts: closedShiftsAll,
+        allOpenShifts: openShiftsAll,
+        filteredClosedAudits: enrichedAllInWindow,
+        filteredActiveShifts,
+        salesByShiftId,
+      }),
+    [
+      stations,
+      filteredPumpsForNozzles,
+      fuelTypes,
+      closedShiftsAll,
+      openShiftsAll,
+      enrichedAllInWindow,
+      filteredActiveShifts,
+      salesByShiftId,
+    ]
+  )
+
   // Visual Analytics Computations
   const dailyTrend = useMemo(
     () => buildDailyVarianceTrend(enrichedAllInWindow, filteredRefills),
@@ -416,11 +452,17 @@ export default function StockTrackingPage() {
       "Cash_Variance_KES",
       "Status",
       "Root_Causes",
+      "Nozzle_A_Move_L",
+      "Nozzle_A_Balance_Meter",
+      "Nozzle_B_Move_L",
+      "Nozzle_B_Balance_Meter",
     ]
     const csvRows = [
       headers.join(","),
-      ...displayRows.map((r) =>
-        [
+      ...displayRows.map((r) => {
+        const nA = r.nozzles?.find((n) => n.nozzleNumber === 1)
+        const nB = r.nozzles?.find((n) => n.nozzleNumber === 2)
+        return [
           r.raw.pump_shift_id,
           `"${r.raw.closing_time || r.raw.opening_time}"`,
           `"${r.stationName}"`,
@@ -446,8 +488,12 @@ export default function StockTrackingPage() {
           r.cashVariance.toFixed(2),
           r.status.toUpperCase(),
           `"${r.rootCauses.join(" | ")}"`,
+          nA ? nA.dispensedLiters.toFixed(3) : "0.000",
+          nA ? nA.actualClosingMeter.toFixed(3) : "0.000",
+          nB ? nB.dispensedLiters.toFixed(3) : "0.000",
+          nB ? nB.actualClosingMeter.toFixed(3) : "0.000",
         ].join(",")
-      ),
+      }),
     ]
     const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" })
     const url = URL.createObjectURL(blob)
@@ -466,6 +512,7 @@ export default function StockTrackingPage() {
     setFilterFuelType(null)
     setFilterAttendant(null)
     setFilterStatus(null)
+    setSelectedNozzleKey(null)
     setSearchQuery("")
   }
 
@@ -475,6 +522,7 @@ export default function StockTrackingPage() {
     filterFuelType !== null ||
     filterAttendant !== null ||
     filterStatus !== null ||
+    selectedNozzleKey !== null ||
     searchQuery.trim() !== "" ||
     datePreset !== "30d"
 
@@ -498,7 +546,7 @@ export default function StockTrackingPage() {
                   </h1>
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10.5px] font-extrabold">
                     <Droplet className="w-3 h-3 text-blue-600" />
-                    {liveTanks.length} Live Tanks · {enrichedAllInWindow.length} Audited Shifts
+                    {liveTanks.length} Live Tanks · {nozzleBundle.snapshots.length} Nozzles · {enrichedAllInWindow.length} Audited Shifts
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
@@ -534,7 +582,7 @@ export default function StockTrackingPage() {
                 {(
                   [
                     { id: "all", label: "Full Command", icon: Layers },
-                    { id: "tanks", label: "Tanks", icon: Droplet },
+                    { id: "tanks", label: "Tanks & Nozzles", icon: Droplet },
                     { id: "analytics", label: "Charts", icon: BarChart3 },
                     { id: "grid", label: "DataGrid", icon: Table2 },
                   ] as const
@@ -845,6 +893,21 @@ export default function StockTrackingPage() {
           </div>
         )}
 
+        {/* 4B. PUMP & DUAL-NOZZLE ACTUAL BALANCES & MOVEMENT */}
+        {(viewSection === "all" || viewSection === "tanks") && nozzleBundle.snapshots.length > 0 && (
+          <NozzleBalancesSection
+            snapshots={nozzleBundle.snapshots}
+            selectedNozzleKey={selectedNozzleKey}
+            onSelectNozzleHistory={(nozzleKey) => {
+              setSelectedNozzleKey((prev) => (prev === nozzleKey ? null : nozzleKey))
+              setActiveTab("nozzles")
+              if (viewSection === "tanks") setViewSection("all")
+              const gridEl = document.getElementById("stock-tracking-datagrid")
+              if (gridEl) gridEl.scrollIntoView({ behavior: "smooth", block: "start" })
+            }}
+          />
+        )}
+
         {/* 5. SECTION B: VISUAL ANALYTICS & ATTRIBUTION SUITE */}
         {(viewSection === "all" || viewSection === "analytics") && (
           <div className="space-y-4">
@@ -864,21 +927,26 @@ export default function StockTrackingPage() {
 
         {/* 6. SECTION C: SUPER MASSIVE COLORFUL INTELLIGENT DATAGRID */}
         {(viewSection === "all" || viewSection === "grid") && (
-          <ShiftMassiveDataGrid
-            loading={loading}
-            rows={displayRows}
-            activeShifts={filteredActiveShifts}
-            salesByShiftId={salesByShiftId}
-            pumps={pumps}
-            fuelTypes={fuelTypes}
-            refills={filteredRefills}
-            dipReadings={filteredDips}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            onInspectShift={(r) => setInspectShift(r)}
-            filterStatus={filterStatus}
-            onFilterStatus={setFilterStatus}
-          />
+          <div id="stock-tracking-datagrid">
+            <ShiftMassiveDataGrid
+              loading={loading}
+              rows={displayRows}
+              nozzleHistory={nozzleBundle.history}
+              selectedNozzleKey={selectedNozzleKey}
+              onSelectNozzleKey={setSelectedNozzleKey}
+              activeShifts={filteredActiveShifts}
+              salesByShiftId={salesByShiftId}
+              pumps={pumps}
+              fuelTypes={fuelTypes}
+              refills={filteredRefills}
+              dipReadings={filteredDips}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              onInspectShift={(r) => setInspectShift(r)}
+              filterStatus={filterStatus}
+              onFilterStatus={setFilterStatus}
+            />
+          </div>
         )}
       </div>
 

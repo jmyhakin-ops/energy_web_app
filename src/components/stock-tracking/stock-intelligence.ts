@@ -2,14 +2,18 @@ import {
   computeStartShiftBaseline,
   parseOpeningAuditNotes,
   parseClosingAuditNotes,
+  parseShiftSummaryNotes,
+  resolvePumpDualNozzles,
   stripOpeningAuditTag,
   type OpeningAuditRecord,
   type ClosingAuditRecord,
+  type AttendantShiftSummaryRecord,
   type DipReadingRow,
   type TankRefillRow,
   type TankSaleRow,
   type ClosedShiftBaselineSource,
 } from "@/lib/shift-intelligence"
+import { getNozzlesForPump, formatPumpNozzleName, getNozzleLetter } from "@/lib/pump-nozzles"
 import { exactDecimalDiff } from "@/lib/utils"
 
 // ==================== DOMAIN MODELS ====================
@@ -85,6 +89,68 @@ export interface ShiftSalesAggregate {
   cash: number
 }
 
+export interface NozzleMovementRow {
+  key: string
+  pumpShiftId: number
+  isClosed: boolean
+  timestamp: string
+  openingTime: string
+  closingTime: string | null
+  stationId: number
+  stationName: string
+  pumpId: number
+  pumpName: string
+  nozzleNumber: 1 | 2
+  nozzleLetter: "A" | "B"
+  nozzleLabel: string
+  fuelTypeId: number | null
+  fuelName: string
+  fuelColor: string
+  exactFuelPrice: number
+  attendantId: number
+  attendantName: string
+  openingMeter: number
+  autoClosingMeter: number
+  actualClosingMeter: number
+  dispensedLiters: number
+  posLiters: number | null
+  meterVarianceLiters: number
+  meterVarianceKes: number
+  totalAmountKes: number
+  runningBalanceAfter: number
+  source: "live_meter" | "close_audit" | "shift_summary" | "legacy_pump"
+  parentAudit: EnrichedShiftAudit | null
+}
+
+export interface NozzleBalanceSnapshot {
+  key: string
+  pumpId: number
+  pumpName: string
+  nozzleNumber: 1 | 2
+  nozzleLetter: "A" | "B"
+  nozzleLabel: string
+  stationId: number
+  stationName: string
+  fuelTypeId: number | null
+  fuelName: string
+  fuelColor: string
+  exactFuelPrice: number
+  status: "live" | "closed" | "idle"
+  activeShiftId: number | null
+  lastShiftId: number | null
+  lastAttendantName: string
+  lastUpdatedAt: string | null
+  openingMeter: number
+  currentBalanceMeter: number
+  liveDispensedLiters: number
+  windowDispensedLiters: number
+  windowVarianceLiters: number
+  windowSalesKes: number
+  shiftCount: number
+  openMeterDiff: number
+  hasMeterDrift: boolean
+}
+
 export interface EnrichedShiftAudit {
   raw: ShiftRawRow
   pumpName: string
@@ -97,6 +163,8 @@ export interface EnrichedShiftAudit {
   exactFuelPrice: number
   openAudit: OpeningAuditRecord | null
   closeAudit: ClosingAuditRecord | null
+  shiftSummary: AttendantShiftSummaryRecord | null
+  nozzles: NozzleMovementRow[]
   humanNotes: string
   meterLiters: number
   posLiters: number
@@ -211,6 +279,466 @@ export function normalizeJoin<T>(val: T | T[] | null | undefined): T | null {
   return Array.isArray(val) ? val[0] ?? null : val
 }
 
+export function parseNozzleLiveNotes(notes: string | null | undefined): { a: number; b: number } | null {
+  if (!notes) return null
+  const startTag = "[NOZZLE_LIVE]"
+  const endTag = "[/NOZZLE_LIVE]"
+  const startIdx = notes.indexOf(startTag)
+  const endIdx = notes.indexOf(endTag)
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return null
+  try {
+    const parsed = JSON.parse(notes.slice(startIdx + startTag.length, endIdx).trim()) as {
+      a?: number
+      b?: number
+      nozzleA?: number
+      nozzleB?: number
+    }
+    const a = Number(parsed.a ?? parsed.nozzleA ?? 0)
+    const b = Number(parsed.b ?? parsed.nozzleB ?? 0)
+    return {
+      a: Number.isFinite(a) && a >= 0 ? a : 0,
+      b: Number.isFinite(b) && b >= 0 ? b : 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function extractShiftNozzleRows(params: {
+  shift: ShiftRawRow
+  pumpMap: Map<number, PumpInfo>
+  fuelMap: Map<number, FuelTypeInfo>
+  salesAgg?: ShiftSalesAggregate | null
+  parentAudit?: EnrichedShiftAudit | null
+}): NozzleMovementRow[] {
+  const { shift: s, pumpMap, fuelMap, salesAgg, parentAudit = null } = params
+  const pump = normalizeJoin(s.pump)
+  const station = normalizeJoin(s.station)
+  const attendant = normalizeJoin(s.attendant)
+  const fuelNested = normalizeJoin(pump?.fuel_type)
+  const fallbackPump = pumpMap.get(s.pump_id)
+  const fuelTypeId = fuelNested?.fuel_type_id ?? pump?.fuel_type_id ?? fallbackPump?.fuel_type_id ?? null
+  const fuelMeta = fuelTypeId ? fuelMap.get(fuelTypeId) : undefined
+
+  const pumpName = pump?.pump_name || fallbackPump?.pump_name || `Pump #${s.pump_id}`
+  const stationName = station?.station_name || "Station"
+  const attendantName = attendant?.full_name || "Attendant"
+  const fallbackFuelName = fuelNested?.fuel_name || fuelMeta?.fuel_name || "Fuel"
+  const fallbackFuelColor = fuelNested?.color_code || fuelMeta?.color_code || "#2563eb"
+  const fallbackPrice = Number(s.fuel_price_per_liter || fuelNested?.price_per_liter || fuelMeta?.price_per_liter || 0)
+
+  const configured = getNozzlesForPump(s.pump_id, {
+    fuel_type_id: fuelTypeId,
+    fuel_name: fallbackFuelName,
+    price_per_liter: fallbackPrice,
+    color_code: fallbackFuelColor,
+  })
+
+  const openDual = resolvePumpDualNozzles({
+    pumpShiftId: s.pump_shift_id,
+    pumpId: s.pump_id,
+    openingReading: Number(s.opening_reading || 0),
+    closingReading: s.closing_reading,
+    fuelPrice: fallbackPrice,
+    fuelName: fallbackFuelName,
+    handoverNotes: s.handover_notes,
+    configuredLabels: [configured[0].nozzleLabel, configured[1].nozzleLabel],
+    configuredFuelNames: [configured[0].fuelName, configured[1].fuelName],
+    configuredPrices: [configured[0].pricePerLiter, configured[1].pricePerLiter],
+  })
+
+  const closeAudit = parseClosingAuditNotes(s.handover_notes)
+  const shiftSummary = parseShiftSummaryNotes(s.handover_notes)
+  const liveNozzles = parseNozzleLiveNotes(s.handover_notes)
+  const timestamp = s.closing_time || s.opening_time
+
+  const matchSummaryLine = (num: 1 | 2) => {
+    const lines = (shiftSummary?.nozzles || []).filter((n) => Number(n.pumpShiftId) === Number(s.pump_shift_id))
+    if (lines.length === 0) return null
+    return (
+      lines.find((n) => Number(n.nozzleNumber) === num) ||
+      (num === 2 ? lines.find((n) => /nozzle\s*b|\b2\b/i.test(n.nozzleLabel || "")) : lines[0]) ||
+      null
+    )
+  }
+
+  const stationId = s.station_id ?? fallbackPump?.station_id ?? 0
+
+  return ([1, 2] as const).map((num) => {
+    const idx = num === 1 ? 0 : 1
+    const letter = getNozzleLetter(num)
+    const cfg = configured[idx]
+    const openMeta = openDual[idx]
+    const baseLabel = formatPumpNozzleName(pumpName, num, openMeta?.nozzleLabel || cfg.nozzleLabel)
+    const fuelName = cfg.fuelName || openMeta?.fuelName || fallbackFuelName
+    const fuelColor = cfg.colorCode || fallbackFuelColor
+    const price = Number(openMeta?.pricePerLiter || cfg.pricePerLiter || fallbackPrice)
+    const openMeter = Number(openMeta?.physicalMeter ?? (num === 1 ? s.opening_reading || 0 : 0))
+
+    if (!s.is_closed) {
+      const liveDisp = liveNozzles
+        ? num === 1
+          ? liveNozzles.a
+          : liveNozzles.b
+        : num === 1
+        ? Number(salesAgg?.liters || 0)
+        : 0
+      const runningBal = Number((openMeter + liveDisp).toFixed(3))
+      const liveAmt =
+        liveNozzles && price > 0
+          ? Number((liveDisp * price).toFixed(2))
+          : num === 1
+          ? Number(salesAgg?.amount || (liveDisp * price))
+          : Number((liveDisp * price).toFixed(2))
+
+      return {
+        key: `${s.pump_shift_id}_N${num}`,
+        pumpShiftId: s.pump_shift_id,
+        isClosed: false,
+        timestamp,
+        openingTime: s.opening_time,
+        closingTime: null,
+        stationId,
+        stationName,
+        pumpId: s.pump_id,
+        pumpName,
+        nozzleNumber: num,
+        nozzleLetter: letter,
+        nozzleLabel: baseLabel,
+        fuelTypeId: cfg.fuelTypeId ?? fuelTypeId,
+        fuelName,
+        fuelColor,
+        exactFuelPrice: price,
+        attendantId: s.attendant_id,
+        attendantName,
+        openingMeter: openMeter,
+        autoClosingMeter: runningBal,
+        actualClosingMeter: runningBal,
+        dispensedLiters: Number(liveDisp.toFixed(3)),
+        posLiters: num === 1 && !liveNozzles ? Number((salesAgg?.liters || 0).toFixed(3)) : null,
+        meterVarianceLiters: 0,
+        meterVarianceKes: 0,
+        totalAmountKes: liveAmt,
+        runningBalanceAfter: runningBal,
+        source: "live_meter" as const,
+        parentAudit,
+      }
+    }
+
+    const closeLine = closeAudit?.nozzles?.find((n) => Number(n.nozzleNumber) === num)
+    if (closeLine) {
+      const startM = Number(closeLine.startMeter ?? openMeter)
+      const stopM = Number(closeLine.stopMeter ?? startM)
+      const dispensed = Number(
+        closeLine.soldLiters ?? Math.max(0, exactDecimalDiff(stopM, startM))
+      )
+      const autoStop = Number(
+        closeLine.autoStopMeter ?? (closeLine.posLiters != null ? startM + Number(closeLine.posLiters) : stopM)
+      )
+      const varL = Number(
+        closeLine.meterVarianceLiters ?? exactDecimalDiff(stopM, autoStop)
+      )
+      const unitRate = Number(closeLine.pricePerLiter || price)
+      const varKes = Number(closeLine.meterVarianceKes ?? (unitRate > 0 ? varL * unitRate : 0))
+      const amt = Number(closeLine.totalAmount ?? (unitRate > 0 ? dispensed * unitRate : 0))
+      return {
+        key: `${s.pump_shift_id}_N${num}`,
+        pumpShiftId: s.pump_shift_id,
+        isClosed: true,
+        timestamp,
+        openingTime: s.opening_time,
+        closingTime: s.closing_time ?? null,
+        stationId,
+        stationName,
+        pumpId: s.pump_id,
+        pumpName,
+        nozzleNumber: num,
+        nozzleLetter: letter,
+        nozzleLabel: formatPumpNozzleName(pumpName, num, closeLine.nozzleLabel || cfg.nozzleLabel),
+        fuelTypeId: cfg.fuelTypeId ?? fuelTypeId,
+        fuelName: closeLine.fuelName || fuelName,
+        fuelColor,
+        exactFuelPrice: unitRate,
+        attendantId: s.attendant_id,
+        attendantName,
+        openingMeter: startM,
+        autoClosingMeter: Number(autoStop.toFixed(3)),
+        actualClosingMeter: Number(stopM.toFixed(3)),
+        dispensedLiters: Number(dispensed.toFixed(3)),
+        posLiters: closeLine.posLiters != null ? Number(closeLine.posLiters) : null,
+        meterVarianceLiters: Number(varL.toFixed(3)),
+        meterVarianceKes: Number(varKes.toFixed(2)),
+        totalAmountKes: Number(amt.toFixed(2)),
+        runningBalanceAfter: Number(stopM.toFixed(3)),
+        source: "close_audit" as const,
+        parentAudit,
+      }
+    }
+
+    const sumLine = matchSummaryLine(num)
+    if (sumLine) {
+      const startM = Number(sumLine.startMeter ?? openMeter)
+      const stopM = Number(sumLine.manualStopMeter ?? sumLine.stopMeter ?? startM)
+      const dispensed = Number(
+        sumLine.totalLiters ?? Math.max(0, exactDecimalDiff(stopM, startM))
+      )
+      const autoStop = Number(
+        sumLine.autoCloseMeter ?? (sumLine.posLiters != null ? startM + Number(sumLine.posLiters) : stopM)
+      )
+      const varL = Number(
+        sumLine.meterVarianceLiters ?? exactDecimalDiff(stopM, autoStop)
+      )
+      const unitRate = Number(sumLine.pricePerLiter || price)
+      const varKes = Number(sumLine.meterVarianceKes ?? (unitRate > 0 ? varL * unitRate : 0))
+      return {
+        key: `${s.pump_shift_id}_N${num}`,
+        pumpShiftId: s.pump_shift_id,
+        isClosed: true,
+        timestamp,
+        openingTime: s.opening_time,
+        closingTime: s.closing_time ?? null,
+        stationId,
+        stationName,
+        pumpId: s.pump_id,
+        pumpName,
+        nozzleNumber: num,
+        nozzleLetter: letter,
+        nozzleLabel: formatPumpNozzleName(pumpName, num, sumLine.nozzleLabel || cfg.nozzleLabel),
+        fuelTypeId: sumLine.fuelTypeId ?? cfg.fuelTypeId ?? fuelTypeId,
+        fuelName: sumLine.fuelName || fuelName,
+        fuelColor: sumLine.fuelColor || fuelColor,
+        exactFuelPrice: unitRate,
+        attendantId: s.attendant_id,
+        attendantName,
+        openingMeter: startM,
+        autoClosingMeter: Number(autoStop.toFixed(3)),
+        actualClosingMeter: Number(stopM.toFixed(3)),
+        dispensedLiters: Number(dispensed.toFixed(3)),
+        posLiters: sumLine.posLiters != null ? Number(sumLine.posLiters) : null,
+        meterVarianceLiters: Number(varL.toFixed(3)),
+        meterVarianceKes: Number(varKes.toFixed(2)),
+        totalAmountKes: Number(sumLine.totalAmount ?? (unitRate > 0 ? dispensed * unitRate : 0)),
+        runningBalanceAfter: Number(stopM.toFixed(3)),
+        source: "shift_summary" as const,
+        parentAudit,
+      }
+    }
+
+    // Legacy single-meter fallback (attributes reading & movement to Nozzle A, Nozzle B stands at 0)
+    const legacyStop = num === 1 ? Number(s.closing_reading ?? openMeter) : openMeter
+    const legacyDisp =
+      num === 1
+        ? s.total_liters != null && s.total_liters > 0
+          ? Number(s.total_liters)
+          : Math.max(0, exactDecimalDiff(legacyStop, openMeter))
+        : 0
+    const posL = num === 1 && salesAgg ? Number(salesAgg.liters.toFixed(3)) : null
+    const autoStop = posL != null ? openMeter + posL : legacyStop
+    const varL = posL != null ? exactDecimalDiff(legacyStop, autoStop) : 0
+    return {
+      key: `${s.pump_shift_id}_N${num}`,
+      pumpShiftId: s.pump_shift_id,
+      isClosed: true,
+      timestamp,
+      openingTime: s.opening_time,
+      closingTime: s.closing_time ?? null,
+      stationId,
+      stationName,
+      pumpId: s.pump_id,
+      pumpName,
+      nozzleNumber: num,
+      nozzleLetter: letter,
+      nozzleLabel: baseLabel,
+      fuelTypeId: cfg.fuelTypeId ?? fuelTypeId,
+      fuelName,
+      fuelColor,
+      exactFuelPrice: price,
+      attendantId: s.attendant_id,
+      attendantName,
+      openingMeter: openMeter,
+      autoClosingMeter: Number(autoStop.toFixed(3)),
+      actualClosingMeter: Number(legacyStop.toFixed(3)),
+      dispensedLiters: Number(legacyDisp.toFixed(3)),
+      posLiters: posL,
+      meterVarianceLiters: Number(varL.toFixed(3)),
+      meterVarianceKes: Number((price > 0 ? varL * price : 0).toFixed(2)),
+      totalAmountKes: Number((num === 1 ? s.total_sales || legacyDisp * price : 0).toFixed(2)),
+      runningBalanceAfter: Number(legacyStop.toFixed(3)),
+      source: "legacy_pump" as const,
+      parentAudit,
+    }
+  })
+}
+
+export function buildNozzleSnapshotsAndHistory(params: {
+  stations: StationInfo[]
+  pumps: PumpInfo[]
+  fuelTypes: FuelTypeInfo[]
+  allClosedShifts: ShiftRawRow[]
+  allOpenShifts: ShiftRawRow[]
+  filteredClosedAudits: EnrichedShiftAudit[]
+  filteredActiveShifts: ShiftRawRow[]
+  salesByShiftId: Map<number, ShiftSalesAggregate>
+}): { snapshots: NozzleBalanceSnapshot[]; history: NozzleMovementRow[] } {
+  const {
+    stations,
+    pumps,
+    fuelTypes,
+    allClosedShifts,
+    allOpenShifts,
+    filteredClosedAudits,
+    filteredActiveShifts,
+    salesByShiftId,
+  } = params
+
+  const pumpMap = new Map(pumps.map((p) => [p.pump_id, p]))
+  const fuelMap = new Map(fuelTypes.map((f) => [f.fuel_type_id, f]))
+  const stationMap = new Map(stations.map((st) => [st.station_id, st]))
+
+  // 1. Chronological nozzle movement history across filtered open + closed shifts
+  const historyRows: NozzleMovementRow[] = []
+  for (const sh of filteredActiveShifts) {
+    historyRows.push(
+      ...extractShiftNozzleRows({
+        shift: sh,
+        pumpMap,
+        fuelMap,
+        salesAgg: salesByShiftId.get(sh.pump_shift_id) ?? null,
+        parentAudit: null,
+      })
+    )
+  }
+  for (const audit of filteredClosedAudits) {
+    historyRows.push(...audit.nozzles)
+  }
+  historyRows.sort((a, b) => {
+    if (a.isClosed !== b.isClosed) return a.isClosed ? 1 : -1
+    return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  })
+
+  // 2. Latest true balance anchors across ALL shifts (so Current Balance never falls to 0 on "Today" view)
+  const latestOpenByNozzle = new Map<string, NozzleMovementRow>()
+  const latestClosedByNozzle = new Map<string, NozzleMovementRow>()
+
+  const sortedOpenAll = [...allOpenShifts].sort(
+    (a, b) => new Date(b.opening_time).getTime() - new Date(a.opening_time).getTime()
+  )
+  for (const sh of sortedOpenAll) {
+    const rows = extractShiftNozzleRows({
+      shift: sh,
+      pumpMap,
+      fuelMap,
+      salesAgg: salesByShiftId.get(sh.pump_shift_id) ?? null,
+    })
+    for (const r of rows) {
+      const k = `${r.pumpId}_N${r.nozzleNumber}`
+      if (!latestOpenByNozzle.has(k)) latestOpenByNozzle.set(k, r)
+    }
+  }
+
+  const sortedClosedAll = [...allClosedShifts].sort(
+    (a, b) =>
+      new Date(b.closing_time || b.opening_time).getTime() -
+      new Date(a.closing_time || a.opening_time).getTime()
+  )
+  for (const sh of sortedClosedAll) {
+    const rows = extractShiftNozzleRows({
+      shift: sh,
+      pumpMap,
+      fuelMap,
+      salesAgg: salesByShiftId.get(sh.pump_shift_id) ?? null,
+    })
+    for (const r of rows) {
+      const k = `${r.pumpId}_N${r.nozzleNumber}`
+      const prev = latestClosedByNozzle.get(k)
+      // Prefer first shift that actually has a reading (>0) if most recent was an unused 0 nozzle
+      if (!prev || (prev.actualClosingMeter <= 0 && r.actualClosingMeter > 0)) {
+        latestClosedByNozzle.set(k, r)
+      }
+    }
+  }
+
+  // 3. Filtered window movement sums per nozzle
+  const windowStats = new Map<
+    string,
+    { dispensed: number; variance: number; sales: number; count: number; openMeterDiff: number }
+  >()
+  for (const row of historyRows) {
+    const k = `${row.pumpId}_N${row.nozzleNumber}`
+    let st = windowStats.get(k)
+    if (!st) {
+      st = { dispensed: 0, variance: 0, sales: 0, count: 0, openMeterDiff: 0 }
+      windowStats.set(k, st)
+    }
+    st.dispensed += row.dispensedLiters
+    st.variance += row.meterVarianceLiters
+    st.sales += row.totalAmountKes
+    if (row.dispensedLiters > 0 || row.openingMeter > 0 || !row.isClosed) {
+      st.count += 1
+    }
+    if (row.parentAudit?.openAudit?.nozzles) {
+      const nOpen = row.parentAudit.openAudit.nozzles.find((n) => n.nozzleNumber === row.nozzleNumber)
+      if (nOpen && Math.abs(nOpen.meterDiff || 0) > Math.abs(st.openMeterDiff)) {
+        st.openMeterDiff = Number(nOpen.meterDiff || 0)
+      }
+    }
+  }
+
+  const snapshots: NozzleBalanceSnapshot[] = []
+  for (const p of pumps) {
+    const fuelMeta = p.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
+    const stMeta = stationMap.get(p.station_id)
+    const configured = getNozzlesForPump(p.pump_id, {
+      fuel_type_id: p.fuel_type_id,
+      fuel_name: fuelMeta?.fuel_name,
+      price_per_liter: fuelMeta?.price_per_liter,
+      color_code: fuelMeta?.color_code,
+    })
+
+    for (const num of [1, 2] as const) {
+      const cfg = configured[num === 1 ? 0 : 1]
+      const k = `${p.pump_id}_N${num}`
+      const openRow = latestOpenByNozzle.get(k)
+      const closedRow = latestClosedByNozzle.get(k)
+      const agg = windowStats.get(k)
+      const anchor = openRow || closedRow
+      const status: NozzleBalanceSnapshot["status"] = openRow ? "live" : closedRow ? "closed" : "idle"
+
+      snapshots.push({
+        key: k,
+        pumpId: p.pump_id,
+        pumpName: p.pump_name,
+        nozzleNumber: num,
+        nozzleLetter: getNozzleLetter(num),
+        nozzleLabel: formatPumpNozzleName(p.pump_name, num, anchor?.nozzleLabel || cfg.nozzleLabel),
+        stationId: p.station_id,
+        stationName: stMeta?.station_name || anchor?.stationName || "Station",
+        fuelTypeId: cfg.fuelTypeId ?? p.fuel_type_id ?? null,
+        fuelName: anchor?.fuelName || cfg.fuelName || fuelMeta?.fuel_name || "Fuel",
+        fuelColor: anchor?.fuelColor || cfg.colorCode || fuelMeta?.color_code || "#2563eb",
+        exactFuelPrice: Number(anchor?.exactFuelPrice || cfg.pricePerLiter || fuelMeta?.price_per_liter || 0),
+        status,
+        activeShiftId: openRow?.pumpShiftId ?? null,
+        lastShiftId: anchor?.pumpShiftId ?? null,
+        lastAttendantName: anchor?.attendantName || "—",
+        lastUpdatedAt: anchor?.timestamp || null,
+        openingMeter: openRow ? openRow.openingMeter : closedRow?.openingMeter ?? 0,
+        currentBalanceMeter: openRow ? openRow.actualClosingMeter : closedRow?.actualClosingMeter ?? 0,
+        liveDispensedLiters: openRow?.dispensedLiters ?? 0,
+        windowDispensedLiters: Number((agg?.dispensed ?? 0).toFixed(3)),
+        windowVarianceLiters: Number((agg?.variance ?? 0).toFixed(3)),
+        windowSalesKes: Number((agg?.sales ?? 0).toFixed(2)),
+        shiftCount: agg?.count ?? 0,
+        openMeterDiff: agg?.openMeterDiff ?? 0,
+        hasMeterDrift:
+          Math.abs(agg?.openMeterDiff ?? 0) >= 0.01 || Math.abs(agg?.variance ?? 0) >= 0.05,
+      })
+    }
+  }
+
+  return { snapshots, history: historyRows }
+}
+
 /**
  * Enrich closed pump shifts with structured Open & Close audit metrics,
  * mid-shift tanker refill offsets, POS discrepancies, and unrounded KES impacts.
@@ -240,6 +768,7 @@ export function enrichClosedShiftAudits(
 
     const openAudit = parseOpeningAuditNotes(s.handover_notes)
     const closeAudit = parseClosingAuditNotes(s.handover_notes)
+    const shiftSummary = parseShiftSummaryNotes(s.handover_notes)
     const humanNotes = stripOpeningAuditTag(s.handover_notes)
     const shiftSalesAgg = salesByShiftId?.get(s.pump_shift_id)
 
@@ -322,7 +851,7 @@ export function enrichClosedShiftAudits(
         ? "warning"
         : "ok"
 
-    return {
+    const audit: EnrichedShiftAudit = {
       raw: s,
       pumpName: pump?.pump_name || fallbackPump?.pump_name || `Pump #${s.pump_id}`,
       stationName: station?.station_name || "Station",
@@ -334,6 +863,8 @@ export function enrichClosedShiftAudits(
       exactFuelPrice,
       openAudit,
       closeAudit,
+      shiftSummary,
+      nozzles: [],
       humanNotes,
       meterLiters,
       posLiters,
@@ -357,6 +888,14 @@ export function enrichClosedShiftAudits(
       status,
       rootCauses,
     }
+    audit.nozzles = extractShiftNozzleRows({
+      shift: s,
+      pumpMap,
+      fuelMap,
+      salesAgg: shiftSalesAgg ?? null,
+      parentAudit: audit,
+    })
+    return audit
   })
 }
 

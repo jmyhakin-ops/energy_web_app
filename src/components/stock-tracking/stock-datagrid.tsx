@@ -24,6 +24,7 @@ import {
   STATUS_STYLES,
   normalizeJoin,
   type EnrichedShiftAudit,
+  type NozzleMovementRow,
   type RefillFullRow,
   type DipFullRow,
   type ShiftRawRow,
@@ -33,7 +34,7 @@ import {
   type VarStatus,
 } from "./stock-intelligence"
 
-export type LedgerTab = "matrix" | "active_shifts" | "refills" | "dips"
+export type LedgerTab = "matrix" | "nozzles" | "active_shifts" | "refills" | "dips"
 export type ZonePreset = "all" | "sales" | "dips" | "variances"
 export type MatrixSortKey =
   | "date"
@@ -58,6 +59,9 @@ function fmtCompactTime(d: string) {
 export function ShiftMassiveDataGrid({
   loading,
   rows,
+  nozzleHistory,
+  selectedNozzleKey,
+  onSelectNozzleKey,
   activeShifts,
   salesByShiftId,
   pumps,
@@ -72,6 +76,9 @@ export function ShiftMassiveDataGrid({
 }: {
   loading: boolean
   rows: EnrichedShiftAudit[]
+  nozzleHistory: NozzleMovementRow[]
+  selectedNozzleKey: string | null
+  onSelectNozzleKey: (key: string | null) => void
   activeShifts: ShiftRawRow[]
   salesByShiftId: Map<number, ShiftSalesAggregate>
   pumps: PumpInfo[]
@@ -90,6 +97,49 @@ export function ShiftMassiveDataGrid({
   const [sortAsc, setSortAsc] = useState(false)
   const [page, setPage] = useState(1)
   const [rowsPerPage, setRowsPerPage] = useState(15)
+  const [nozzleFilter, setNozzleFilter] = useState<"all" | "live" | "moved" | "variance">("all")
+  const [nozzlePage, setNozzlePage] = useState(1)
+
+  const activeNozzlesByShiftId = useMemo(() => {
+    const map = new Map<number, NozzleMovementRow[]>()
+    for (const row of nozzleHistory) {
+      if (row.isClosed) continue
+      const list = map.get(row.pumpShiftId) || []
+      list.push(row)
+      map.set(row.pumpShiftId, list)
+    }
+    return map
+  }, [nozzleHistory])
+
+  const filteredNozzleHistory = useMemo(() => {
+    return nozzleHistory.filter((n) => {
+      if (selectedNozzleKey && `${n.pumpId}_N${n.nozzleNumber}` !== selectedNozzleKey) return false
+      if (nozzleFilter === "live" && n.isClosed) return false
+      if (nozzleFilter === "moved" && n.dispensedLiters <= 0.001) return false
+      if (nozzleFilter === "variance" && Math.abs(n.meterVarianceLiters) < 0.05) return false
+      return true
+    })
+  }, [nozzleHistory, selectedNozzleKey, nozzleFilter])
+
+  const nozzleLimit = rowsPerPage <= 0 ? Math.max(1, filteredNozzleHistory.length) : rowsPerPage
+  const nozzleTotalPages = Math.max(1, Math.ceil(filteredNozzleHistory.length / nozzleLimit))
+  const safeNozzlePage = Math.min(nozzlePage, nozzleTotalPages)
+  const pagedNozzleRows = useMemo(() => {
+    const start = (safeNozzlePage - 1) * nozzleLimit
+    return filteredNozzleHistory.slice(start, start + nozzleLimit)
+  }, [filteredNozzleHistory, safeNozzlePage, nozzleLimit])
+
+  const nozzleTotals = useMemo(() => {
+    return filteredNozzleHistory.reduce(
+      (acc, n) => ({
+        dispensed: acc.dispensed + n.dispensedLiters,
+        variance: acc.variance + n.meterVarianceLiters,
+        varianceKes: acc.varianceKes + n.meterVarianceKes,
+        sales: acc.sales + n.totalAmountKes,
+      }),
+      { dispensed: 0, variance: 0, varianceKes: 0, sales: 0 }
+    )
+  }, [filteredNozzleHistory])
 
   const handleSort = (key: MatrixSortKey) => {
     if (sortKey === key) setSortAsc((v) => !v)
@@ -200,6 +250,13 @@ export function ShiftMassiveDataGrid({
                   count: rows.length,
                   icon: BarChart3,
                   activeCls: "bg-gradient-to-r from-[#071b45] via-[#1d4ed8] to-[#059669] text-white shadow-sm",
+                },
+                {
+                  id: "nozzles",
+                  label: "Nozzle Balances & History",
+                  count: nozzleHistory.length,
+                  icon: Fuel,
+                  activeCls: "bg-gradient-to-r from-[#1e3a8a] to-[#059669] text-white shadow-sm",
                 },
                 {
                   id: "active_shifts",
@@ -488,6 +545,22 @@ export function ShiftMassiveDataGrid({
                             <p className="text-[9.5px] font-mono text-slate-500">
                               Rate: {formatExactPrice(r.exactFuelPrice)}/L
                             </p>
+                            {r.nozzles && r.nozzles.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {r.nozzles.map((nz) => (
+                                  <span
+                                    key={nz.key}
+                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+                                      nz.nozzleLetter === "A"
+                                        ? "bg-blue-50 text-blue-800 border border-blue-200/70"
+                                        : "bg-emerald-50 text-emerald-800 border border-emerald-200/70"
+                                    }`}
+                                  >
+                                    {nz.nozzleLetter}: {nz.dispensedLiters.toFixed(1)}L
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </td>
 
@@ -502,8 +575,26 @@ export function ShiftMassiveDataGrid({
                           <>
                             {/* Open -> Close Meter */}
                             <td className={`${cellPad} text-right font-mono bg-blue-50/15 whitespace-nowrap`}>
-                              <p className="text-slate-600 text-[10.5px]">{s.opening_reading.toLocaleString()}</p>
-                              <p className="font-black text-slate-900">→ {(s.closing_reading ?? s.opening_reading).toLocaleString()}</p>
+                              {r.nozzles && r.nozzles.some((n) => n.openingMeter > 0 || n.dispensedLiters > 0) ? (
+                                <div className="space-y-0.5">
+                                  {r.nozzles
+                                    .filter((n) => n.openingMeter > 0 || n.dispensedLiters > 0 || n.nozzleNumber === 1)
+                                    .map((nz) => (
+                                      <p key={nz.key} className="text-[10px] text-slate-700">
+                                        <span className="font-sans font-black text-slate-500 mr-1">{nz.nozzleLetter}:</span>
+                                        {nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })} →{" "}
+                                        <span className="font-black text-slate-900">
+                                          {nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })}
+                                        </span>
+                                      </p>
+                                    ))}
+                                </div>
+                              ) : (
+                                <>
+                                  <p className="text-slate-600 text-[10.5px]">{s.opening_reading.toLocaleString()}</p>
+                                  <p className="font-black text-slate-900">→ {(s.closing_reading ?? s.opening_reading).toLocaleString()}</p>
+                                </>
+                              )}
                               {Math.abs(r.openMeterDiff) >= 0.01 && (
                                 <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
                                   Open Diff {r.openMeterDiff >= 0 ? "+" : ""}{r.openMeterDiff.toFixed(2)}
@@ -797,6 +888,235 @@ export function ShiftMassiveDataGrid({
             </div>
           )}
         </>
+      ) : activeTab === "nozzles" ? (
+        /* TAB 2: NOZZLE BALANCES, MOVEMENT & FULL HISTORY */
+        <>
+          <div className="px-4 py-2.5 bg-[#f8fbff] border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: "All Rows" },
+                  { id: "live", label: "Live Shifts" },
+                  { id: "moved", label: "With Movement" },
+                  { id: "variance", label: "With Variance" },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    setNozzleFilter(f.id)
+                    setNozzlePage(1)
+                  }}
+                  className={`px-2.5 py-1 rounded-full border text-[11px] font-bold transition ${
+                    nozzleFilter === f.id
+                      ? "bg-slate-900 text-white border-slate-900"
+                      : "bg-white text-slate-600 border-slate-200 hover:border-blue-300"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+              {selectedNozzleKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectNozzleKey(null)
+                    setNozzlePage(1)
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-blue-100 border border-blue-300 text-blue-800 text-[11px] font-extrabold hover:bg-blue-200 transition"
+                >
+                  Filtered Nozzle ×
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] font-bold text-slate-500">Rows:</label>
+              <select
+                value={rowsPerPage}
+                onChange={(e) => {
+                  setRowsPerPage(Number(e.target.value))
+                  setNozzlePage(1)
+                }}
+                className="px-2.5 py-1 rounded-full border border-slate-200 bg-white text-xs font-bold text-slate-700 outline-none"
+              >
+                <option value={15}>15</option>
+                <option value={30}>30</option>
+                <option value={60}>60</option>
+                <option value={0}>All</option>
+              </select>
+            </div>
+          </div>
+
+          {pagedNozzleRows.length === 0 ? (
+            <div className="py-16 text-center text-xs text-slate-400">
+              No nozzle movement or history records match current filters
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1060px] text-xs">
+                <thead>
+                  <tr className="bg-gradient-to-r from-[#eff6ff] via-white to-[#ecfdf5] border-b-2 border-slate-200 text-[10.5px] font-black uppercase text-slate-700">
+                    <th className="py-2.5 px-3 text-left">Shift / Time</th>
+                    <th className="py-2.5 px-3 text-left">Pump &amp; Nozzle</th>
+                    <th className="py-2.5 px-3 text-left">Attendant</th>
+                    <th className="py-2.5 px-3 text-right">Open Meter</th>
+                    <th className="py-2.5 px-3 text-right">Stock Movement (L)</th>
+                    <th className="py-2.5 px-3 text-right">Auto Close / Est</th>
+                    <th className="py-2.5 px-3 text-right">Actual Balance</th>
+                    <th className="py-2.5 px-3 text-right">Var (L &amp; KES)</th>
+                    <th className="py-2.5 px-3 text-right">Sales Value</th>
+                    <th className="py-2.5 px-3 text-center">Audit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedNozzleRows.map((nz) => (
+                    <tr
+                      key={nz.key}
+                      className={nz.isClosed ? "hover:bg-blue-50/35" : "bg-emerald-50/25 hover:bg-emerald-50/50"}
+                    >
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-black text-slate-900">#{nz.pumpShiftId}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                              nz.isClosed
+                                ? "bg-slate-100 text-slate-600"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {nz.isClosed ? "Closed" : "Live"}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 mt-0.5">{formatDateTime(nz.timestamp)}</p>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-5 h-5 rounded-full text-[10px] font-black text-white flex items-center justify-center shrink-0 ${
+                              nz.nozzleLetter === "A" ? "bg-[#1e3a8a]" : "bg-[#059669]"
+                            }`}
+                          >
+                            {nz.nozzleLetter}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-black text-slate-900 truncate">{nz.nozzleLabel}</p>
+                            <p className="text-[10px] text-slate-500 truncate">
+                              {nz.stationName} ·{" "}
+                              <span style={{ color: nz.fuelColor }} className="font-bold">
+                                {nz.fuelName}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-700 whitespace-nowrap">{nz.attendantName}</td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-700 whitespace-nowrap">
+                        {nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                        <span className="inline-flex px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 font-black border border-blue-200/70">
+                          +{nz.dispensedLiters.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 3 })} L
+                        </span>
+                        {nz.posLiters != null && (
+                          <p className="text-[9.5px] text-slate-400 mt-0.5">POS: {nz.posLiters.toFixed(2)} L</p>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-500 whitespace-nowrap">
+                        {nz.autoClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-black text-slate-900 whitespace-nowrap">
+                        {nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                        {Math.abs(nz.meterVarianceLiters) < 0.05 ? (
+                          <span className="text-emerald-700 font-bold">0.00 L</span>
+                        ) : (
+                          <div>
+                            <span
+                              className={`font-black ${
+                                nz.meterVarianceLiters < 0 ? "text-rose-700" : "text-amber-700"
+                              }`}
+                            >
+                              {nz.meterVarianceLiters >= 0 ? "+" : ""}{nz.meterVarianceLiters.toFixed(2)} L
+                            </span>
+                            <p className="text-[9.5px] text-slate-500">
+                              {formatExactPrice(nz.meterVarianceKes, { signed: true })}
+                            </p>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                        {formatCurrency(nz.totalAmountKes)}
+                      </td>
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        {nz.parentAudit ? (
+                          <button
+                            type="button"
+                            onClick={() => nz.parentAudit && onInspectShift(nz.parentAudit)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 hover:bg-blue-700 text-white text-[10px] font-bold transition"
+                          >
+                            <Eye className="w-3 h-3" /> Audit
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-bold text-emerald-700">Live</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-blue-50/60 to-emerald-50/60 font-black font-mono text-xs text-slate-900">
+                    <td colSpan={4} className="py-3 px-3 text-right uppercase text-[10.5px] text-slate-600">
+                      Filtered Totals ({filteredNozzleHistory.length} Nozzle Rows):
+                    </td>
+                    <td className="py-3 px-3 text-right text-blue-800">
+                      +{nozzleTotals.dispensed.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                    </td>
+                    <td colSpan={2} />
+                    <td className={`py-3 px-3 text-right ${Math.abs(nozzleTotals.variance) < 0.05 ? "text-emerald-700" : "text-rose-700"}`}>
+                      {nozzleTotals.variance >= 0 ? "+" : ""}{nozzleTotals.variance.toFixed(2)} L
+                      <div className="text-[9.5px]">{formatExactPrice(nozzleTotals.varianceKes, { signed: true })}</div>
+                    </td>
+                    <td className="py-3 px-3 text-right text-emerald-800">{formatCurrency(nozzleTotals.sales)}</td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+
+          {filteredNozzleHistory.length > nozzleLimit && (
+            <div className="px-5 py-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-[#f8faff]">
+              <p className="text-xs font-semibold text-slate-500">
+                Showing <span className="font-black text-slate-800">{(safeNozzlePage - 1) * nozzleLimit + 1}</span>–
+                <span className="font-black text-slate-800">{Math.min(safeNozzlePage * nozzleLimit, filteredNozzleHistory.length)}</span> of{" "}
+                <span className="font-black text-slate-800">{filteredNozzleHistory.length}</span> nozzle records
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeNozzlePage <= 1}
+                  onClick={() => setNozzlePage((p) => Math.max(1, p - 1))}
+                  className="p-1.5 rounded-full border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-100 transition"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-3 text-xs font-black text-slate-700">
+                  Page {safeNozzlePage} / {nozzleTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeNozzlePage >= nozzleTotalPages}
+                  onClick={() => setNozzlePage((p) => Math.min(nozzleTotalPages, p + 1))}
+                  className="p-1.5 rounded-full border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-100 transition"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       ) : activeTab === "active_shifts" ? (
         /* TAB 2: ACTIVE LIVE SHIFTS MONITOR */
         <div className="overflow-x-auto">
@@ -827,6 +1147,7 @@ export function ShiftMassiveDataGrid({
                   const agg = salesByShiftId.get(sh.pump_shift_id)
                   const posL = agg?.liters || 0
                   const autoClose = sh.opening_reading + posL
+                  const shiftNozzles = activeNozzlesByShiftId.get(sh.pump_shift_id) || []
                   return (
                     <tr key={sh.pump_shift_id} className="hover:bg-blue-50/40">
                       <td className="py-3 px-4 font-mono font-black text-blue-700">
@@ -840,10 +1161,38 @@ export function ShiftMassiveDataGrid({
                         <p className="text-[10.5px] text-slate-500">
                           {station?.station_name || "Station"} · {ftMeta?.fuel_name || "Fuel"}
                         </p>
+                        {shiftNozzles.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {shiftNozzles.map((nz) => (
+                              <span
+                                key={nz.key}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${
+                                  nz.nozzleLetter === "A"
+                                    ? "bg-blue-50 text-blue-800 border border-blue-200/70"
+                                    : "bg-emerald-50 text-emerald-800 border border-emerald-200/70"
+                                }`}
+                              >
+                                {nz.nozzleLetter}: +{nz.dispensedLiters.toFixed(2)}L (Bal {nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })})
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-semibold text-slate-700">{attendant?.full_name || "—"}</td>
                       <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{formatDateTime(sh.opening_time)}</td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-800">{sh.opening_reading.toLocaleString()} L</td>
+                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-800">
+                        {shiftNozzles.length > 0 ? (
+                          <div className="space-y-0.5 text-[10.5px]">
+                            {shiftNozzles.map((nz) => (
+                              <div key={nz.key}>
+                                {nz.nozzleLetter}: {nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          `${sh.opening_reading.toLocaleString()} L`
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-right font-mono text-emerald-700 font-bold">
                         {sh.opening_dipstick_reading ? `${sh.opening_dipstick_reading.toLocaleString()} L` : "—"}
                       </td>
@@ -854,7 +1203,17 @@ export function ShiftMassiveDataGrid({
                         {formatCurrency(agg?.amount || 0)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
-                        {autoClose.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                        {shiftNozzles.length > 0 ? (
+                          <div className="space-y-0.5 text-[10.5px]">
+                            {shiftNozzles.map((nz) => (
+                              <div key={nz.key}>
+                                {nz.nozzleLetter}: {nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          `${autoClose.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L`
+                        )}
                       </td>
                     </tr>
                   )
