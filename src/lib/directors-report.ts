@@ -36,6 +36,7 @@ import {
   type ShiftRawRow,
 } from "@/components/stock-tracking/stock-intelligence"
 import { formatPumpNozzleName, getNozzleLetter, getNozzlesForPump } from "@/lib/pump-nozzles"
+import { fetchCashDrops } from "@/lib/cash-drops-banking"
 
 // ==================== DOMAIN TYPES ====================
 
@@ -671,12 +672,14 @@ export async function fetchDirectorsReportInputs(client: SupabaseClient): Promis
       "created_at",
       1500
     ),
-    safeSelectTable<DirectorsCashDropRow>(
-      client,
-      "cash_drops",
-      "drop_id, station_id, amount, drop_time, created_at",
-      "created_at",
-      1500
+    fetchCashDrops({ limit: 1500 }).then((res) =>
+      (res.drops || []).map((d) => ({
+        drop_id: d.drop_id,
+        station_id: d.station_id,
+        amount: Number(d.drop_amount || 0),
+        drop_time: d.drop_time,
+        created_at: d.created_at,
+      }))
     ),
   ])
 

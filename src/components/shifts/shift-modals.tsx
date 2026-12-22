@@ -99,6 +99,7 @@ import {
 } from "@/lib/underground-tanks"
 import { supabase } from "@/lib/supabase"
 import { fetchFuelReturns } from "@/lib/fuel-returns"
+import { fetchCashDrops } from "@/lib/cash-drops-banking"
 import {
   openPrintableCloseShiftReport,
   printShiftAuditFromRecord,
@@ -1403,6 +1404,10 @@ export function EndShiftModal({
   const [expensesTotalText, setExpensesTotalText] = useState(() => initialDraft?.expensesTotalText ?? "0")
   const [cashCoinsText, setCashCoinsText] = useState(() => initialDraft?.cashCoinsText ?? "0")
   const [cashNotesText, setCashNotesText] = useState(() => initialDraft?.cashNotesText ?? "0")
+  const [shiftCashDropsTotal, setShiftCashDropsTotal] = useState(0)
+  const [shiftCashDropsCount, setShiftCashDropsCount] = useState(0)
+  const [shiftCashDropsDetail, setShiftCashDropsDetail] = useState("")
+  const [hasManualCashCount, setHasManualCashCount] = useState<boolean>(false)
 
   // Sign-off fields
   const [timeOutText, setTimeOutText] = useState(
@@ -1542,7 +1547,7 @@ export function EndShiftModal({
         )
         const primaryFuelTypeId = shift.pump?.fuel_type_id || shift.pump?.fuel_type?.fuel_type_id || null
 
-        const [salesByShiftRes, orphanSalesRes, refillsRes, lubesRes, gasesRes, expensesRes, c2bRes, rawFuelReturns] = await Promise.all([
+        const [salesByShiftRes, orphanSalesRes, refillsRes, lubesRes, gasesRes, expensesRes, c2bRes, rawFuelReturns, rawCashDropsRes] = await Promise.all([
           supabase
             .from("sales")
             .select(
@@ -1589,6 +1594,11 @@ export function EndShiftModal({
             stationId: shift.station_id,
             attendantId: shift.attendant_id,
             limit: 200,
+          }),
+          fetchCashDrops({
+            stationId: shift.station_id,
+            attendantId: shift.attendant_id,
+            limit: 300,
           }),
         ])
 
@@ -1814,6 +1824,27 @@ export function EndShiftModal({
           total: unlinkedStationC2b.reduce((sum, c) => sum + Number(c.amount || 0), 0),
         })
 
+        const closingWindowMs =
+          shift.is_closed && !isTempClosedMode && shift.closing_time
+            ? new Date(shift.closing_time).getTime() + 15 * 60_000
+            : Date.now() + 60_000
+        const shiftDrops = (rawCashDropsRes?.drops || []).filter((d) => {
+          if (d.pump_shift_id && siblingSet.has(Number(d.pump_shift_id))) return true
+          if (Number(d.attendant_id) === shift.attendant_id) {
+            const t = new Date(d.drop_time || d.created_at).getTime()
+            return Number.isFinite(t) && t >= earliestMs - 5 * 60_000 && t <= closingWindowMs
+          }
+          return false
+        })
+        const dropsSum = Number(shiftDrops.reduce((s, d) => s + Number(d.drop_amount || 0), 0).toFixed(2))
+        const dropsDetailStr = shiftDrops
+          .filter((d) => Number(d.drop_amount || 0) > 0)
+          .map((d) => Number(d.drop_amount || 0).toLocaleString("en-KE"))
+          .join(" + ")
+        setShiftCashDropsTotal(dropsSum)
+        setShiftCashDropsCount(shiftDrops.length)
+        setShiftCashDropsDetail(dropsDetailStr)
+
         // Autofill all database-derived fields on initial open (unless a saved draft exists!) or explicit Re-Sync
         if ((!telemetrySeeded && !restoredFromDraft) || forceReseed) {
           const tableRows = !forceReseed
@@ -1876,7 +1907,13 @@ export function EndShiftModal({
             setExpensesTotalText(String(Number(attExpTotal.toFixed(2))))
           }
           const totalCashAll = Number((totalCashFuel + lubesCash + gasesCash).toFixed(2))
-          if (totalCashAll > 0 || forceReseed) {
+          const expectedCashSeed = Math.max(0, Number((totalCashAll - attExpTotal).toFixed(2)))
+          if (dropsSum > 0) {
+            const coinDiff = Math.max(0, Number((expectedCashSeed - dropsSum).toFixed(2)))
+            setCashNotesText(String(dropsSum))
+            setCashCoinsText(String(coinDiff))
+            setHasManualCashCount(false)
+          } else if (totalCashAll > 0 || forceReseed) {
             setCashCoinsText("0")
             setCashNotesText(String(totalCashAll))
           }
@@ -2113,6 +2150,15 @@ export function EndShiftModal({
     0,
     Number((expectedTotalSales - invoicesTotal - mpesaTotal - visaTotal - expensesTotal).toFixed(2))
   )
+
+  // Whenever Drops exist and user hasn't manually overridden Cash Count: Notes = Total Cash Drops & Coins = Remaining Difference (since attendants don't drop coins)
+  useEffect(() => {
+    if (loadingTelemetry || hasManualCashCount || shiftCashDropsTotal <= 0) return
+    const nextNotes = shiftCashDropsTotal
+    const nextCoins = Math.max(0, Number((expectedCashAfterNonCash - nextNotes).toFixed(2)))
+    setCashNotesText(String(nextNotes))
+    setCashCoinsText(String(nextCoins))
+  }, [loadingTelemetry, hasManualCashCount, shiftCashDropsTotal, expectedCashAfterNonCash])
   const actualTotalSales = Number((invoicesTotal + mpesaTotal + visaTotal + expensesTotal + cashTotal).toFixed(2))
   const rawCashVariance = Number((actualTotalSales - expectedTotalSales).toFixed(2))
   const variance = Object.is(rawCashVariance, -0) ? 0 : rawCashVariance
@@ -2287,6 +2333,9 @@ export function EndShiftModal({
     cashCoins,
     cashNotes,
     cashTotal,
+    cashDropsTotal: shiftCashDropsTotal,
+    cashDropsCount: shiftCashDropsCount,
+    cashDropsDetail: shiftCashDropsDetail,
     actualTotalSales,
     variance,
     checkedBy: checkedByText.trim(),
@@ -3584,47 +3633,80 @@ export function EndShiftModal({
               </div>
             </div>
 
-            {/* Cash Coins + Notes = Cash Total */}
+            {/* Cash Coins (Remaining Diff) + Notes (Total Cash Drops) = Cash Total */}
             <div className="md:col-span-2 p-2 rounded-lg bg-amber-50/60 border border-amber-200/90 space-y-0.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-1 text-[9px] font-black uppercase text-amber-900">
-                  <Coins className="w-3 h-3" /> Cash Count: Coins + Notes ({formatExactPrice(cashTotal)})
-                </label>
-                {expectedCashAfterNonCash > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const coins = parseFloat(cashCoinsText) || 0
-                      setCashNotesText(String(Math.max(0, Number((expectedCashAfterNonCash - coins).toFixed(2)))))
-                    }}
-                    className="text-[9.5px] font-black text-emerald-700 hover:underline"
-                  >
-                    Fill Exp ({formatExactPrice(expectedCashAfterNonCash)})
-                  </button>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="flex items-center gap-1 text-[9px] font-black uppercase text-amber-900">
+                    <Coins className="w-3 h-3" /> Cash - Coins / Notes ({formatExactPrice(cashTotal)})
+                  </label>
+                  {shiftCashDropsTotal > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-amber-200/80 text-amber-950 text-[8.5px] font-black font-mono">
+                      Drops ({shiftCashDropsCount}): {formatCurrency(shiftCashDropsTotal)}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {shiftCashDropsTotal > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const diffCoins = Math.max(0, Number((expectedCashAfterNonCash - shiftCashDropsTotal).toFixed(2)))
+                        setCashNotesText(String(shiftCashDropsTotal))
+                        setCashCoinsText(String(diffCoins))
+                        setHasManualCashCount(false)
+                      }}
+                      className="text-[9.5px] font-black text-emerald-700 hover:underline"
+                      title="Set Notes = Total Cash Drops and Coins = Remaining Cash Difference"
+                    >
+                      Sync Drops→Notes &amp; Diff→Coins
+                    </button>
+                  ) : expectedCashAfterNonCash > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const coins = parseFloat(cashCoinsText) || 0
+                        setCashNotesText(String(Math.max(0, Number((expectedCashAfterNonCash - coins).toFixed(2)))))
+                      }}
+                      className="text-[9.5px] font-black text-emerald-700 hover:underline"
+                    >
+                      Fill Exp ({formatExactPrice(expectedCashAfterNonCash)})
+                    </button>
+                  ) : null}
+                </div>
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <div>
-                  <span className="text-[8.5px] font-bold text-slate-500 block leading-tight">Coins</span>
+                  <span className="text-[8.5px] font-bold text-slate-500 block leading-tight">
+                    Coins {shiftCashDropsTotal > 0 ? "(Difference)" : ""}
+                  </span>
                   <input
                     type="text"
                     inputMode="decimal"
                     value={cashCoinsText}
                     onChange={(e) => {
-                      if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setCashCoinsText(e.target.value)
+                      if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                        setHasManualCashCount(true)
+                        setCashCoinsText(e.target.value)
+                      }
                     }}
                     placeholder="275"
                     className="w-full h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
                   />
                 </div>
                 <div>
-                  <span className="text-[8.5px] font-bold text-slate-500 block leading-tight">Notes</span>
+                  <span className="text-[8.5px] font-bold text-slate-500 block leading-tight">
+                    Notes {shiftCashDropsTotal > 0 ? "(Total Drops)" : "(Cash)"}
+                  </span>
                   <input
                     type="text"
                     inputMode="decimal"
                     value={cashNotesText}
                     onChange={(e) => {
-                      if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setCashNotesText(e.target.value)
+                      if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) {
+                        setHasManualCashCount(true)
+                        setCashNotesText(e.target.value)
+                      }
                     }}
                     placeholder="18350"
                     className="w-full h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
@@ -4197,7 +4279,9 @@ export function ShiftDetailsModal({
                 <strong>−{shiftSummary.rttLiters}L / {formatExactPrice(shiftSummary.visaTotal)}</strong>
               </div>
               <div className="p-2 bg-white rounded-xl border border-slate-200">
-                <span className="text-[9.5px] text-slate-400 font-sans font-bold uppercase block">Coins + Notes</span>
+                <span className="text-[9.5px] text-slate-400 font-sans font-bold uppercase block">
+                  {shiftSummary.cashDropsTotal && shiftSummary.cashDropsTotal > 0 ? "Coins (Diff) + Drops" : "Coins + Notes"}
+                </span>
                 <strong>{shiftSummary.cashCoins} + {shiftSummary.cashNotes}</strong>
               </div>
             </div>

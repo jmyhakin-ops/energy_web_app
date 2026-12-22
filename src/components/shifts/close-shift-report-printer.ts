@@ -14,6 +14,7 @@ import {
   type NonFuelLineItem,
 } from "@/lib/shift-intelligence"
 import { formatPumpNozzleName, getNozzlesForPump } from "@/lib/pump-nozzles"
+import { fetchCashDrops } from "@/lib/cash-drops-banking"
 import type { SupabaseClient } from "@supabase/supabase-js"
 
 export interface PrintableShiftSaleItem {
@@ -986,7 +987,7 @@ export function openPrintableCloseShiftReport(
       </div>
       <div class="pay-row">
         <span class="pay-label">Cash - Coins / Notes</span>
-        <span class="pay-detail">Coins: <strong>${escapeHtml(fmtMoneyVal(summary.cashCoins))}</strong> &nbsp;|&nbsp; Notes: <strong>${escapeHtml(fmtMoneyVal(summary.cashNotes))}</strong></span>
+        <span class="pay-detail">Coins${summary.cashDropsTotal && summary.cashDropsTotal > 0 ? " (Diff)" : ""}: <strong>${escapeHtml(fmtMoneyVal(summary.cashCoins))}</strong> &nbsp;|&nbsp; ${summary.cashDropsTotal && summary.cashDropsTotal > 0 ? `Drops (${summary.cashDropsCount || 1}): ` : "Notes: "}<strong>${escapeHtml(fmtMoneyVal(summary.cashNotes))}</strong>${summary.cashDropsDetail ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(summary.cashDropsDetail)})</span>` : ""}</span>
         <span class="pay-total">Total: KES ${escapeHtml(fmtMoneyVal(summary.cashTotal))}</span>
       </div>
 
@@ -1237,6 +1238,9 @@ export async function printShiftAuditFromRecord(
   let fetchedLubes: NonFuelLineItem[] = []
   let fetchedGases: NonFuelLineItem[] = []
   let fetchedExpenses: Array<{ amount: number; description?: string | null; category?: string | null }> = []
+  let dropsSum = Number(savedSummary?.cashDropsTotal || 0)
+  let dropsCount = Number(savedSummary?.cashDropsCount || 0)
+  let dropsDetailStr = savedSummary?.cashDropsDetail || ""
 
   if (client) {
     const earliestOpen = relatedShifts.reduce(
@@ -1245,7 +1249,7 @@ export async function printShiftAuditFromRecord(
     )
     const latestClose = shift.closing_time || new Date().toISOString()
 
-    const [salesByShiftRes, orphanSalesRes, lubesRes, gasesRes, expensesRes] = await Promise.all([
+    const [salesByShiftRes, orphanSalesRes, lubesRes, gasesRes, expensesRes, rawDropsRes] = await Promise.all([
       client
         .from("sales")
         .select(
@@ -1290,7 +1294,35 @@ export async function printShiftAuditFromRecord(
             .gte("created_at", earliestOpen)
             .lte("created_at", latestClose)
         : Promise.resolve({ data: [] }),
+      fetchCashDrops({
+        stationId: shift.station_id || null,
+        attendantId: shift.attendant_id || null,
+        limit: 300,
+      }),
     ])
+
+    const targetSet = new Set(targetShiftIds)
+    const earliestMs = new Date(earliestOpen).getTime()
+    const closeWindowMs =
+      shift.is_closed && !isShiftTempClosed(shift.handover_notes) && shift.closing_time
+        ? new Date(shift.closing_time).getTime() + 15 * 60_000
+        : Date.now() + 60_000
+    const matchedDrops = (rawDropsRes?.drops || []).filter((d) => {
+      if (d.pump_shift_id && targetSet.has(Number(d.pump_shift_id))) return true
+      if (shift.attendant_id && Number(d.attendant_id) === shift.attendant_id) {
+        const t = new Date(d.drop_time || d.created_at).getTime()
+        return Number.isFinite(t) && t >= earliestMs - 5 * 60_000 && t <= closeWindowMs
+      }
+      return false
+    })
+    if (matchedDrops.length > 0) {
+      dropsSum = Number(matchedDrops.reduce((s, d) => s + Number(d.drop_amount || 0), 0).toFixed(2))
+      dropsCount = matchedDrops.length
+      dropsDetailStr = matchedDrops
+        .filter((d) => Number(d.drop_amount || 0) > 0)
+        .map((d) => Number(d.drop_amount || 0).toLocaleString("en-KE"))
+        .join(" + ")
+    }
 
     const seenSaleIds = new Set<number>()
     const combinedSales: Array<PrintableShiftSaleItem & { sale_id?: number; pump_shift_id?: number | null }> = []
@@ -1567,9 +1599,27 @@ export async function printShiftAuditFromRecord(
       : Number((savedExpenseSum > 0 ? savedExpenseSum : dbExpTotal).toFixed(2))
     const draftCashCoins = savedDraft ? parseFloat(savedDraft.cashCoinsText) || 0 : 0
     const draftCashNotes = savedDraft ? parseFloat(savedDraft.cashNotesText) || 0 : 0
-    const cashTotal = savedDraft
-      ? Number((draftCashCoins + draftCashNotes).toFixed(2))
-      : Number((savedCashSum > 0 ? savedCashSum : cashFuel + cashLubes + cashGases).toFixed(2))
+    const expectedCashRemaining = Math.max(
+      0,
+      Number((expectedTotalSales - invoicesTotal - mpesaTotal - visaTotal - expensesTotal).toFixed(2))
+    )
+    const fallbackCashTotal = Number((savedCashSum > 0 ? savedCashSum : cashFuel + cashLubes + cashGases).toFixed(2))
+
+    let resolvedCoins = draftCashCoins
+    let resolvedNotes = draftCashNotes
+    let cashTotal = fallbackCashTotal
+
+    if (dropsSum > 0) {
+      resolvedNotes = dropsSum
+      resolvedCoins = Math.max(0, Number((expectedCashRemaining - dropsSum).toFixed(2)))
+      cashTotal = Number((resolvedNotes + resolvedCoins).toFixed(2))
+    } else if (savedDraft) {
+      cashTotal = Number((draftCashCoins + draftCashNotes).toFixed(2))
+    } else {
+      resolvedCoins = 0
+      resolvedNotes = fallbackCashTotal
+    }
+
     const actualTotalSales = Number((invoicesTotal + mpesaTotal + visaTotal + expensesTotal + cashTotal).toFixed(2))
     const totalManualL = Number(nozzles.reduce((acc, n) => acc + n.totalLiters, 0).toFixed(3))
     const totalAutoL = Number(nozzles.reduce((acc, n) => acc + (n.autoStopLiters ?? n.posLiters ?? 0), 0).toFixed(3))
@@ -1612,14 +1662,29 @@ export async function printShiftAuditFromRecord(
       visaTotal,
       expensesDetail: savedDraft?.expensesDetailText || dbExpDetail || (expensesTotal > 0 ? String(expensesTotal) : ""),
       expensesTotal,
-      cashCoins: draftCashCoins,
-      cashNotes: savedDraft ? draftCashNotes : cashTotal,
+      cashCoins: resolvedCoins,
+      cashNotes: resolvedNotes,
       cashTotal,
+      cashDropsTotal: dropsSum,
+      cashDropsCount: dropsCount,
+      cashDropsDetail: dropsDetailStr,
       actualTotalSales,
       variance: Number((actualTotalSales - expectedTotalSales).toFixed(2)),
       checkedBy: savedDraft?.checkedByText || "",
       remarks: savedDraft?.remarks || cleanNote,
       recordedAt: savedDraft?.savedAt || shift.closing_time || new Date().toISOString(),
+    }
+  } else if (dropsSum > 0) {
+    // Enrich historical saved summaries with total cash drops = Notes and remaining cash = Coins (Diff)
+    const adjNotes = dropsSum
+    const adjCoins = Math.max(0, Number((resolvedSummary.cashTotal - dropsSum).toFixed(2)))
+    resolvedSummary = {
+      ...resolvedSummary,
+      cashCoins: resolvedSummary.cashDropsTotal ? resolvedSummary.cashCoins : resolvedSummary.cashCoins === 0 ? adjCoins : resolvedSummary.cashCoins,
+      cashNotes: resolvedSummary.cashDropsTotal ? resolvedSummary.cashNotes : resolvedSummary.cashCoins === 0 ? adjNotes : resolvedSummary.cashNotes,
+      cashDropsTotal: dropsSum,
+      cashDropsCount: dropsCount,
+      cashDropsDetail: dropsDetailStr,
     }
   }
 

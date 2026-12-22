@@ -238,6 +238,9 @@ export interface AttendantShiftSummaryRecord {
   cashCoins: number
   cashNotes: number
   cashTotal: number
+  cashDropsTotal?: number
+  cashDropsCount?: number
+  cashDropsDetail?: string
   actualTotalSales: number
   variance: number
   checkedBy?: string
