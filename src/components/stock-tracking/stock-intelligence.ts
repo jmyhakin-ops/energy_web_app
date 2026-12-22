@@ -131,6 +131,7 @@ export interface NozzleBalanceSnapshot {
   nozzleLabel: string
   stationId: number
   stationName: string
+  stationCode: string
   fuelTypeId: number | null
   fuelName: string
   fuelColor: string
@@ -143,12 +144,67 @@ export interface NozzleBalanceSnapshot {
   openingMeter: number
   currentBalanceMeter: number
   liveDispensedLiters: number
+  liveSalesKes: number
   windowDispensedLiters: number
   windowVarianceLiters: number
   windowSalesKes: number
   shiftCount: number
   openMeterDiff: number
   hasMeterDrift: boolean
+}
+
+export interface PumpStockSnapshot {
+  pumpId: number
+  pumpName: string
+  stationId: number
+  stationName: string
+  stationCode: string
+  fuelTypeId: number | null
+  fuelName: string
+  fuelColor: string
+  exactFuelPrice: number
+  status: "live" | "closed" | "idle"
+  combinedBalanceMeterLiters: number
+  totalDispensedLiters: number
+  totalSalesKes: number
+  liveDispensedLiters: number
+  liveSalesKes: number
+  posLiters: number
+  meterVsPosGapLiters: number
+  netVarianceLiters: number
+  netVarianceKes: number
+  shiftCount: number
+  nozzleA: NozzleBalanceSnapshot | null
+  nozzleB: NozzleBalanceSnapshot | null
+}
+
+export interface StockGrandTotals {
+  tankCount: number
+  totalTankVolumeLiters: number
+  totalTankValueKes: number
+  totalAnchorVolumeLiters: number
+  totalRefillsSinceAnchorLiters: number
+  totalSalesSinceAnchorLiters: number
+  pumpCount: number
+  activePumpCount: number
+  totalPumpBalanceMeterLiters: number
+  totalPumpVolumeLiters: number
+  totalPumpValueKes: number
+  nozzleCount: number
+  activeNozzleCount: number
+  totalNozzleBalanceMeterLiters: number
+  totalNozzleVolumeLiters: number
+  totalNozzleValueKes: number
+  nozzleAVolumeLiters: number
+  nozzleAValueKes: number
+  nozzleBVolumeLiters: number
+  nozzleBValueKes: number
+  refillCount: number
+  totalRefillVolumeLiters: number
+  totalRefillValueKes: number
+  netTankVarianceLiters: number
+  netTankVarianceKes: number
+  netPosGapLiters: number
 }
 
 export interface EnrichedShiftAudit {
@@ -440,7 +496,7 @@ export function extractShiftNozzleRows(params: {
       )
       const unitRate = Number(closeLine.pricePerLiter || price)
       const varKes = Number(closeLine.meterVarianceKes ?? (unitRate > 0 ? varL * unitRate : 0))
-      const amt = Number(closeLine.totalAmount ?? (unitRate > 0 ? dispensed * unitRate : 0))
+      const amt = Number(closeLine.totalAmount || (unitRate > 0 ? dispensed * unitRate : 0))
       return {
         key: `${s.pump_shift_id}_N${num}`,
         pumpShiftId: s.pump_shift_id,
@@ -490,6 +546,7 @@ export function extractShiftNozzleRows(params: {
       )
       const unitRate = Number(sumLine.pricePerLiter || price)
       const varKes = Number(sumLine.meterVarianceKes ?? (unitRate > 0 ? varL * unitRate : 0))
+      const sumAmt = Number(sumLine.totalAmount || (unitRate > 0 ? dispensed * unitRate : 0))
       return {
         key: `${s.pump_shift_id}_N${num}`,
         pumpShiftId: s.pump_shift_id,
@@ -517,7 +574,7 @@ export function extractShiftNozzleRows(params: {
         posLiters: sumLine.posLiters != null ? Number(sumLine.posLiters) : null,
         meterVarianceLiters: Number(varL.toFixed(3)),
         meterVarianceKes: Number(varKes.toFixed(2)),
-        totalAmountKes: Number(sumLine.totalAmount ?? (unitRate > 0 ? dispensed * unitRate : 0)),
+        totalAmountKes: Number(sumAmt.toFixed(2)),
         runningBalanceAfter: Number(stopM.toFixed(3)),
         source: "shift_summary" as const,
         parentAudit,
@@ -672,7 +729,13 @@ export function buildNozzleSnapshotsAndHistory(params: {
     }
     st.dispensed += row.dispensedLiters
     st.variance += row.meterVarianceLiters
-    st.sales += row.totalAmountKes
+    const rowValueKes =
+      row.totalAmountKes > 0
+        ? row.totalAmountKes
+        : row.dispensedLiters > 0 && row.exactFuelPrice > 0
+        ? row.dispensedLiters * row.exactFuelPrice
+        : 0
+    st.sales += rowValueKes
     if (row.dispensedLiters > 0 || row.openingMeter > 0 || !row.isClosed) {
       st.count += 1
     }
@@ -703,6 +766,14 @@ export function buildNozzleSnapshotsAndHistory(params: {
       const agg = windowStats.get(k)
       const anchor = openRow || closedRow
       const status: NozzleBalanceSnapshot["status"] = openRow ? "live" : closedRow ? "closed" : "idle"
+      const unitRate = Number(anchor?.exactFuelPrice || cfg.pricePerLiter || fuelMeta?.price_per_liter || 0)
+      const liveDisp = openRow?.dispensedLiters ?? 0
+      const liveKes =
+        openRow && openRow.totalAmountKes > 0
+          ? openRow.totalAmountKes
+          : unitRate > 0
+          ? Number((liveDisp * unitRate).toFixed(2))
+          : 0
 
       snapshots.push({
         key: k,
@@ -713,10 +784,11 @@ export function buildNozzleSnapshotsAndHistory(params: {
         nozzleLabel: formatPumpNozzleName(p.pump_name, num, anchor?.nozzleLabel || cfg.nozzleLabel),
         stationId: p.station_id,
         stationName: stMeta?.station_name || anchor?.stationName || "Station",
+        stationCode: stMeta?.station_code || "",
         fuelTypeId: cfg.fuelTypeId ?? p.fuel_type_id ?? null,
         fuelName: anchor?.fuelName || cfg.fuelName || fuelMeta?.fuel_name || "Fuel",
         fuelColor: anchor?.fuelColor || cfg.colorCode || fuelMeta?.color_code || "#2563eb",
-        exactFuelPrice: Number(anchor?.exactFuelPrice || cfg.pricePerLiter || fuelMeta?.price_per_liter || 0),
+        exactFuelPrice: unitRate,
         status,
         activeShiftId: openRow?.pumpShiftId ?? null,
         lastShiftId: anchor?.pumpShiftId ?? null,
@@ -724,7 +796,8 @@ export function buildNozzleSnapshotsAndHistory(params: {
         lastUpdatedAt: anchor?.timestamp || null,
         openingMeter: openRow ? openRow.openingMeter : closedRow?.openingMeter ?? 0,
         currentBalanceMeter: openRow ? openRow.actualClosingMeter : closedRow?.actualClosingMeter ?? 0,
-        liveDispensedLiters: openRow?.dispensedLiters ?? 0,
+        liveDispensedLiters: liveDisp,
+        liveSalesKes: liveKes,
         windowDispensedLiters: Number((agg?.dispensed ?? 0).toFixed(3)),
         windowVarianceLiters: Number((agg?.variance ?? 0).toFixed(3)),
         windowSalesKes: Number((agg?.sales ?? 0).toFixed(2)),
@@ -737,6 +810,143 @@ export function buildNozzleSnapshotsAndHistory(params: {
   }
 
   return { snapshots, history: historyRows }
+}
+
+/**
+ * Build Pump-level stock & revenue rollups from individual Nozzle snapshots + filtered shifts.
+ */
+export function buildPumpSnapshots(params: {
+  pumps: PumpInfo[]
+  stations: StationInfo[]
+  fuelTypes: FuelTypeInfo[]
+  nozzleSnapshots: NozzleBalanceSnapshot[]
+  filteredClosedAudits: EnrichedShiftAudit[]
+  filteredActiveShifts: ShiftRawRow[]
+  salesByShiftId: Map<number, ShiftSalesAggregate>
+}): PumpStockSnapshot[] {
+  const {
+    pumps,
+    stations,
+    fuelTypes,
+    nozzleSnapshots,
+    filteredClosedAudits,
+    filteredActiveShifts,
+    salesByShiftId,
+  } = params
+
+  const stationMap = new Map(stations.map((s) => [s.station_id, s]))
+  const fuelMap = new Map(fuelTypes.map((f) => [f.fuel_type_id, f]))
+
+  return pumps.map((p) => {
+    const st = stationMap.get(p.station_id)
+    const ft = p.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
+    const nA = nozzleSnapshots.find((n) => n.pumpId === p.pump_id && n.nozzleNumber === 1) || null
+    const nB = nozzleSnapshots.find((n) => n.pumpId === p.pump_id && n.nozzleNumber === 2) || null
+
+    const closedForPump = filteredClosedAudits.filter((a) => a.raw.pump_id === p.pump_id)
+    const openForPump = filteredActiveShifts.filter((s) => s.pump_id === p.pump_id)
+
+    const closedPosL = closedForPump.reduce((s, a) => s + a.posLiters, 0)
+    const openPosL = openForPump.reduce((s, sh) => s + (salesByShiftId.get(sh.pump_shift_id)?.liters ?? 0), 0)
+    const posLiters = Number((closedPosL + openPosL).toFixed(3))
+
+    const totalDispensedLiters = Number(
+      ((nA?.windowDispensedLiters ?? 0) + (nB?.windowDispensedLiters ?? 0)).toFixed(3)
+    )
+    const totalSalesKes = Number(
+      ((nA?.windowSalesKes ?? 0) + (nB?.windowSalesKes ?? 0)).toFixed(2)
+    )
+    const liveDispensedLiters = Number(
+      ((nA?.liveDispensedLiters ?? 0) + (nB?.liveDispensedLiters ?? 0)).toFixed(3)
+    )
+    const liveSalesKes = Number(((nA?.liveSalesKes ?? 0) + (nB?.liveSalesKes ?? 0)).toFixed(2))
+    const combinedBalanceMeterLiters = Number(
+      ((nA?.currentBalanceMeter ?? 0) + (nB?.currentBalanceMeter ?? 0)).toFixed(3)
+    )
+    const netVarianceLiters = Number(
+      closedForPump.reduce((s, a) => s + a.tankVariance, 0).toFixed(3)
+    )
+    const netVarianceKes = Number(
+      closedForPump.reduce((s, a) => s + a.tankVarianceKes, 0).toFixed(2)
+    )
+
+    const status: PumpStockSnapshot["status"] =
+      nA?.status === "live" || nB?.status === "live" || openForPump.length > 0
+        ? "live"
+        : closedForPump.length > 0 || nA?.status === "closed" || nB?.status === "closed"
+        ? "closed"
+        : "idle"
+
+    return {
+      pumpId: p.pump_id,
+      pumpName: p.pump_name,
+      stationId: p.station_id,
+      stationName: st?.station_name || nA?.stationName || "Station",
+      stationCode: st?.station_code || nA?.stationCode || "",
+      fuelTypeId: p.fuel_type_id ?? nA?.fuelTypeId ?? null,
+      fuelName: ft?.fuel_name || nA?.fuelName || "Fuel",
+      fuelColor: ft?.color_code || nA?.fuelColor || "#2563eb",
+      exactFuelPrice: Number(ft?.price_per_liter || nA?.exactFuelPrice || nB?.exactFuelPrice || 0),
+      status,
+      combinedBalanceMeterLiters,
+      totalDispensedLiters,
+      totalSalesKes,
+      liveDispensedLiters,
+      liveSalesKes,
+      posLiters,
+      meterVsPosGapLiters: Number((totalDispensedLiters - posLiters).toFixed(3)),
+      netVarianceLiters,
+      netVarianceKes,
+      shiftCount: closedForPump.length + openForPump.length,
+      nozzleA: nA,
+      nozzleB: nB,
+    }
+  })
+}
+
+/**
+ * Compute authoritative Grand Totals across Tanks, Pumps, Nozzles (A & B), Deliveries & Variances.
+ */
+export function buildStockGrandTotals(params: {
+  liveTanks: LiveTankSnapshot[]
+  pumpSnapshots: PumpStockSnapshot[]
+  nozzleSnapshots: NozzleBalanceSnapshot[]
+  filteredRefills: RefillFullRow[]
+  enrichedAudits: EnrichedShiftAudit[]
+}): StockGrandTotals {
+  const { liveTanks, pumpSnapshots, nozzleSnapshots, filteredRefills, enrichedAudits } = params
+
+  const nozzleARows = nozzleSnapshots.filter((n) => n.nozzleNumber === 1)
+  const nozzleBRows = nozzleSnapshots.filter((n) => n.nozzleNumber === 2)
+
+  return {
+    tankCount: liveTanks.length,
+    totalTankVolumeLiters: liveTanks.reduce((s, t) => s + t.estimatedStockLiters, 0),
+    totalTankValueKes: liveTanks.reduce((s, t) => s + t.estimatedStockValue, 0),
+    totalAnchorVolumeLiters: liveTanks.reduce((s, t) => s + t.dipAnchorLiters, 0),
+    totalRefillsSinceAnchorLiters: liveTanks.reduce((s, t) => s + t.refillsSinceAnchor, 0),
+    totalSalesSinceAnchorLiters: liveTanks.reduce((s, t) => s + t.salesSinceAnchor, 0),
+    pumpCount: pumpSnapshots.length,
+    activePumpCount: pumpSnapshots.filter((p) => p.status === "live").length,
+    totalPumpBalanceMeterLiters: pumpSnapshots.reduce((s, p) => s + p.combinedBalanceMeterLiters, 0),
+    totalPumpVolumeLiters: pumpSnapshots.reduce((s, p) => s + p.totalDispensedLiters, 0),
+    totalPumpValueKes: pumpSnapshots.reduce((s, p) => s + p.totalSalesKes, 0),
+    nozzleCount: nozzleSnapshots.length,
+    activeNozzleCount: nozzleSnapshots.filter((n) => n.status === "live").length,
+    totalNozzleBalanceMeterLiters: nozzleSnapshots.reduce((s, n) => s + n.currentBalanceMeter, 0),
+    totalNozzleVolumeLiters: nozzleSnapshots.reduce((s, n) => s + n.windowDispensedLiters, 0),
+    totalNozzleValueKes: nozzleSnapshots.reduce((s, n) => s + n.windowSalesKes, 0),
+    nozzleAVolumeLiters: nozzleARows.reduce((s, n) => s + n.windowDispensedLiters, 0),
+    nozzleAValueKes: nozzleARows.reduce((s, n) => s + n.windowSalesKes, 0),
+    nozzleBVolumeLiters: nozzleBRows.reduce((s, n) => s + n.windowDispensedLiters, 0),
+    nozzleBValueKes: nozzleBRows.reduce((s, n) => s + n.windowSalesKes, 0),
+    refillCount: filteredRefills.length,
+    totalRefillVolumeLiters: filteredRefills.reduce((s, r) => s + Number(r.quantity_liters || 0), 0),
+    totalRefillValueKes: filteredRefills.reduce((s, r) => s + Number(r.total_cost || 0), 0),
+    netTankVarianceLiters: enrichedAudits.reduce((s, r) => s + r.tankVariance, 0),
+    netTankVarianceKes: enrichedAudits.reduce((s, r) => s + r.tankVarianceKes, 0),
+    netPosGapLiters: enrichedAudits.reduce((s, r) => s + r.meterVsPosDiff, 0),
+  }
 }
 
 /**

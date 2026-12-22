@@ -35,6 +35,8 @@ import {
   enrichClosedShiftAudits,
   computeLiveTankSnapshots,
   buildNozzleSnapshotsAndHistory,
+  buildPumpSnapshots,
+  buildStockGrandTotals,
   buildDailyVarianceTrend,
   buildRiskLeaderboard,
   type StationInfo,
@@ -48,7 +50,10 @@ import {
   type VarStatus,
 } from "@/components/stock-tracking/stock-intelligence"
 import {
+  GrandTotalsCommandStrip,
   LiveTankBentoCard,
+  LiveTankGrandTotalBar,
+  PumpCardsSection,
   NozzleBalancesSection,
   VarianceTrendChartSvg,
   AuditHealthDonutAndLeaderboard,
@@ -57,7 +62,7 @@ import {
 } from "@/components/stock-tracking/stock-visuals"
 import { ShiftMassiveDataGrid, type LedgerTab } from "@/components/stock-tracking/stock-datagrid"
 
-type ViewSection = "all" | "tanks" | "analytics" | "grid"
+type ViewSection = "all" | "tanks" | "pumps" | "nozzles" | "analytics" | "grid"
 type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
 
 function isoDateDaysAgo(days: number): string {
@@ -363,6 +368,32 @@ export default function StockTrackingPage() {
     ]
   )
 
+  const pumpSnapshots = useMemo(
+    () =>
+      buildPumpSnapshots({
+        pumps: filteredPumpsForNozzles,
+        stations,
+        fuelTypes,
+        nozzleSnapshots: nozzleBundle.snapshots,
+        filteredClosedAudits: enrichedAllInWindow,
+        filteredActiveShifts,
+        salesByShiftId,
+      }),
+    [filteredPumpsForNozzles, stations, fuelTypes, nozzleBundle.snapshots, enrichedAllInWindow, filteredActiveShifts, salesByShiftId]
+  )
+
+  const grandTotals = useMemo(
+    () =>
+      buildStockGrandTotals({
+        liveTanks,
+        pumpSnapshots,
+        nozzleSnapshots: nozzleBundle.snapshots,
+        filteredRefills,
+        enrichedAudits: enrichedAllInWindow,
+      }),
+    [liveTanks, pumpSnapshots, nozzleBundle.snapshots, filteredRefills, enrichedAllInWindow]
+  )
+
   // Visual Analytics Computations
   const dailyTrend = useMemo(
     () => buildDailyVarianceTrend(enrichedAllInWindow, filteredRefills),
@@ -546,7 +577,7 @@ export default function StockTrackingPage() {
                   </h1>
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10.5px] font-extrabold">
                     <Droplet className="w-3 h-3 text-blue-600" />
-                    {liveTanks.length} Live Tanks · {nozzleBundle.snapshots.length} Nozzles · {enrichedAllInWindow.length} Audited Shifts
+                    {grandTotals.tankCount} Tanks · {grandTotals.pumpCount} Pumps · {grandTotals.nozzleCount} Nozzles
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
@@ -581,10 +612,12 @@ export default function StockTrackingPage() {
               <div className="inline-flex items-center p-1 rounded-full bg-slate-100 border border-slate-200/80">
                 {(
                   [
-                    { id: "all", label: "Full Command", icon: Layers },
-                    { id: "tanks", label: "Tanks & Nozzles", icon: Droplet },
+                    { id: "all", label: "All", icon: Layers },
+                    { id: "tanks", label: "Tanks", icon: Droplet },
+                    { id: "pumps", label: "Pumps", icon: Gauge },
+                    { id: "nozzles", label: "Nozzles", icon: Activity },
                     { id: "analytics", label: "Charts", icon: BarChart3 },
-                    { id: "grid", label: "DataGrid", icon: Table2 },
+                    { id: "grid", label: "Grid", icon: Table2 },
                   ] as const
                 ).map((mode) => {
                   const Icon = mode.icon
@@ -863,14 +896,17 @@ export default function StockTrackingPage() {
           />
         </div>
 
-        {/* 4. SECTION A: LIVE UNDERGROUND TANK COMMAND MATRIX */}
+        {/* 3B. GRAND TOTALS VOLUMES (L) & ASSET / SALES VALUES (KES) */}
+        <GrandTotalsCommandStrip totals={grandTotals} />
+
+        {/* 4. SECTION A: LIVE UNDERGROUND TANK CARDS */}
         {(viewSection === "all" || viewSection === "tanks") && liveTanks.length > 0 && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
                   <Droplet className="w-4 h-4 text-blue-600" />
-                  Live Underground Tank Levels (Real-Time Anchor + Refills − Sales)
+                  Underground Tank Cards (Volume On Hand &amp; Asset Value)
                 </h2>
                 <p className="text-xs text-slate-500">
                   Synchronized 1:1 with Mobile &amp; Web Start Shift Auto Dip calculations
@@ -890,18 +926,34 @@ export default function StockTrackingPage() {
                 />
               ))}
             </div>
+
+            <LiveTankGrandTotalBar totals={grandTotals} />
           </div>
         )}
 
-        {/* 4B. PUMP & DUAL-NOZZLE ACTUAL BALANCES & MOVEMENT */}
-        {(viewSection === "all" || viewSection === "tanks") && nozzleBundle.snapshots.length > 0 && (
+        {/* 4B. DISPENSER PUMP CARDS (TOTAL VOLUME, METER BALANCE & VALUE PER PUMP) */}
+        {(viewSection === "all" || viewSection === "pumps") && pumpSnapshots.length > 0 && (
+          <PumpCardsSection
+            pumps={pumpSnapshots}
+            totals={grandTotals}
+            selectedPumpId={filterPump}
+            onSelectPump={(pumpId) => {
+              setFilterPump((prev) => (prev === pumpId ? null : pumpId))
+              setActiveTab("pumps")
+            }}
+          />
+        )}
+
+        {/* 4C. INDIVIDUAL NOZZLE CARDS (NOZZLE A & B BALANCES, VOLUMES, VALUES & GRAND TOTAL) */}
+        {(viewSection === "all" || viewSection === "nozzles") && nozzleBundle.snapshots.length > 0 && (
           <NozzleBalancesSection
             snapshots={nozzleBundle.snapshots}
+            totals={grandTotals}
             selectedNozzleKey={selectedNozzleKey}
             onSelectNozzleHistory={(nozzleKey) => {
               setSelectedNozzleKey((prev) => (prev === nozzleKey ? null : nozzleKey))
               setActiveTab("nozzles")
-              if (viewSection === "tanks") setViewSection("all")
+              if (viewSection === "nozzles") setViewSection("all")
               const gridEl = document.getElementById("stock-tracking-datagrid")
               if (gridEl) gridEl.scrollIntoView({ behavior: "smooth", block: "start" })
             }}
@@ -925,13 +977,15 @@ export default function StockTrackingPage() {
           </div>
         )}
 
-        {/* 6. SECTION C: SUPER MASSIVE COLORFUL INTELLIGENT DATAGRID */}
+        {/* 6. SECTION C: FIT-TO-SCREEN INTELLIGENT DATAGRID */}
         {(viewSection === "all" || viewSection === "grid") && (
           <div id="stock-tracking-datagrid">
             <ShiftMassiveDataGrid
               loading={loading}
               rows={displayRows}
+              pumpSnapshots={pumpSnapshots}
               nozzleHistory={nozzleBundle.history}
+              grandTotals={grandTotals}
               selectedNozzleKey={selectedNozzleKey}
               onSelectNozzleKey={setSelectedNozzleKey}
               activeShifts={filteredActiveShifts}

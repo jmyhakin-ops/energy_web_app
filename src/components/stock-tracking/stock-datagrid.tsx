@@ -25,6 +25,8 @@ import {
   normalizeJoin,
   type EnrichedShiftAudit,
   type NozzleMovementRow,
+  type PumpStockSnapshot,
+  type StockGrandTotals,
   type RefillFullRow,
   type DipFullRow,
   type ShiftRawRow,
@@ -34,8 +36,8 @@ import {
   type VarStatus,
 } from "./stock-intelligence"
 
-export type LedgerTab = "matrix" | "nozzles" | "active_shifts" | "refills" | "dips"
-export type ZonePreset = "all" | "sales" | "dips" | "variances"
+export type LedgerTab = "matrix" | "pumps" | "nozzles" | "active_shifts" | "refills" | "dips"
+export type ZonePreset = "fit" | "sales" | "dips" | "variances" | "all"
 export type MatrixSortKey =
   | "date"
   | "station"
@@ -59,7 +61,9 @@ function fmtCompactTime(d: string) {
 export function ShiftMassiveDataGrid({
   loading,
   rows,
+  pumpSnapshots,
   nozzleHistory,
+  grandTotals,
   selectedNozzleKey,
   onSelectNozzleKey,
   activeShifts,
@@ -76,7 +80,9 @@ export function ShiftMassiveDataGrid({
 }: {
   loading: boolean
   rows: EnrichedShiftAudit[]
+  pumpSnapshots: PumpStockSnapshot[]
   nozzleHistory: NozzleMovementRow[]
+  grandTotals: StockGrandTotals
   selectedNozzleKey: string | null
   onSelectNozzleKey: (key: string | null) => void
   activeShifts: ShiftRawRow[]
@@ -91,8 +97,8 @@ export function ShiftMassiveDataGrid({
   filterStatus: VarStatus | null
   onFilterStatus: (s: VarStatus | null) => void
 }) {
-  const [zone, setZone] = useState<ZonePreset>("all")
-  const [compact, setCompact] = useState(false)
+  const [zone, setZone] = useState<ZonePreset>("fit")
+  const [compact, setCompact] = useState(true)
   const [sortKey, setSortKey] = useState<MatrixSortKey>("date")
   const [sortAsc, setSortAsc] = useState(false)
   const [page, setPage] = useState(1)
@@ -233,50 +239,98 @@ export function ShiftMassiveDataGrid({
   const showSales = zone === "all" || zone === "sales"
   const showDips = zone === "all" || zone === "dips"
   const showVariances = zone === "all" || zone === "variances"
-  const cellPad = compact ? "py-2 px-2.5" : "py-3 px-3"
+  const cellPad = compact ? "py-2 px-2.5" : "py-2.5 px-3"
+
+  const activeShiftTotals = useMemo(() => {
+    return activeShifts.reduce(
+      (acc, sh) => {
+        const agg = salesByShiftId.get(sh.pump_shift_id)
+        const nzList = activeNozzlesByShiftId.get(sh.pump_shift_id) || []
+        const nzMove = nzList.reduce((s, n) => s + n.dispensedLiters, 0)
+        return {
+          posL: acc.posL + (agg?.liters || 0),
+          posSales: acc.posSales + (agg?.amount || 0),
+          nozzleMoveL: acc.nozzleMoveL + (nzMove > 0 ? nzMove : agg?.liters || 0),
+        }
+      },
+      { posL: 0, posSales: 0, nozzleMoveL: 0 }
+    )
+  }, [activeShifts, salesByShiftId, activeNozzlesByShiftId])
+
+  const refillTotals = useMemo(() => {
+    return refills.reduce(
+      (acc, rf) => ({
+        liters: acc.liters + Number(rf.quantity_liters || 0),
+        cost: acc.cost + Number(rf.total_cost || 0),
+      }),
+      { liters: 0, cost: 0 }
+    )
+  }, [refills])
+
+  const dipTotals = useMemo(() => {
+    return dipReadings.reduce(
+      (acc, d) => {
+        const ft = normalizeJoin(d.fuel_type)
+        const rate = Number(ft?.price_per_liter || 0)
+        const l = Number(d.reading_liters || 0)
+        return {
+          liters: acc.liters + l,
+          value: acc.value + (rate > 0 ? l * rate : 0),
+        }
+      },
+      { liters: 0, value: 0 }
+    )
+  }, [dipReadings])
 
   return (
-    <div className="bg-white/95 backdrop-blur-xl rounded-[26px] border border-white shadow-[0_8px_36px_rgba(12,35,90,0.08)] overflow-hidden">
+    <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_8px_36px_rgba(12,35,90,0.08)] overflow-hidden">
       {/* DataGrid Executive Control Header */}
-      <div className="p-4 sm:p-5 border-b border-slate-100 bg-gradient-to-r from-[#f8faff] via-white to-[#f0fdf9] space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="p-4 border-b border-slate-100 bg-gradient-to-r from-[#f8faff] via-white to-[#f0fdf9] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Primary Ledger Switcher Tabs */}
-          <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-2xl bg-slate-100/90 border border-slate-200/70">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-slate-100/90 border border-slate-200/70">
             {(
               [
                 {
                   id: "matrix",
-                  label: "Shift Sales, Dips & Variance Matrix",
+                  label: "Shift Audit Matrix",
                   count: rows.length,
                   icon: BarChart3,
                   activeCls: "bg-gradient-to-r from-[#071b45] via-[#1d4ed8] to-[#059669] text-white shadow-sm",
                 },
                 {
+                  id: "pumps",
+                  label: "Pump Totals",
+                  count: pumpSnapshots.length,
+                  icon: Gauge,
+                  activeCls: "bg-gradient-to-r from-emerald-700 to-teal-600 text-white shadow-sm",
+                },
+                {
                   id: "nozzles",
-                  label: "Nozzle Balances & History",
+                  label: "Nozzles & History",
                   count: nozzleHistory.length,
                   icon: Fuel,
                   activeCls: "bg-gradient-to-r from-[#1e3a8a] to-[#059669] text-white shadow-sm",
                 },
                 {
                   id: "active_shifts",
-                  label: "Active Live Shifts",
+                  label: "Active Live",
                   count: activeShifts.length,
                   icon: Activity,
                   activeCls: "bg-blue-600 text-white shadow-sm",
                 },
                 {
                   id: "refills",
-                  label: "Tanker Deliveries",
+                  label: "Deliveries",
                   count: refills.length,
                   icon: Truck,
                   activeCls: "bg-teal-600 text-white shadow-sm",
                 },
                 {
                   id: "dips",
-                  label: "Dipstick History",
+                  label: "Dip Log",
                   count: dipReadings.length,
-                  icon: Gauge,
+                  icon: Droplet,
                   activeCls: "bg-emerald-600 text-white shadow-sm",
                 },
               ] as const
@@ -288,7 +342,7 @@ export function ShiftMassiveDataGrid({
                   key={t.id}
                   type="button"
                   onClick={() => onTabChange(t.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11.5px] font-bold transition ${
                     isAct ? t.activeCls : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
@@ -308,15 +362,16 @@ export function ShiftMassiveDataGrid({
 
           {/* Zone Presets + Density (for Matrix tab) */}
           {activeTab === "matrix" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#f1f5ff] border border-blue-200/70">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center gap-0.5 p-1 rounded-full bg-[#f1f5ff] border border-blue-200/70">
                 <Columns3 className="w-3.5 h-3.5 text-blue-600 ml-2 mr-0.5" />
                 {(
                   [
-                    { id: "all", label: "All Zones" },
-                    { id: "sales", label: "Sales & POS" },
+                    { id: "fit", label: "Fit Screen" },
+                    { id: "sales", label: "Meters & Value" },
                     { id: "dips", label: "Dips & Refills" },
-                    { id: "variances", label: "Variance Audit" },
+                    { id: "variances", label: "Variances" },
+                    { id: "all", label: "Wide 15-Col" },
                   ] as const
                 ).map((z) => (
                   <button
@@ -335,9 +390,9 @@ export function ShiftMassiveDataGrid({
               <button
                 type="button"
                 onClick={() => setCompact((c) => !c)}
-                className="px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:border-blue-300 transition"
+                className="px-2.5 py-1.5 rounded-full border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:border-blue-300 transition"
               >
-                {compact ? "Comfortable" : "Compact"}
+                {compact ? "Spacious" : "Compact"}
               </button>
             </div>
           )}
@@ -407,9 +462,212 @@ export function ShiftMassiveDataGrid({
               <p className="text-sm font-bold text-slate-600">No shift audit records match current filters</p>
               <p className="text-xs text-slate-400 mt-1">Adjust date window, station, fuel grade, or status filter above</p>
             </div>
+          ) : zone === "fit" ? (
+            /* DEFAULT CLEAN FIT-TO-SCREEN 9-COLUMN EXECUTIVE MATRIX (Zero horizontal clipping on laptops) */
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-gradient-to-r from-[#071b45] via-[#1d4ed8] to-[#059669] text-[10px] font-black uppercase tracking-wider text-white">
+                    <th className="py-2.5 px-3 text-left">Shift</th>
+                    <th className="py-2.5 px-2.5 text-left">Pump &amp; Nozzles (A/B)</th>
+                    <th className="py-2.5 px-2.5 text-left">Attendant</th>
+                    <th className="py-2.5 px-2.5 text-right">Meter Vol (L)</th>
+                    <th className="py-2.5 px-2.5 text-right">POS &amp; Gap</th>
+                    <th className="py-2.5 px-2.5 text-right">Total Value</th>
+                    <th className="py-2.5 px-2.5 text-right">Tank Dip (L)</th>
+                    <th className="py-2.5 px-2.5 text-right">Tank Var</th>
+                    <th className="py-2.5 px-2.5 text-center">Audit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedRows.map((r) => {
+                    const s = r.raw
+                    const sc = STATUS_STYLES[r.status]
+                    const stamp = s.closing_time || s.opening_time
+                    const hasDipCheck = r.closeDip > 0 && (r.openDip > 0 || r.midShiftRefills > 0 || Boolean(r.closeAudit))
+                    const hasPosData = Boolean(r.closeAudit) || r.posSalesCount > 0
+                    const stCode = r.stationCode || r.stationName.split(" ")[0]
+                    return (
+                      <tr key={s.pump_shift_id} className={`transition-colors ${sc.rowTint}`}>
+                        <td className={`${cellPad} whitespace-nowrap`}>
+                          <span className="font-mono font-black text-slate-900">#{s.pump_shift_id}</span>
+                          <span className="text-[10px] text-slate-500 ml-1">{fmtCompactDate(stamp)}</span>
+                          <p className="text-[9.5px] text-slate-400">
+                            {fmtCompactTime(s.opening_time)}–{s.closing_time ? fmtCompactTime(s.closing_time) : "—"}
+                          </p>
+                        </td>
+
+                        <td className={cellPad}>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="font-black text-slate-900 truncate max-w-[140px]" title={r.pumpName}>
+                              {r.pumpName}
+                            </p>
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold border shrink-0"
+                              style={{
+                                backgroundColor: `${r.fuelColor}12`,
+                                color: r.fuelColor,
+                                borderColor: `${r.fuelColor}35`,
+                              }}
+                            >
+                              {r.fuelName}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                            <span className="text-[9.5px] font-semibold text-slate-500">
+                              {stCode} · {formatExactPrice(r.exactFuelPrice)}/L
+                            </span>
+                            {r.nozzles.map((nz) => (
+                              <span
+                                key={nz.key}
+                                className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+                                  nz.nozzleLetter === "A"
+                                    ? "bg-blue-50 text-blue-800 border border-blue-200/70"
+                                    : "bg-emerald-50 text-emerald-800 border border-emerald-200/70"
+                                }`}
+                              >
+                                {nz.nozzleLetter}:{nz.dispensedLiters.toFixed(1)}L
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+
+                        <td className={`${cellPad} max-w-[130px]`}>
+                          <p className="font-bold text-slate-700 truncate" title={r.attendantName}>
+                            {r.attendantName}
+                          </p>
+                        </td>
+
+                        <td className={`${cellPad} text-right font-mono whitespace-nowrap`}>
+                          <span className="inline-flex px-2 py-0.5 rounded-lg bg-blue-50 text-blue-900 font-black border border-blue-200/60">
+                            {r.meterLiters.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L
+                          </span>
+                          <p className="text-[9.5px] text-slate-400 mt-0.5">
+                            {Number(s.opening_reading || 0).toLocaleString("en-KE", { maximumFractionDigits: 1 })}→
+                            {Number(s.closing_reading ?? s.opening_reading ?? 0).toLocaleString("en-KE", { maximumFractionDigits: 1 })}
+                          </p>
+                        </td>
+
+                        <td className={`${cellPad} text-right font-mono whitespace-nowrap`}>
+                          {hasPosData ? (
+                            <>
+                              <p className="font-bold text-indigo-900">
+                                {r.posLiters.toFixed(1)} L <span className="text-[9px] text-slate-400">({r.posSalesCount})</span>
+                              </p>
+                              <span
+                                className={`inline-block px-1.5 py-0.2 rounded-full text-[9px] font-black ${
+                                  Math.abs(r.meterVsPosDiff) < 0.5
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : Math.abs(r.meterVsPosDiff) < 5
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {r.meterVsPosDiff >= 0 ? "+" : ""}{r.meterVsPosDiff.toFixed(1)} L
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-slate-400 text-[10px]">—</span>
+                          )}
+                        </td>
+
+                        <td className={`${cellPad} text-right font-mono whitespace-nowrap`}>
+                          <p className="font-black text-slate-900">{formatCurrency(r.declaredTotalSales)}</p>
+                          {(r.mpesaSales > 0 || r.creditSales > 0) && (
+                            <p className="text-[9px] text-slate-500">
+                              {r.mpesaSales > 0 ? `M:${Math.round(r.mpesaSales).toLocaleString()}` : ""}
+                              {r.mpesaSales > 0 && r.creditSales > 0 ? " · " : ""}
+                              {r.creditSales > 0 ? `C:${Math.round(r.creditSales).toLocaleString()}` : ""}
+                            </p>
+                          )}
+                        </td>
+
+                        <td className={`${cellPad} text-right font-mono whitespace-nowrap`}>
+                          {r.openDip > 0 || r.closeDip > 0 ? (
+                            <>
+                              <p className="font-bold text-slate-800">
+                                {r.openDip > 0 ? r.openDip.toLocaleString("en-KE", { maximumFractionDigits: 0 }) : "—"} →{" "}
+                                <span className="text-emerald-800 font-black">
+                                  {r.closeDip > 0 ? r.closeDip.toLocaleString("en-KE", { maximumFractionDigits: 0 }) : "—"}
+                                </span>
+                              </p>
+                              <p className="text-[9px] text-slate-400">
+                                {r.midShiftRefills > 0
+                                  ? `+Refill ${r.midShiftRefills.toLocaleString()}L`
+                                  : r.expectedCloseDip > 0
+                                  ? `Exp ${r.expectedCloseDip.toLocaleString("en-KE", { maximumFractionDigits: 0 })}`
+                                  : ""}
+                              </p>
+                            </>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+
+                        <td className={`${cellPad} text-right font-mono whitespace-nowrap`}>
+                          {hasDipCheck ? (
+                            <>
+                              <span className={`inline-block px-1.5 py-0.5 rounded-full text-[10px] font-black border ${sc.badgeCls}`}>
+                                {r.tankVariance >= 0 ? "+" : ""}{r.tankVariance.toFixed(1)} L
+                              </span>
+                              <p className={`text-[9px] font-bold ${r.tankVariance < 0 ? "text-rose-600" : "text-emerald-700"}`}>
+                                {formatExactPrice(r.tankVarianceKes, { signed: true })}
+                              </p>
+                            </>
+                          ) : (
+                            <span className="text-slate-400 text-[10px]">No Dip</span>
+                          )}
+                        </td>
+
+                        <td className={`${cellPad} text-center whitespace-nowrap`}>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <span className={`w-2 h-2 rounded-full ${sc.dotCls}`} title={sc.label} />
+                            <button
+                              type="button"
+                              onClick={() => onInspectShift(r)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 hover:bg-blue-700 text-white text-[10px] font-bold transition shadow-xs"
+                              title="Open Full Forensic Shift Audit"
+                            >
+                              <Eye className="w-3 h-3" /> Audit
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-blue-50/70 to-emerald-50/70 font-black font-mono text-xs text-slate-900">
+                    <td colSpan={3} className="py-3 px-3 text-right uppercase tracking-wider text-[10.5px] text-slate-700">
+                      Grand Total ({rows.length} Shifts):
+                    </td>
+                    <td className="py-3 px-2.5 text-right text-blue-800 whitespace-nowrap">
+                      {totals.meterLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+                    </td>
+                    <td className="py-3 px-2.5 text-right text-indigo-800 whitespace-nowrap">
+                      {totals.posLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+                      <div className="text-[9px] text-amber-700">
+                        Gap {totals.posGap >= 0 ? "+" : ""}{totals.posGap.toFixed(1)} L
+                      </div>
+                    </td>
+                    <td className="py-3 px-2.5 text-right text-emerald-800 whitespace-nowrap">
+                      {formatCurrency(totals.declaredSales)}
+                    </td>
+                    <td className="py-3 px-2.5 text-right text-purple-800 whitespace-nowrap">
+                      Drop {totals.dipDrop.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L
+                    </td>
+                    <td className={`py-3 px-2.5 text-right whitespace-nowrap ${Math.abs(totals.tankVar) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
+                      {totals.tankVar >= 0 ? "+" : ""}{totals.tankVar.toFixed(1)} L
+                      <div className="text-[9px]">{formatExactPrice(totals.tankVarKes, { signed: true })}</div>
+                    </td>
+                    <td className="py-3 px-2.5 text-center text-[10px] text-slate-500">All Exact</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1380px] text-xs border-collapse">
+              <table className={`w-full ${zone === "all" ? "min-w-[1280px]" : ""} text-xs border-collapse`}>
                 <thead>
                   {/* Super Zone Header Band */}
                   <tr className="text-[10px] font-black uppercase tracking-wider text-white">
@@ -888,8 +1146,119 @@ export function ShiftMassiveDataGrid({
             </div>
           )}
         </>
+      ) : activeTab === "pumps" ? (
+        /* TAB 2: PUMPS TOTAL VOLUMES, BALANCES & VALUES LEDGER */
+        <div className="overflow-x-auto">
+          {pumpSnapshots.length === 0 ? (
+            <div className="py-16 text-center text-xs text-slate-400">No pumps match current filters</div>
+          ) : (
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-gradient-to-r from-[#ecfdf5] via-white to-[#eff6ff] border-b-2 border-slate-200 text-[10.5px] font-black uppercase text-slate-700">
+                  <th className="py-2.5 px-3 text-left">Pump / Dispenser</th>
+                  <th className="py-2.5 px-3 text-left">Fuel &amp; Rate</th>
+                  <th className="py-2.5 px-3 text-right">Nozzle A (Vol / Val)</th>
+                  <th className="py-2.5 px-3 text-right">Nozzle B (Vol / Val)</th>
+                  <th className="py-2.5 px-3 text-right">Meter Balance Sum</th>
+                  <th className="py-2.5 px-3 text-right">Total Volume (L)</th>
+                  <th className="py-2.5 px-3 text-right">Total Value (KES)</th>
+                  <th className="py-2.5 px-3 text-right">Net Var (L / KES)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pumpSnapshots.map((p) => (
+                  <tr key={p.pumpId} className="hover:bg-blue-50/35">
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2">
+                        <span className="font-black text-slate-900">{p.pumpName}</span>
+                        {p.status === "live" && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black uppercase">
+                            Live
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        {p.stationName} · {p.shiftCount} shifts
+                      </p>
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border"
+                        style={{
+                          backgroundColor: `${p.fuelColor}12`,
+                          color: p.fuelColor,
+                          borderColor: `${p.fuelColor}40`,
+                        }}
+                      >
+                        {p.fuelName}
+                      </span>
+                      <p className="text-[10px] font-mono text-slate-500 mt-0.5">{formatExactPrice(p.exactFuelPrice)}/L</p>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                      <p className="font-bold text-[#1e3a8a]">
+                        {(p.nozzleA?.windowDispensedLiters ?? 0).toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                      </p>
+                      <p className="text-[10px] text-slate-500">{formatCurrency(p.nozzleA?.windowSalesKes ?? 0)}</p>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                      <p className="font-bold text-emerald-800">
+                        {(p.nozzleB?.windowDispensedLiters ?? 0).toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                      </p>
+                      <p className="text-[10px] text-slate-500">{formatCurrency(p.nozzleB?.windowSalesKes ?? 0)}</p>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                      {p.combinedBalanceMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                      <span className="inline-flex px-2 py-0.5 rounded-lg bg-blue-50 text-blue-900 font-black border border-blue-200/60">
+                        {p.totalDispensedLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800 whitespace-nowrap">
+                      {formatCurrency(p.totalSalesKes)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                      <span className={`font-black ${Math.abs(p.netVarianceLiters) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
+                        {p.netVarianceLiters >= 0 ? "+" : ""}{p.netVarianceLiters.toFixed(1)} L
+                      </span>
+                      <p className="text-[9.5px] text-slate-500">{formatExactPrice(p.netVarianceKes, { signed: true })}</p>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-emerald-50/70 to-blue-50/70 font-black font-mono text-xs text-slate-900">
+                  <td colSpan={2} className="py-3 px-3 text-right uppercase text-[10.5px] text-slate-700">
+                    Pumps Grand Total ({grandTotals.pumpCount} Pumps):
+                  </td>
+                  <td className="py-3 px-3 text-right text-[#1e3a8a]">
+                    {grandTotals.nozzleAVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                    <div className="text-[9.5px]">{formatCurrency(grandTotals.nozzleAValueKes)}</div>
+                  </td>
+                  <td className="py-3 px-3 text-right text-emerald-800">
+                    {grandTotals.nozzleBVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                    <div className="text-[9.5px]">{formatCurrency(grandTotals.nozzleBValueKes)}</div>
+                  </td>
+                  <td className="py-3 px-3 text-right text-slate-900">
+                    {grandTotals.totalPumpBalanceMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+                  </td>
+                  <td className="py-3 px-3 text-right text-blue-800">
+                    {grandTotals.totalPumpVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                  </td>
+                  <td className="py-3 px-3 text-right text-emerald-800">
+                    {formatCurrency(grandTotals.totalPumpValueKes)}
+                  </td>
+                  <td className={`py-3 px-3 text-right ${Math.abs(grandTotals.netTankVarianceLiters) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
+                    {grandTotals.netTankVarianceLiters >= 0 ? "+" : ""}{grandTotals.netTankVarianceLiters.toFixed(1)} L
+                    <div className="text-[9.5px]">{formatExactPrice(grandTotals.netTankVarianceKes, { signed: true })}</div>
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          )}
+        </div>
       ) : activeTab === "nozzles" ? (
-        /* TAB 2: NOZZLE BALANCES, MOVEMENT & FULL HISTORY */
+        /* TAB 3: NOZZLE BALANCES, MOVEMENT & FULL HISTORY */
         <>
           <div className="px-4 py-2.5 bg-[#f8fbff] border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -954,19 +1323,18 @@ export function ShiftMassiveDataGrid({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1060px] text-xs">
+              <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-gradient-to-r from-[#eff6ff] via-white to-[#ecfdf5] border-b-2 border-slate-200 text-[10.5px] font-black uppercase text-slate-700">
                     <th className="py-2.5 px-3 text-left">Shift / Time</th>
-                    <th className="py-2.5 px-3 text-left">Pump &amp; Nozzle</th>
-                    <th className="py-2.5 px-3 text-left">Attendant</th>
-                    <th className="py-2.5 px-3 text-right">Open Meter</th>
-                    <th className="py-2.5 px-3 text-right">Stock Movement (L)</th>
-                    <th className="py-2.5 px-3 text-right">Auto Close / Est</th>
-                    <th className="py-2.5 px-3 text-right">Actual Balance</th>
-                    <th className="py-2.5 px-3 text-right">Var (L &amp; KES)</th>
-                    <th className="py-2.5 px-3 text-right">Sales Value</th>
-                    <th className="py-2.5 px-3 text-center">Audit</th>
+                    <th className="py-2.5 px-2.5 text-left">Pump &amp; Nozzle</th>
+                    <th className="py-2.5 px-2.5 text-left">Attendant</th>
+                    <th className="py-2.5 px-2.5 text-right">Open Meter</th>
+                    <th className="py-2.5 px-2.5 text-right">Volume Move (L)</th>
+                    <th className="py-2.5 px-2.5 text-right">Actual Balance</th>
+                    <th className="py-2.5 px-2.5 text-right">Value (KES)</th>
+                    <th className="py-2.5 px-2.5 text-right">Var (L)</th>
+                    <th className="py-2.5 px-2.5 text-center">Audit</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -975,7 +1343,7 @@ export function ShiftMassiveDataGrid({
                       key={nz.key}
                       className={nz.isClosed ? "hover:bg-blue-50/35" : "bg-emerald-50/25 hover:bg-emerald-50/50"}
                     >
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono font-black text-slate-900">#{nz.pumpShiftId}</span>
                           <span
@@ -988,9 +1356,9 @@ export function ShiftMassiveDataGrid({
                             {nz.isClosed ? "Closed" : "Live"}
                           </span>
                         </div>
-                        <p className="text-[10px] text-slate-500 mt-0.5">{formatDateTime(nz.timestamp)}</p>
+                        <p className="text-[10px] text-slate-500">{fmtCompactDate(nz.timestamp)} · {fmtCompactTime(nz.timestamp)}</p>
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2 px-2.5">
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`w-5 h-5 rounded-full text-[10px] font-black text-white flex items-center justify-center shrink-0 ${
@@ -1000,56 +1368,41 @@ export function ShiftMassiveDataGrid({
                             {nz.nozzleLetter}
                           </span>
                           <div className="min-w-0">
-                            <p className="font-black text-slate-900 truncate">{nz.nozzleLabel}</p>
+                            <p className="font-black text-slate-900 truncate max-w-[165px]">{nz.nozzleLabel}</p>
                             <p className="text-[10px] text-slate-500 truncate">
-                              {nz.stationName} ·{" "}
                               <span style={{ color: nz.fuelColor }} className="font-bold">
                                 {nz.fuelName}
-                              </span>
+                              </span>{" "}
+                              · {formatExactPrice(nz.exactFuelPrice)}/L
                             </p>
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-700 whitespace-nowrap">{nz.attendantName}</td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-700 whitespace-nowrap">
-                        {nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                      <td className="py-2 px-2.5 font-semibold text-slate-700 max-w-[130px] truncate">{nz.attendantName}</td>
+                      <td className="py-2 px-2.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                        {nz.openingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right font-mono whitespace-nowrap">
                         <span className="inline-flex px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 font-black border border-blue-200/70">
-                          +{nz.dispensedLiters.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 3 })} L
+                          +{nz.dispensedLiters.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L
                         </span>
-                        {nz.posLiters != null && (
-                          <p className="text-[9.5px] text-slate-400 mt-0.5">POS: {nz.posLiters.toFixed(2)} L</p>
-                        )}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-500 whitespace-nowrap">
-                        {nz.autoClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                      <td className="py-2 px-2.5 text-right font-mono font-black text-slate-900 whitespace-nowrap">
+                        {nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-black text-slate-900 whitespace-nowrap">
-                        {nz.actualClosingMeter.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                        {Math.abs(nz.meterVarianceLiters) < 0.05 ? (
-                          <span className="text-emerald-700 font-bold">0.00 L</span>
-                        ) : (
-                          <div>
-                            <span
-                              className={`font-black ${
-                                nz.meterVarianceLiters < 0 ? "text-rose-700" : "text-amber-700"
-                              }`}
-                            >
-                              {nz.meterVarianceLiters >= 0 ? "+" : ""}{nz.meterVarianceLiters.toFixed(2)} L
-                            </span>
-                            <p className="text-[9.5px] text-slate-500">
-                              {formatExactPrice(nz.meterVarianceKes, { signed: true })}
-                            </p>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right font-mono font-bold text-emerald-800 whitespace-nowrap">
                         {formatCurrency(nz.totalAmountKes)}
                       </td>
-                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                      <td className="py-2 px-2.5 text-right font-mono whitespace-nowrap">
+                        {Math.abs(nz.meterVarianceLiters) < 0.05 ? (
+                          <span className="text-emerald-700 font-bold">0.00</span>
+                        ) : (
+                          <span className={`font-black ${nz.meterVarianceLiters < 0 ? "text-rose-700" : "text-amber-700"}`}>
+                            {nz.meterVarianceLiters >= 0 ? "+" : ""}{nz.meterVarianceLiters.toFixed(2)} L
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-nowrap">
                         {nz.parentAudit ? (
                           <button
                             type="button"
@@ -1067,18 +1420,17 @@ export function ShiftMassiveDataGrid({
                 </tbody>
                 <tfoot>
                   <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-blue-50/60 to-emerald-50/60 font-black font-mono text-xs text-slate-900">
-                    <td colSpan={4} className="py-3 px-3 text-right uppercase text-[10.5px] text-slate-600">
-                      Filtered Totals ({filteredNozzleHistory.length} Nozzle Rows):
+                    <td colSpan={4} className="py-3 px-3 text-right uppercase text-[10.5px] text-slate-700">
+                      Grand Total ({filteredNozzleHistory.length} Nozzle Records):
                     </td>
-                    <td className="py-3 px-3 text-right text-blue-800">
+                    <td className="py-3 px-2.5 text-right text-blue-800">
                       +{nozzleTotals.dispensed.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                     </td>
-                    <td colSpan={2} />
-                    <td className={`py-3 px-3 text-right ${Math.abs(nozzleTotals.variance) < 0.05 ? "text-emerald-700" : "text-rose-700"}`}>
+                    <td />
+                    <td className="py-3 px-2.5 text-right text-emerald-800">{formatCurrency(nozzleTotals.sales)}</td>
+                    <td className={`py-3 px-2.5 text-right ${Math.abs(nozzleTotals.variance) < 0.05 ? "text-emerald-700" : "text-rose-700"}`}>
                       {nozzleTotals.variance >= 0 ? "+" : ""}{nozzleTotals.variance.toFixed(2)} L
-                      <div className="text-[9.5px]">{formatExactPrice(nozzleTotals.varianceKes, { signed: true })}</div>
                     </td>
-                    <td className="py-3 px-3 text-right text-emerald-800">{formatCurrency(nozzleTotals.sales)}</td>
                     <td />
                   </tr>
                 </tfoot>
@@ -1219,16 +1571,32 @@ export function ShiftMassiveDataGrid({
                   )
                 })}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-blue-50/60 to-emerald-50/60 font-black font-mono text-xs text-slate-900">
+                  <td colSpan={6} className="py-3 px-4 text-right uppercase text-[10.5px] text-slate-700">
+                    Active Live Totals ({activeShifts.length} Shifts):
+                  </td>
+                  <td className="py-3 px-4 text-right text-blue-800">
+                    {activeShiftTotals.posL.toFixed(2)} L
+                  </td>
+                  <td className="py-3 px-4 text-right text-emerald-800">
+                    {formatCurrency(activeShiftTotals.posSales)}
+                  </td>
+                  <td className="py-3 px-4 text-right text-indigo-800">
+                    Move {activeShiftTotals.nozzleMoveL.toFixed(2)} L
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           )}
         </div>
       ) : activeTab === "refills" ? (
-        /* TAB 3: TANKER DELIVERIES LEDGER */
+        /* TAB 5: TANKER DELIVERIES LEDGER */
         <div className="overflow-x-auto">
           {refills.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-400">No tanker deliveries match active filters</div>
           ) : (
-            <table className="w-full min-w-[900px] text-xs">
+            <table className="w-full text-xs">
               <thead>
                 <tr className="bg-teal-50/70 border-b border-teal-100 text-[10.5px] font-black uppercase text-teal-900">
                   <th className="py-3 px-4 text-left">Refill Code</th>
@@ -1267,16 +1635,30 @@ export function ShiftMassiveDataGrid({
                   )
                 })}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-teal-50/60 to-emerald-50/60 font-black font-mono text-xs text-slate-900">
+                  <td colSpan={5} className="py-3 px-4 text-right uppercase text-[10.5px] text-slate-700">
+                    Deliveries Grand Total ({refills.length} Refills):
+                  </td>
+                  <td className="py-3 px-4 text-right text-teal-800">
+                    +{refillTotals.liters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+                  </td>
+                  <td />
+                  <td className="py-3 px-4 text-right text-emerald-800">
+                    {refillTotals.cost > 0 ? formatCurrency(refillTotals.cost) : "—"}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           )}
         </div>
       ) : (
-        /* TAB 4: PHYSICAL DIPSTICK READINGS LOG */
+        /* TAB 6: PHYSICAL DIPSTICK READINGS LOG */
         <div className="overflow-x-auto">
           {dipReadings.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-400">No physical dipstick logs match active filters</div>
           ) : (
-            <table className="w-full min-w-[850px] text-xs">
+            <table className="w-full text-xs">
               <thead>
                 <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[10.5px] font-black uppercase text-emerald-900">
                   <th className="py-3 px-4 text-left">Timestamp</th>
@@ -1325,6 +1707,20 @@ export function ShiftMassiveDataGrid({
                   )
                 })}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-emerald-50/60 to-blue-50/60 font-black font-mono text-xs text-slate-900">
+                  <td colSpan={4} className="py-3 px-4 text-right uppercase text-[10.5px] text-slate-700">
+                    Logged Dips Summary ({dipReadings.length} Readings):
+                  </td>
+                  <td className="py-3 px-4 text-right text-emerald-800">
+                    {dipTotals.liters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+                  </td>
+                  <td className="py-3 px-4 text-right text-slate-900">
+                    {dipTotals.value > 0 ? formatCurrency(dipTotals.value) : "—"}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
             </table>
           )}
         </div>
