@@ -8,6 +8,7 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   Droplets,
@@ -38,24 +39,32 @@ import {
   buildReceiptDataFromC2B,
   printCreditThermalReceipt,
 } from "@/lib/credit-receipt-print"
-import type {
-  AttendantC2BRollup,
-  C2BAttendantAssignmentMeta,
-  C2BCategory,
-  C2BCreditCustomerMeta,
-  C2BFuelTypeMeta,
-  C2BGasMeta,
-  C2BLubricantMeta,
-  C2BPumpMeta,
-  C2BSaleMeta,
-  C2BShiftMeta,
-  C2BStationMeta,
-  C2BUserMeta,
-  CreateSaleLinkPayload,
-  DailyC2BFlowPoint,
-  EnrichedC2BTransaction,
-  SplitAllocationInput,
-  StationTillRollup,
+import {
+  computeSaleTimeInsideShift,
+  doesTimeOverlapShift,
+  findBestShiftForC2BTime,
+  formatC2BShiftOptionLabel,
+  fromNairobiDateTimeLocalValue,
+  isC2BShiftTempClosed,
+  toNairobiDateKey,
+  toNairobiDateTimeLocalValue,
+  type AttendantC2BRollup,
+  type C2BAttendantAssignmentMeta,
+  type C2BCategory,
+  type C2BCreditCustomerMeta,
+  type C2BFuelTypeMeta,
+  type C2BGasMeta,
+  type C2BLubricantMeta,
+  type C2BPumpMeta,
+  type C2BSaleMeta,
+  type C2BShiftMeta,
+  type C2BStationMeta,
+  type C2BUserMeta,
+  type CreateSaleLinkPayload,
+  type DailyC2BFlowPoint,
+  type EnrichedC2BTransaction,
+  type SplitAllocationInput,
+  type StationTillRollup,
 } from "./c2b-intelligence"
 
 // ==================== 1. LIVE C2B DAILY SETTLEMENT & UNLINKED FLOW CHART ====================
@@ -326,6 +335,7 @@ export function AttendantC2BLeaderboardCard({
 function StationPumpShiftAttendantPicker({
   amountKes,
   defaultStationId,
+  txnTimeIso,
   stations,
   pumps,
   fuelTypes,
@@ -338,6 +348,7 @@ function StationPumpShiftAttendantPicker({
 }: {
   amountKes: number
   defaultStationId: number | null
+  txnTimeIso?: string | null
   stations: C2BStationMeta[]
   pumps: C2BPumpMeta[]
   fuelTypes: C2BFuelTypeMeta[]
@@ -348,6 +359,9 @@ function StationPumpShiftAttendantPicker({
   value: CreateSaleLinkPayload
   onChange: (next: CreateSaleLinkPayload) => void
 }) {
+  const [shiftScope, setShiftScope] = useState<"all" | "closed" | "open" | "same_date">("all")
+  const [showAllStationPumpsShifts, setShowAllStationPumpsShifts] = useState(false)
+
   const fuelMap = useMemo(() => {
     const m = new Map<number, C2BFuelTypeMeta>()
     fuelTypes.forEach((f) => m.set(f.fuel_type_id, f))
@@ -360,20 +374,59 @@ function StationPumpShiftAttendantPicker({
     return m
   }, [users])
 
+  const pumpMap = useMemo(() => {
+    const m = new Map<number, C2BPumpMeta>()
+    pumps.forEach((p) => m.set(p.pump_id, p))
+    return m
+  }, [pumps])
+
   const stationPumps = useMemo(() => {
     const filtered = pumps.filter((p) => p.station_id === value.stationId && p.is_active !== false)
     return filtered.length > 0 ? filtered : pumps.filter((p) => p.is_active !== false)
   }, [pumps, value.stationId])
 
-  const pumpShifts = useMemo(() => {
+  const txnDateKey = useMemo(() => toNairobiDateKey(txnTimeIso || value.saleTimeIso), [txnTimeIso, value.saleTimeIso])
+
+  const baseStationShifts = useMemo(() => {
     const exactPumpShifts = shifts.filter((sh) => sh.pump_id === value.pumpId)
     const stationShifts = shifts.filter((sh) => sh.station_id === value.stationId)
-    const combined = exactPumpShifts.length > 0 ? exactPumpShifts : stationShifts
-    return [...combined].sort((a, b) => {
-      if (a.is_closed !== b.is_closed) return a.is_closed ? 1 : -1
+    const pool = showAllStationPumpsShifts || exactPumpShifts.length === 0 ? stationShifts : exactPumpShifts
+    return [...pool].sort((a, b) => {
+      const aMatch = doesTimeOverlapShift(txnTimeIso, a, 45) ? 0 : 1
+      const bMatch = doesTimeOverlapShift(txnTimeIso, b, 45) ? 0 : 1
+      if (aMatch !== bMatch) return aMatch - bMatch
       return (b.opening_time || "").localeCompare(a.opening_time || "")
     })
-  }, [shifts, value.pumpId, value.stationId])
+  }, [shifts, value.pumpId, value.stationId, showAllStationPumpsShifts, txnTimeIso])
+
+  const closedShiftCount = useMemo(() => baseStationShifts.filter((s) => s.is_closed).length, [baseStationShifts])
+  const openShiftCount = useMemo(() => baseStationShifts.filter((s) => !s.is_closed).length, [baseStationShifts])
+
+  const pumpShifts = useMemo(() => {
+    let list = baseStationShifts
+    if (shiftScope === "closed") list = baseStationShifts.filter((s) => s.is_closed)
+    else if (shiftScope === "open") list = baseStationShifts.filter((s) => !s.is_closed)
+    else if (shiftScope === "same_date" && txnDateKey) {
+      const sameDay = baseStationShifts.filter(
+        (s) =>
+          toNairobiDateKey(s.opening_time) === txnDateKey ||
+          (s.closing_time && toNairobiDateKey(s.closing_time) === txnDateKey) ||
+          doesTimeOverlapShift(txnTimeIso, s, 60)
+      )
+      if (sameDay.length > 0) list = sameDay
+    }
+    // Keep currently selected shift visible even if filter switched
+    if (typeof value.shiftOption === "number" && !list.some((s) => s.pump_shift_id === value.shiftOption)) {
+      const current = shifts.find((s) => s.pump_shift_id === value.shiftOption)
+      if (current) return [current, ...list]
+    }
+    return list
+  }, [baseStationShifts, shiftScope, txnDateKey, txnTimeIso, value.shiftOption, shifts])
+
+  const timeMatchedShift = useMemo(
+    () => findBestShiftForC2BTime(shifts, { stationId: value.stationId, pumpId: value.pumpId, txnTimeIso }),
+    [shifts, value.stationId, value.pumpId, txnTimeIso]
+  )
 
   const sortedAttendants = useMemo(() => {
     const assignedSet = new Set(
@@ -408,36 +461,36 @@ function StationPumpShiftAttendantPicker({
   const handleStationChange = (newStationId: number) => {
     const stPumps = pumps.filter((p) => p.station_id === newStationId && p.is_active !== false)
     const openStationShifts = shifts.filter((sh) => sh.station_id === newStationId && !sh.is_closed)
+    const bestMatched = findBestShiftForC2BTime(shifts, { stationId: newStationId, txnTimeIso })
     const preferredPump =
+      (bestMatched ? stPumps.find((p) => p.pump_id === bestMatched.pump_id) : undefined) ||
       stPumps.find((p) => openStationShifts.some((sh) => sh.pump_id === p.pump_id)) ||
       stPumps[0] ||
       pumps[0]
 
     const pumpId = preferredPump?.pump_id || 0
     const fuel = preferredPump?.fuel_type_id ? fuelMap.get(preferredPump.fuel_type_id) : undefined
-    const candidateShifts = shifts
-      .filter((sh) => sh.pump_id === pumpId || sh.station_id === newStationId)
-      .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))
-    const bestShift = candidateShifts[0]
+    const bestShift = findBestShiftForC2BTime(shifts, { stationId: newStationId, pumpId, txnTimeIso })
     const stationAtt = attendantAssignments.find((a) => a.station_id === newStationId && a.is_active !== false)
 
     onChange({
+      ...value,
       stationId: newStationId,
       pumpId,
       shiftOption: bestShift ? bestShift.pump_shift_id : "NEW_OPEN_SHIFT",
       attendantId: bestShift?.attendant_id || stationAtt?.attendant_id || value.attendantId || users[0]?.user_id || 1,
       fuelTypeId: preferredPump?.fuel_type_id ?? null,
       pricePerLiter: Number(fuel?.price_per_liter || 0) || value.pricePerLiter || 178.7,
+      saleTimeIso: bestShift?.is_closed
+        ? computeSaleTimeInsideShift(bestShift, txnTimeIso || value.saleTimeIso)
+        : value.saleTimeIso || txnTimeIso || undefined,
     })
   }
 
   const handlePumpChange = (newPumpId: number) => {
     const pump = pumps.find((p) => p.pump_id === newPumpId)
     const fuel = pump?.fuel_type_id ? fuelMap.get(pump.fuel_type_id) : undefined
-    const candidateShifts = shifts
-      .filter((sh) => sh.pump_id === newPumpId || sh.station_id === value.stationId)
-      .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))
-    const bestShift = candidateShifts.find((sh) => sh.pump_id === newPumpId) || candidateShifts[0]
+    const bestShift = findBestShiftForC2BTime(shifts, { stationId: value.stationId, pumpId: newPumpId, txnTimeIso })
 
     onChange({
       ...value,
@@ -446,6 +499,9 @@ function StationPumpShiftAttendantPicker({
       pricePerLiter: Number(fuel?.price_per_liter || value.pricePerLiter || 178.7),
       shiftOption: bestShift ? bestShift.pump_shift_id : "NEW_OPEN_SHIFT",
       attendantId: bestShift?.attendant_id || value.attendantId,
+      saleTimeIso: bestShift?.is_closed
+        ? computeSaleTimeInsideShift(bestShift, txnTimeIso || value.saleTimeIso)
+        : value.saleTimeIso || txnTimeIso || undefined,
     })
   }
 
@@ -456,10 +512,18 @@ function StationPumpShiftAttendantPicker({
     }
     const shiftIdNum = Number(rawVal)
     const matched = shifts.find((sh) => sh.pump_shift_id === shiftIdNum)
+    const matchedPump = matched ? pumpMap.get(matched.pump_id) : undefined
+    const matchedFuel = matchedPump?.fuel_type_id ? fuelMap.get(matchedPump.fuel_type_id) : undefined
     onChange({
       ...value,
+      pumpId: matched?.pump_id || value.pumpId,
+      fuelTypeId: matchedPump?.fuel_type_id ?? value.fuelTypeId,
+      pricePerLiter: Number(matchedFuel?.price_per_liter || value.pricePerLiter || 178.7),
       shiftOption: shiftIdNum,
       attendantId: matched?.attendant_id || value.attendantId,
+      saleTimeIso: matched?.is_closed
+        ? computeSaleTimeInsideShift(matched, txnTimeIso || value.saleTimeIso)
+        : value.saleTimeIso || txnTimeIso || undefined,
     })
   }
 
@@ -468,7 +532,9 @@ function StationPumpShiftAttendantPicker({
   const selectedFuel = selectedPump?.fuel_type_id ? fuelMap.get(selectedPump.fuel_type_id) : undefined
   const selectedShift =
     typeof value.shiftOption === "number" ? shifts.find((s) => s.pump_shift_id === value.shiftOption) : null
+  const isSelectedTempClosed = Boolean(selectedShift?.is_closed && isC2BShiftTempClosed(selectedShift.handover_notes))
   const callbackStName = stations.find((s) => s.station_id === defaultStationId)?.station_name
+  const currentSaleTimeLocal = toNairobiDateTimeLocalValue(value.saleTimeIso || txnTimeIso)
 
   return (
     <div className="space-y-3.5">
@@ -525,12 +591,49 @@ function StationPumpShiftAttendantPicker({
           </select>
         </div>
 
-        {/* 3. Pump Shift */}
-        <div>
-          <label className="block text-[11px] font-extrabold text-slate-700 mb-1 flex items-center gap-1.5">
-            <Gauge className="w-3.5 h-3.5 text-amber-600" />
-            3. Pump Shift
-          </label>
+        {/* 3. Pump Shift (Open, Temp Closed & Closed History) */}
+        <div className="sm:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+            <label className="text-[11px] font-extrabold text-slate-700 flex items-center gap-1.5">
+              <Gauge className="w-3.5 h-3.5 text-amber-600" />
+              3. Pump Shift (Live, Temp Reconcile &amp; Closed History)
+            </label>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "all", label: `All (${baseStationShifts.length})` },
+                  { id: "closed", label: `Closed (${closedShiftCount})` },
+                  { id: "open", label: `Live (${openShiftCount})` },
+                  { id: "same_date", label: "Same Date" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setShiftScope(tab.id)}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border transition ${
+                    shiftScope === tab.id
+                      ? "bg-slate-900 text-white border-slate-900"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowAllStationPumpsShifts((v) => !v)}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border transition ${
+                  showAllStationPumpsShifts
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-white text-blue-700 border-blue-200 hover:bg-blue-50"
+                }`}
+              >
+                {showAllStationPumpsShifts ? "All Station Pumps ✓" : "Include All Pumps"}
+              </button>
+            </div>
+          </div>
+
           <select
             value={String(value.shiftOption)}
             onChange={(e) => handleShiftChange(e.target.value)}
@@ -539,15 +642,37 @@ function StationPumpShiftAttendantPicker({
           >
             {pumpShifts.map((sh) => {
               const attName = userMap.get(sh.attendant_id)?.full_name || `Staff #${sh.attendant_id}`
-              const dtLabel = sh.opening_time ? new Date(sh.opening_time).toLocaleDateString("en-KE", { month: "short", day: "numeric" }) : ""
+              const pName = showAllStationPumpsShifts ? pumpMap.get(sh.pump_id)?.pump_name : undefined
+              const isMatch = doesTimeOverlapShift(txnTimeIso, sh, 45)
+              const lbl = formatC2BShiftOptionLabel(sh, attName, pName)
               return (
                 <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
-                  {!sh.is_closed ? "[LIVE OPEN]" : "[CLOSED]"} Shift #{sh.pump_shift_id} · {attName} ({dtLabel})
+                  {isMatch ? `★ MATCH · ${lbl}` : lbl}
                 </option>
               )
             })}
             <option value="NEW_OPEN_SHIFT">+ Auto-Open New Shift for Attendant</option>
           </select>
+
+          {timeMatchedShift && value.shiftOption !== timeMatchedShift.pump_shift_id && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[10.5px]">
+              <span className="font-bold text-amber-900">
+                Matched by M-Pesa Timestamp:{" "}
+                <strong>
+                  Shift #{timeMatchedShift.pump_shift_id} (
+                  {userMap.get(timeMatchedShift.attendant_id)?.full_name || "Attendant"} ·{" "}
+                  {timeMatchedShift.is_closed ? "CLOSED" : "LIVE"})
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleShiftChange(String(timeMatchedShift.pump_shift_id))}
+                className="px-2 py-0.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[10px]"
+              >
+                Use Shift #{timeMatchedShift.pump_shift_id}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* 4. Pump Attendant */}
@@ -569,6 +694,46 @@ function StationPumpShiftAttendantPicker({
               </option>
             ))}
           </select>
+        </div>
+
+        {/* 5. Recorded Sale Date & Time (EAT) */}
+        <div>
+          <div className="flex items-center justify-between gap-1 mb-1">
+            <label className="text-[11px] font-extrabold text-slate-700 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-sky-600" />
+              5. Sale Date &amp; Time (EAT)
+            </label>
+            <div className="flex items-center gap-1">
+              {txnTimeIso && (
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...value, saleTimeIso: new Date(txnTimeIso).toISOString() })}
+                  className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[9.5px] font-extrabold"
+                  title="Stamp exact M-Pesa transaction timestamp"
+                >
+                  = M-Pesa Time
+                </button>
+              )}
+              {selectedShift && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({ ...value, saleTimeIso: computeSaleTimeInsideShift(selectedShift, txnTimeIso) })
+                  }
+                  className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[9.5px] font-extrabold"
+                  title="Place sale timestamp cleanly inside selected shift window"
+                >
+                  = Shift Window
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            type="datetime-local"
+            value={currentSaleTimeLocal}
+            onChange={(e) => onChange({ ...value, saleTimeIso: fromNairobiDateTimeLocalValue(e.target.value) })}
+            className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-[#f8fbff] text-xs font-bold font-mono text-slate-900 outline-none focus:bg-white focus:border-sky-600"
+          />
         </div>
       </div>
 
@@ -599,7 +764,11 @@ function StationPumpShiftAttendantPicker({
             {nextReceiptPreview} · M-PESA
           </p>
           {selectedShift?.is_closed && (
-            <p className="text-[9.5px] font-bold text-amber-700">+ Updates closed shift M-Pesa total</p>
+            <p className="text-[9.5px] font-bold text-amber-700">
+              {isSelectedTempClosed
+                ? "+ Adds directly onto Temp-Closed Reconciliation shift"
+                : "+ Updates Closed Shift M-Pesa, Sales & Liters totals"}
+            </p>
           )}
         </div>
       </div>
@@ -700,27 +869,35 @@ export function C2BInspectorModal({
     return m
   }, [users])
 
+  const txnTimeIso = txn?.raw.transaction_time || txn?.eventIso || null
+
   const buildInitialPayload = useMemo((): CreateSaleLinkPayload => {
     const targetStationId =
       relinkHint?.stationId || txn?.stationId || txn?.raw.station_id || stations[0]?.station_id || 1
     const stPumps = pumps.filter((p) => p.station_id === targetStationId && p.is_active !== false)
+    const timeMatched = findBestShiftForC2BTime(shifts, {
+      stationId: targetStationId,
+      pumpId: relinkHint?.pumpId || undefined,
+      txnTimeIso,
+    })
     const openShifts = shifts.filter((sh) => sh.station_id === targetStationId && !sh.is_closed)
     const defaultPump =
       (relinkHint?.pumpId ? pumps.find((p) => p.pump_id === relinkHint.pumpId) : undefined) ||
+      (timeMatched ? stPumps.find((p) => p.pump_id === timeMatched.pump_id) : undefined) ||
       stPumps.find((p) => openShifts.some((sh) => sh.pump_id === p.pump_id)) ||
       stPumps[0] ||
       pumps[0]
     const pumpId = defaultPump?.pump_id || 0
     const fuel = fuelTypes.find((f) => f.fuel_type_id === defaultPump?.fuel_type_id)
-    const candidateShifts = shifts
-      .filter((sh) => sh.pump_id === pumpId || sh.station_id === targetStationId)
-      .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))
     const bestShift =
       (relinkHint?.shiftId ? shifts.find((sh) => sh.pump_shift_id === relinkHint.shiftId) : undefined) ||
-      candidateShifts[0]
+      findBestShiftForC2BTime(shifts, { stationId: targetStationId, pumpId, txnTimeIso })
     const stAtt = attendantAssignments.find((a) => a.station_id === targetStationId && a.is_active !== false)
     const firstLub = lubricants.find((l) => l.is_active !== false) || lubricants[0]
     const firstGas = gases.find((g) => g.is_active !== false) || gases[0]
+    const defaultSaleTimeIso = bestShift?.is_closed
+      ? computeSaleTimeInsideShift(bestShift, txnTimeIso)
+      : txnTimeIso || new Date().toISOString()
 
     return {
       category: "fuel",
@@ -739,8 +916,9 @@ export function C2BInspectorModal({
       gasId: firstGas?.gas_id ?? null,
       quantity: 1,
       unitPrice: Number(firstLub?.selling_price || firstGas?.selling_price || 0),
+      saleTimeIso: defaultSaleTimeIso,
     }
-  }, [txn, relinkHint, stations, pumps, fuelTypes, lubricants, gases, shifts, users, attendantAssignments])
+  }, [txn, txnTimeIso, relinkHint, stations, pumps, fuelTypes, lubricants, gases, shifts, users, attendantAssignments])
 
   const targetToAllocateKes = txn
     ? txn.isPartialSplit && txn.remainingKes > 0.05
@@ -754,9 +932,11 @@ export function C2BInspectorModal({
     const pool = stPumps.length > 0 ? stPumps : pumps.filter((p) => p.is_active !== false)
     const chosenPump = pool[(seqIdx - 1) % Math.max(1, pool.length)]
     const fuel = chosenPump?.fuel_type_id ? fuelMap.get(chosenPump.fuel_type_id) : undefined
-    const sh = shifts
-      .filter((s) => (chosenPump ? s.pump_id === chosenPump.pump_id : s.station_id === stId))
-      .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
+    const sh = findBestShiftForC2BTime(shifts, {
+      stationId: stId,
+      pumpId: chosenPump?.pump_id,
+      txnTimeIso,
+    })
     const firstLub = lubricants.find((l) => l.is_active !== false && l.stock_quantity > 0) || lubricants[0]
     const firstGas = gases.find((g) => g.is_active !== false && g.stock_quantity > 0) || gases[0]
     const retailUnitPrice =
@@ -784,6 +964,9 @@ export function C2BInspectorModal({
       quantity: 1,
       unitPrice: retailUnitPrice,
       amountKes: amtKes > 0 ? amtKes : retailUnitPrice,
+      saleTimeIso: sh?.is_closed
+        ? computeSaleTimeInsideShift(sh, txnTimeIso)
+        : txnTimeIso || buildInitialPayload.saleTimeIso,
     }
   }
 
@@ -1402,6 +1585,7 @@ export function C2BInspectorModal({
                   <StationPumpShiftAttendantPicker
                     amountKes={targetToAllocateKes}
                     defaultStationId={txn.raw.station_id}
+                    txnTimeIso={txnTimeIso}
                     stations={stations}
                     pumps={pumps}
                     fuelTypes={fuelTypes}
@@ -1478,6 +1662,19 @@ export function C2BInspectorModal({
                         ))}
                       </select>
                     </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                        Sale Date &amp; Time (EAT)
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={toNairobiDateTimeLocalValue(formPayload.saleTimeIso || txnTimeIso)}
+                        onChange={(e) =>
+                          setFormPayload({ ...formPayload, saleTimeIso: fromNairobiDateTimeLocalValue(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-bold font-mono"
+                      />
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200">
@@ -1545,6 +1742,19 @@ export function C2BInspectorModal({
                         ))}
                       </select>
                     </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                        Sale Date &amp; Time (EAT)
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={toNairobiDateTimeLocalValue(formPayload.saleTimeIso || txnTimeIso)}
+                        onChange={(e) =>
+                          setFormPayload({ ...formPayload, saleTimeIso: fromNairobiDateTimeLocalValue(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs font-bold font-mono"
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -1567,17 +1777,32 @@ export function C2BInspectorModal({
                   <span className="font-bold text-blue-900">
                     All split sales share M-Pesa Code <strong className="font-mono">{txn.receipt}</strong> across Fuel, Lubes, LPG Gases &amp; Attendants
                   </span>
-                  <span
-                    className={`font-mono font-black px-2.5 py-0.5 rounded-full ${
-                      Math.abs(splitRemaining) < 0.05
-                        ? "bg-emerald-600 text-white"
-                        : "bg-amber-100 text-amber-800 border border-amber-300"
-                    }`}
-                  >
-                    {Math.abs(splitRemaining) < 0.05
-                      ? `✓ Balanced ${formatCurrency(targetToAllocateKes)}`
-                      : `Remaining: ${formatCurrency(splitRemaining)}`}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1.5 bg-white border border-blue-200 rounded-lg px-2 py-1">
+                      <Clock className="w-3 h-3 text-blue-600" />
+                      <input
+                        type="datetime-local"
+                        value={toNairobiDateTimeLocalValue(splitRows[0]?.saleTimeIso || txnTimeIso)}
+                        onChange={(e) => {
+                          const iso = fromNairobiDateTimeLocalValue(e.target.value)
+                          setSplitRows((prev) => prev.map((r) => ({ ...r, saleTimeIso: iso })))
+                        }}
+                        className="text-[11px] font-mono font-bold text-slate-800 outline-none bg-transparent"
+                        title="Apply recorded date & time (EAT) across all split lines"
+                      />
+                    </div>
+                    <span
+                      className={`font-mono font-black px-2.5 py-0.5 rounded-full ${
+                        Math.abs(splitRemaining) < 0.05
+                          ? "bg-emerald-600 text-white"
+                          : "bg-amber-100 text-amber-800 border border-amber-300"
+                      }`}
+                    >
+                      {Math.abs(splitRemaining) < 0.05
+                        ? `✓ Balanced ${formatCurrency(targetToAllocateKes)}`
+                        : `Remaining: ${formatCurrency(splitRemaining)}`}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
@@ -1696,11 +1921,11 @@ export function C2BInspectorModal({
                                 }
                                 className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-[#f8fbff] text-xs font-bold outline-none"
                               >
-                                {pumpShifts.slice(0, 12).map((sh) => {
+                                {pumpShifts.slice(0, 40).map((sh) => {
                                   const attN = userMap.get(sh.attendant_id)?.full_name || `#${sh.attendant_id}`
                                   return (
                                     <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
-                                      #{sh.pump_shift_id} · {attN} {!sh.is_closed ? "(LIVE)" : "(Closed)"}
+                                      {formatC2BShiftOptionLabel(sh, attN)}
                                     </option>
                                   )
                                 })}
@@ -2016,15 +2241,26 @@ export function C2BBulkLinkModal({
   onBulkCreateAndLink: (txns: EnrichedC2BTransaction[], payload: CreateSaleLinkPayload) => Promise<void>
   onClose: () => void
 }) {
+  const bulkTxnTimeIso = txns[0]?.raw.transaction_time || txns[0]?.eventIso || null
   const firstStation = txns[0]?.stationId || txns[0]?.raw.station_id || stations[0]?.station_id || 1
   const openShifts = shifts.filter((s) => s.station_id === firstStation && !s.is_closed)
   const stPumps = pumps.filter((p) => p.station_id === firstStation && p.is_active !== false)
+  const bestBulkShift = findBestShiftForC2BTime(shifts, {
+    stationId: firstStation,
+    txnTimeIso: bulkTxnTimeIso,
+  })
   const defaultPump =
-    stPumps.find((p) => openShifts.some((sh) => sh.pump_id === p.pump_id)) || stPumps[0] || pumps[0]
+    (bestBulkShift ? stPumps.find((p) => p.pump_id === bestBulkShift.pump_id) : undefined) ||
+    stPumps.find((p) => openShifts.some((sh) => sh.pump_id === p.pump_id)) ||
+    stPumps[0] ||
+    pumps[0]
   const defaultFuel = fuelTypes.find((f) => f.fuel_type_id === defaultPump?.fuel_type_id)
-  const bestShift = shifts
-    .filter((s) => s.pump_id === defaultPump?.pump_id || s.station_id === firstStation)
-    .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
+  const bestShift =
+    findBestShiftForC2BTime(shifts, {
+      stationId: firstStation,
+      pumpId: defaultPump?.pump_id,
+      txnTimeIso: bulkTxnTimeIso,
+    }) || bestBulkShift
 
   const [payload, setPayload] = useState<CreateSaleLinkPayload>({
     stationId: firstStation,
@@ -2037,6 +2273,9 @@ export function C2BBulkLinkModal({
       1,
     fuelTypeId: defaultPump?.fuel_type_id ?? null,
     pricePerLiter: Number(defaultFuel?.price_per_liter || 178.7),
+    saleTimeIso: bestShift?.is_closed
+      ? computeSaleTimeInsideShift(bestShift, bulkTxnTimeIso)
+      : bulkTxnTimeIso || new Date().toISOString(),
   })
   const [submitting, setSubmitting] = useState(false)
 
@@ -2091,6 +2330,7 @@ export function C2BBulkLinkModal({
         <StationPumpShiftAttendantPicker
           amountKes={totalKes}
           defaultStationId={txns[0]?.raw.station_id || null}
+          txnTimeIso={bulkTxnTimeIso}
           stations={stations}
           pumps={pumps}
           fuelTypes={fuelTypes}

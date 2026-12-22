@@ -1156,13 +1156,13 @@ export function ShiftMassiveDataGrid({
               <thead>
                 <tr className="bg-gradient-to-r from-[#ecfdf5] via-white to-[#eff6ff] border-b-2 border-slate-200 text-[10.5px] font-black uppercase text-slate-700">
                   <th className="py-2.5 px-3 text-left">Pump / Dispenser</th>
-                  <th className="py-2.5 px-3 text-left">Fuel &amp; Rate</th>
+                  <th className="py-2.5 px-3 text-left">Fuel (Cost / Sell)</th>
                   <th className="py-2.5 px-3 text-right">Nozzle A (Vol / Val)</th>
                   <th className="py-2.5 px-3 text-right">Nozzle B (Vol / Val)</th>
-                  <th className="py-2.5 px-3 text-right">Meter Balance Sum</th>
-                  <th className="py-2.5 px-3 text-right">Total Volume (L)</th>
-                  <th className="py-2.5 px-3 text-right">Total Value (KES)</th>
-                  <th className="py-2.5 px-3 text-right">Net Var (L / KES)</th>
+                  <th className="py-2.5 px-3 text-right">Meter Balance</th>
+                  <th className="py-2.5 px-3 text-right">Total Liters (L)</th>
+                  <th className="py-2.5 px-3 text-right">Cost Value (KES)</th>
+                  <th className="py-2.5 px-3 text-right">Sales Value (KES)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1192,7 +1192,9 @@ export function ShiftMassiveDataGrid({
                       >
                         {p.fuelName}
                       </span>
-                      <p className="text-[10px] font-mono text-slate-500 mt-0.5">{formatExactPrice(p.exactFuelPrice)}/L</p>
+                      <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                        {p.exactCostPerLiter > 0 ? `C:${formatExactPrice(p.exactCostPerLiter)} · ` : ""}S:{formatExactPrice(p.exactFuelPrice)}/L
+                      </p>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
                       <p className="font-bold text-[#1e3a8a]">
@@ -1214,14 +1216,14 @@ export function ShiftMassiveDataGrid({
                         {p.totalDispensedLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                       </span>
                     </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold text-blue-800 whitespace-nowrap">
+                      {p.totalCostKes > 0 ? formatCurrency(p.totalCostKes) : "—"}
+                    </td>
                     <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800 whitespace-nowrap">
                       {formatCurrency(p.totalSalesKes)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                      <span className={`font-black ${Math.abs(p.netVarianceLiters) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
-                        {p.netVarianceLiters >= 0 ? "+" : ""}{p.netVarianceLiters.toFixed(1)} L
-                      </span>
-                      <p className="text-[9.5px] text-slate-500">{formatExactPrice(p.netVarianceKes, { signed: true })}</p>
+                      {p.totalProfitKes > 0 && (
+                        <p className="text-[9.5px] text-indigo-700 font-bold">+{formatCurrency(p.totalProfitKes)}</p>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1229,7 +1231,7 @@ export function ShiftMassiveDataGrid({
               <tfoot>
                 <tr className="border-t-2 border-slate-300 bg-gradient-to-r from-slate-100 via-emerald-50/70 to-blue-50/70 font-black font-mono text-xs text-slate-900">
                   <td colSpan={2} className="py-3 px-3 text-right uppercase text-[10.5px] text-slate-700">
-                    Pumps Grand Total ({grandTotals.pumpCount} Pumps):
+                    Pumps Grand Final Total ({grandTotals.pumpCount} Pumps):
                   </td>
                   <td className="py-3 px-3 text-right text-[#1e3a8a]">
                     {grandTotals.nozzleAVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
@@ -1245,12 +1247,14 @@ export function ShiftMassiveDataGrid({
                   <td className="py-3 px-3 text-right text-blue-800">
                     {grandTotals.totalPumpVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                   </td>
+                  <td className="py-3 px-3 text-right text-blue-800">
+                    {grandTotals.totalPumpCostValueKes > 0 ? formatCurrency(grandTotals.totalPumpCostValueKes) : "—"}
+                  </td>
                   <td className="py-3 px-3 text-right text-emerald-800">
                     {formatCurrency(grandTotals.totalPumpValueKes)}
-                  </td>
-                  <td className={`py-3 px-3 text-right ${Math.abs(grandTotals.netTankVarianceLiters) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
-                    {grandTotals.netTankVarianceLiters >= 0 ? "+" : ""}{grandTotals.netTankVarianceLiters.toFixed(1)} L
-                    <div className="text-[9.5px]">{formatExactPrice(grandTotals.netTankVarianceKes, { signed: true })}</div>
+                    {grandTotals.totalPumpProfitKes > 0 && (
+                      <div className="text-[9.5px] text-indigo-700">+{formatCurrency(grandTotals.totalPumpProfitKes)}</div>
+                    )}
                   </td>
                 </tr>
               </tfoot>

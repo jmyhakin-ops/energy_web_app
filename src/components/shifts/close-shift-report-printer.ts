@@ -6,6 +6,7 @@ import {
   parseClosingAuditNotes,
   parseShiftSummaryNotes,
   parseShiftDraftNotes,
+  isShiftTempClosed,
   stripOpeningAuditTag,
   resolvePumpDualNozzles,
   type AttendantShiftSummaryRecord,
@@ -1685,7 +1686,7 @@ export async function printShiftAuditFromRecord(
 
   return openPrintableCloseShiftReport({
     pumpShiftId: shift.pump_shift_id,
-    isClosed: shift.is_closed,
+    isClosed: shift.is_closed && !isShiftTempClosed(shift.handover_notes),
     stationName: shift.station?.station_name || "Station",
     stationCode: shift.station?.station_code,
     pumpName: resolvedSummary ? `${resolvedSummary.nozzles.length} Nozzle(s)` : shift.pump?.pump_name || "Pump",

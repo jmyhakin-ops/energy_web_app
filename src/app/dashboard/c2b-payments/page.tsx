@@ -339,10 +339,10 @@ export default function C2BPaymentsPage() {
           supabase
             .from("pump_shifts")
             .select(
-              "pump_shift_id, pump_id, station_id, attendant_id, shift_id, is_closed, opening_time, closing_time, mpesa_sales, total_sales, total_liters"
+              "pump_shift_id, pump_id, station_id, attendant_id, shift_id, is_closed, opening_time, closing_time, mpesa_sales, total_sales, total_liters, handover_notes"
             )
             .order("opening_time", { ascending: false })
-            .limit(800),
+            .limit(1500),
           supabase
             .from("attendant_stations")
             .select("attendant_id, station_id, station_role, is_active")
@@ -628,6 +628,15 @@ export default function C2BPaymentsPage() {
   )
 
   // ===== SHARED APK-EXACT DATABASE SAVE: INSERT POS SALE ROW & MARK C2B LINKED =====
+  const resolveSaleTimestampIso = (explicitIso?: string | null, txnFallbackIso?: string | null): string => {
+    const candidate = explicitIso || txnFallbackIso
+    if (candidate) {
+      const parsed = new Date(candidate)
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString()
+    }
+    return new Date().toISOString()
+  }
+
   const insertPosSaleRow = async (
     txn: EnrichedC2BTransaction,
     payload: CreateSaleLinkPayload,
@@ -638,7 +647,7 @@ export default function C2BPaymentsPage() {
   ): Promise<{ saleId: number; saleIdNo: string; usedReceiptNum: number }> => {
     if (!supabase) throw new Error("Database not configured")
 
-    const nowIso = new Date().toISOString()
+    const recordedSaleIso = resolveSaleTimestampIso(payload.saleTimeIso, txn.raw.transaction_time || txn.eventIso)
     const litersSold = payload.pricePerLiter > 0 ? amountKes / payload.pricePerLiter : 0
     const customerMobile = (txn.rawPhone || txn.phoneDisplay || "C2B").slice(0, 20)
 
@@ -665,7 +674,8 @@ export default function C2BPaymentsPage() {
           price_per_liter: payload.pricePerLiter,
           total_amount: amountKes,
           payment_method: "mpesa",
-          sale_time: nowIso,
+          sale_time: recordedSaleIso,
+          created_at: recordedSaleIso,
           mpesa_receipt_number: txn.receipt.slice(0, 20),
         })
         .select("sale_id, sale_id_no")
@@ -815,6 +825,7 @@ export default function C2BPaymentsPage() {
       lubricantId?: number | null
       quantity?: number
       unitPrice?: number
+      saleTimeIso?: string
     },
     amountKes: number
   ): Promise<{ saleId: number; saleIdNo: string; itemLabel: string }> => {
@@ -838,6 +849,7 @@ export default function C2BPaymentsPage() {
 
     const unitPrice = Number(liveLub.selling_price || payload.unitPrice || amountKes / qty)
     const nowIso = new Date().toISOString()
+    const recordedSaleIso = resolveSaleTimestampIso(payload.saleTimeIso, txn.raw.transaction_time || txn.eventIso)
 
     const { data: inserted, error: insertErr } = await supabase
       .from("lubricant_sales")
@@ -850,7 +862,8 @@ export default function C2BPaymentsPage() {
         total_amount: amountKes,
         payment_method: "mpesa",
         mpesa_receipt: txn.receipt.slice(0, 60),
-        sale_time: nowIso,
+        sale_time: recordedSaleIso,
+        created_at: recordedSaleIso,
       })
       .select("sale_id")
       .single()
@@ -880,6 +893,7 @@ export default function C2BPaymentsPage() {
       gasId?: number | null
       quantity?: number
       unitPrice?: number
+      saleTimeIso?: string
     },
     amountKes: number
   ): Promise<{ saleId: number; saleIdNo: string; itemLabel: string }> => {
@@ -903,6 +917,7 @@ export default function C2BPaymentsPage() {
 
     const unitPrice = Number(liveGas.selling_price || payload.unitPrice || amountKes / qty)
     const nowIso = new Date().toISOString()
+    const recordedSaleIso = resolveSaleTimestampIso(payload.saleTimeIso, txn.raw.transaction_time || txn.eventIso)
 
     const { data: inserted, error: insertErr } = await supabase
       .from("gas_sales")
@@ -915,7 +930,8 @@ export default function C2BPaymentsPage() {
         total_amount: amountKes,
         payment_method: "mpesa",
         mpesa_receipt: txn.receipt.slice(0, 60),
-        sale_time: nowIso,
+        sale_time: recordedSaleIso,
+        created_at: recordedSaleIso,
       })
       .select("sale_id")
       .single()
@@ -1962,9 +1978,10 @@ export default function C2BPaymentsPage() {
                   const pumpName = pumps.find((p) => p.pump_id === sh.pump_id)?.pump_name || `Pump #${sh.pump_id}`
                   const shiftType = sh.shift_id === 5 ? "Night" : sh.shift_id === 4 ? "Day" : "Shift"
                   const dt = sh.opening_time ? toNairobiDateKey(sh.opening_time) : ""
+                  const isTemp = sh.is_closed && sh.handover_notes?.includes("[TEMP_CLOSED]")
                   return (
                     <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
-                      {sh.is_closed ? "[Closed]" : "[Live]"} #{sh.pump_shift_id} · {attName} · {pumpName} · {shiftType} ({dt})
+                      {!sh.is_closed ? "[Live]" : isTemp ? "[Temp Recon]" : "[Closed]"} #{sh.pump_shift_id} · {attName} · {pumpName} · {shiftType} ({dt})
                     </option>
                   )
                 })}

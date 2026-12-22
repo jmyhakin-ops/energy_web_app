@@ -43,6 +43,7 @@ import {
   Clock,
   AlertTriangle,
   Save,
+  Unlock,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
@@ -61,10 +62,13 @@ import {
   computeStartShiftBaseline,
   serializeOpeningAuditNotes,
   mergeClosingHandoverNotes,
+  mergeDraftHandoverNotes,
   parseOpeningAuditNotes,
   parseClosingAuditNotes,
   parseShiftSummaryNotes,
   parseShiftDraftNotes,
+  parseTempClosedNotes,
+  isShiftTempClosed,
   stripOpeningAuditTag,
   resolvePumpDualNozzles,
   sumPlusExpression,
@@ -72,6 +76,7 @@ import {
   ComputedStartShiftBaseline,
   type AttendantShiftSummaryRecord,
   type ShiftDraftRecord,
+  type TempClosedRecord,
   type NozzleSummaryLine,
   type NozzleOpeningReading,
   type NozzleClosingReading,
@@ -1285,6 +1290,7 @@ export function EndShiftModal({
   onSave,
   onSaveBatch,
   onDraftSaved,
+  onReopenShift,
   onClose,
 }: {
   shift: PumpShift
@@ -1292,21 +1298,38 @@ export function EndShiftModal({
   onSave: (data: Record<string, unknown>) => Promise<void>
   onSaveBatch?: (items: ShiftBatchCloseItem[]) => Promise<void>
   onDraftSaved?: (updatedShifts: Array<{ pump_shift_id: number; handover_notes: string }>) => void
+  onReopenShift?: (shiftIds: number[]) => Promise<void>
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(false)
   const [savingDraft, setSavingDraft] = useState(false)
+  const [savingTempClose, setSavingTempClose] = useState(false)
+  const [reopening, setReopening] = useState(false)
   const [loadingTelemetry, setLoadingTelemetry] = useState(true)
+  const [reconcileSyncBadge, setReconcileSyncBadge] = useState<string | null>(null)
 
-  // Candidate open shifts for this same attendant & station
+  const tempClosedInfo = useMemo(() => parseTempClosedNotes(shift.handover_notes), [shift.handover_notes])
+  const isTempClosedMode = Boolean(shift.is_closed && tempClosedInfo)
+
+  // Candidate open OR matching temp-closed sibling shifts for this same attendant & station
   const [discoveredSiblings, setDiscoveredSiblings] = useState<PumpShift[]>(() => {
-    const provided = (allShifts || []).filter(
-      (s) =>
-        !s.is_closed &&
-        s.attendant_id === shift.attendant_id &&
-        s.station_id === shift.station_id &&
-        s.shift_id === shift.shift_id
-    )
+    const shiftDraftMeta = parseShiftDraftNotes(shift.handover_notes)
+    const draftIdSet = new Set(shiftDraftMeta?.pumpShiftIds || [])
+    const targetOpenMs = new Date(shift.opening_time).getTime()
+    const isThisTemp = shift.is_closed && isShiftTempClosed(shift.handover_notes)
+
+    const provided = (allShifts || []).filter((s) => {
+      if (s.attendant_id !== shift.attendant_id || s.station_id !== shift.station_id || s.shift_id !== shift.shift_id) {
+        return false
+      }
+      if (!isThisTemp) return !s.is_closed
+      if (draftIdSet.has(s.pump_shift_id)) return true
+      if (s.is_closed && isShiftTempClosed(s.handover_notes)) {
+        const sMs = new Date(s.opening_time).getTime()
+        return Number.isFinite(targetOpenMs) && Number.isFinite(sMs) && Math.abs(sMs - targetOpenMs) < 3600_000
+      }
+      return false
+    })
     if (provided.some((s) => s.pump_shift_id === shift.pump_shift_id)) {
       return provided
     }
@@ -1465,12 +1488,12 @@ export function EndShiftModal({
 
   const openAudit = useMemo(() => parseOpeningAuditNotes(shift.handover_notes), [shift.handover_notes])
 
-  // Discover open sibling shifts if caller didn't pass `allShifts`
+  // Discover open OR temp-closed sibling shifts if caller didn't pass `allShifts`
   useEffect(() => {
     let mounted = true
     const loadSiblingsIfNeeded = async () => {
       if (!supabase || (allShifts && allShifts.length > 0)) return
-      const { data } = await supabase
+      let query = supabase
         .from("pump_shifts")
         .select(
           "*, pump:pumps(pump_name, fuel_type_id, fuel_type:fuel_types(fuel_type_id, fuel_name, color_code, price_per_liter)), shift:shifts(*), attendant:users_new(full_name), station:stations(station_name, station_code)"
@@ -1478,9 +1501,21 @@ export function EndShiftModal({
         .eq("attendant_id", shift.attendant_id)
         .eq("station_id", shift.station_id)
         .eq("shift_id", shift.shift_id)
-        .eq("is_closed", false)
+      if (!isTempClosedMode) {
+        query = query.eq("is_closed", false)
+      } else {
+        query = query.eq("is_closed", true)
+      }
+      const { data } = await query
       if (!mounted || !data || data.length === 0) return
-      const list = data as PumpShift[]
+      const targetOpenMs = new Date(shift.opening_time).getTime()
+      const list = (data as PumpShift[]).filter((s) => {
+        if (!isTempClosedMode) return !s.is_closed
+        if (!isShiftTempClosed(s.handover_notes)) return false
+        const sMs = new Date(s.opening_time).getTime()
+        return Number.isFinite(targetOpenMs) && Number.isFinite(sMs) && Math.abs(sMs - targetOpenMs) < 3600_000
+      })
+      if (list.length === 0) return
       setDiscoveredSiblings(list)
       setSelectedShiftIds(list.map((s) => s.pump_shift_id))
       setNozzleDrafts((prev) => {
@@ -1493,7 +1528,7 @@ export function EndShiftModal({
     return () => {
       mounted = false
     }
-  }, [allShifts, shift.attendant_id, shift.station_id, shift.shift_id])
+  }, [allShifts, shift.attendant_id, shift.station_id, shift.shift_id, shift.opening_time, isTempClosedMode])
 
   const loadShiftTelemetry = React.useCallback(
     async (forceReseed = false) => {
@@ -1852,9 +1887,72 @@ export function EndShiftModal({
           setTelemetrySeeded(true)
           if (forceReseed) {
             setRestoredFromDraft(false)
+            setReconcileSyncBadge("Full live DB sync completed")
             toast.success("Synced From DB", "All nozzle meters, Lubes, Gases & Payment channels refreshed from live POS")
           }
         } else if (!telemetrySeeded && restoredFromDraft) {
+          // When reopening a TEMP_CLOSED shift for reconciliation, auto-pull any newly linked C2B/M-Pesa, Invoices, Lubes, Gases or Expenses!
+          if (isTempClosedMode) {
+            const freshMpesa = Number((totalMpesaFuel + lubesMpesa + gasesMpesa).toFixed(2))
+            const freshInvoices = totalCreditAll
+            const freshVisa = Number((totalVisaFuel + lubesVisa + gasesVisa).toFixed(2))
+            const freshExp = Number(attExpTotal.toFixed(2))
+            const updates: string[] = []
+
+            setMpesaText((prev) => {
+              const cur = parseFloat(prev) || 0
+              if (freshMpesa > cur + 0.01) {
+                updates.push(`+${formatCurrency(freshMpesa - cur)} M-Pesa`)
+                return String(freshMpesa)
+              }
+              return prev
+            })
+            setInvoicesText((prev) => {
+              const cur = parseFloat(prev) || 0
+              if (freshInvoices > cur + 0.01) {
+                updates.push(`+${formatCurrency(freshInvoices - cur)} Credit`)
+                return String(freshInvoices)
+              }
+              return prev
+            })
+            setVisaTotalText((prev) => {
+              const cur = parseFloat(prev) || 0
+              if (freshVisa > cur + 0.01) {
+                updates.push(`+${formatCurrency(freshVisa - cur)} Visa`)
+                return String(freshVisa)
+              }
+              return prev
+            })
+            if (freshExp > 0) {
+              setExpensesTotalText((prev) => {
+                const cur = parseFloat(prev) || 0
+                if (freshExp > cur + 0.01) {
+                  updates.push(`+${formatCurrency(freshExp - cur)} OpEx`)
+                  return String(freshExp)
+                }
+                return prev
+              })
+            }
+            if (dbLubes.length > 0) {
+              setLubesLines((prev) => {
+                const missing = dbLubes.filter((d) => !prev.some((p) => p.id === d.id))
+                if (missing.length > 0) updates.push(`+${missing.length} Lube(s)`)
+                return missing.length > 0 ? [...prev, ...missing] : prev
+              })
+            }
+            if (dbGases.length > 0) {
+              setGasesLines((prev) => {
+                const missing = dbGases.filter((d) => !prev.some((p) => p.id === d.id))
+                if (missing.length > 0) updates.push(`+${missing.length} Gas(es)`)
+                return missing.length > 0 ? [...prev, ...missing] : prev
+              })
+            }
+            if (updates.length > 0) {
+              const msg = `Synced new reconciled DB records: ${updates.join(" · ")}`
+              setReconcileSyncBadge(msg)
+              toast.info("Reconciliation Sync", msg)
+            }
+          }
           setTelemetrySeeded(true)
         }
       } catch (err) {
@@ -1863,7 +1961,7 @@ export function EndShiftModal({
         setLoadingTelemetry(false)
       }
     },
-    [discoveredSiblings, shift, telemetrySeeded, restoredFromDraft]
+    [discoveredSiblings, shift, telemetrySeeded, restoredFromDraft, isTempClosedMode]
   )
 
   useEffect(() => {
@@ -2348,8 +2446,7 @@ export function EndShiftModal({
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const executeCloseShift = async (closeMode: "temp_close" | "final_close") => {
     for (const nz of nozzleLines) {
       if (nz.stopMeter < nz.startMeter) {
         toast.error(
@@ -2359,14 +2456,61 @@ export function EndShiftModal({
         return
       }
     }
-    if (!showConfirm) {
+
+    if (closeMode === "final_close" && !showConfirm) {
       setShowConfirm(true)
       return
     }
-    setLoading(true)
+
+    const isTemp = closeMode === "temp_close"
+    if (isTemp) setSavingTempClose(true)
+    else setLoading(true)
+
     try {
       const closingIso = new Date().toISOString()
       const summaryRecord = buildAttendantSummaryRecord(closingIso)
+      const draftRecord: ShiftDraftRecord = {
+        version: 1,
+        savedAt: closingIso,
+        savedBy: checkedByText.trim() || shift.attendant?.full_name || "Supervisor",
+        pumpShiftIds: discoveredSiblings.map((s) => s.pump_shift_id),
+        selectedShiftIds,
+        nozzleDrafts,
+        lubesLines,
+        gasesLines,
+        rttLitersText,
+        rttPriceText,
+        rttTankReturnLiters,
+        closingDipText,
+        closingFloatText,
+        invoicesText,
+        mpesaText,
+        visaDetailText,
+        visaTotalText,
+        expensesDetailText,
+        expensesTotalText,
+        cashCoinsText,
+        cashNotesText,
+        timeOutText,
+        checkedByText,
+        remarks: handoverNotes,
+        totalAutoLiters,
+        totalManualLiters: combinedFuelLiters,
+        meterVarianceLiters: totalMeterVarianceLiters,
+        meterVarianceKes: totalMeterVarianceKes,
+        expectedTotalSales,
+        actualTotalSales,
+        cashVariance: variance,
+      }
+      const tempRecord: TempClosedRecord | null = isTemp
+        ? {
+            version: 1,
+            status: "TEMP_CLOSED",
+            tempClosedAt: closingIso,
+            tempClosedBy: checkedByText.trim() || shift.attendant?.full_name || "Supervisor",
+            note: handoverNotes.trim() || undefined,
+          }
+        : null
 
       // Aggregate nozzle lines per pump_shift_id for accurate DB columns & next-shift continuity
       const pumpMetrics = includedShifts.map((sh) => {
@@ -2477,6 +2621,16 @@ export function EndShiftModal({
           nozzles: pm.closingNozzles,
           recordedAt: closingIso,
         }
+        const notesWithDraft = isTemp
+          ? mergeDraftHandoverNotes(pm.sh.handover_notes, draftRecord)
+          : pm.sh.handover_notes
+        const finalNotes = mergeClosingHandoverNotes(
+          notesWithDraft,
+          handoverNotes,
+          rowCloseAudit,
+          summaryRecord,
+          tempRecord
+        )
         return {
           pumpShiftId: pm.sh.pump_shift_id,
           stationId: pm.sh.station_id,
@@ -2499,7 +2653,7 @@ export function EndShiftModal({
             closing_cash_float: isPrimary ? closingCashFloat || null : null,
             actual_cash_collected: cashCollectedShares[idx],
             cash_variance: varianceShares[idx],
-            handover_notes: mergeClosingHandoverNotes(pm.sh.handover_notes, handoverNotes, rowCloseAudit, summaryRecord),
+            handover_notes: finalNotes,
             is_closed: true,
           },
         }
@@ -2510,7 +2664,6 @@ export function EndShiftModal({
       } else if (batchItems.length === 1) {
         await onSave(batchItems[0].payload)
       } else {
-        // Fallback if caller didn't pass onSaveBatch: update sibling rows via supabase & trigger primary onSave
         const primaryItem = batchItems.find((b) => b.pumpShiftId === shift.pump_shift_id) || batchItems[0]
         for (const item of batchItems) {
           if (item.pumpShiftId !== primaryItem.pumpShiftId && supabase) {
@@ -2521,12 +2674,11 @@ export function EndShiftModal({
         await onSave(primaryItem.payload)
       }
 
-      // Persist final manual vs auto nozzle readings & extended summary columns cleanly (non-blocking fallback)
       if (supabase) {
         const finalNozzleRows = buildNozzleReadingDbRows({
           nozzleLines,
           stationId: shift.station_id,
-          isDraft: false,
+          isDraft: isTemp,
           recordedBy: checkedByText.trim() || shift.attendant?.full_name || null,
           recordedAt: closingIso,
         })
@@ -2545,20 +2697,42 @@ export function EndShiftModal({
             cash_notes: cashNotes,
             time_out_label: timeOutText || null,
             checked_by: checkedByText.trim() || null,
-            draft_saved_at: null,
+            draft_saved_at: isTemp ? closingIso : null,
           }),
         ])
       }
 
       if (autoPrintOnClose) {
-        openPrintableCloseShiftReport(buildCloseReportData(true, closingIso))
+        openPrintableCloseShiftReport(buildCloseReportData(!isTemp, closingIso))
       }
       onClose()
     } catch (error: unknown) {
-      toast.error("Error", getErrorMessage(error, "Failed to close attendant shift"))
+      toast.error(
+        "Error",
+        getErrorMessage(error, isTemp ? "Failed to temp-close shift" : "Failed to close attendant shift")
+      )
       setShowConfirm(false)
     } finally {
       setLoading(false)
+      setSavingTempClose(false)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await executeCloseShift("final_close")
+  }
+
+  const handleReopenToLive = async () => {
+    if (!onReopenShift) return
+    setReopening(true)
+    try {
+      await onReopenShift(discoveredSiblings.map((s) => s.pump_shift_id))
+      onClose()
+    } catch (error: unknown) {
+      toast.error("Re-Open Failed", getErrorMessage(error, "Could not re-open shift"))
+    } finally {
+      setReopening(false)
     }
   }
 
@@ -2586,7 +2760,54 @@ export function EndShiftModal({
 
   const renderFormBody = () => (
       <form id="end-shift-form" onSubmit={handleSubmit} className={isTheme2 ? "p-3 space-y-2.5 bg-[#f4f8ff]" : "p-4 space-y-3"}>
-        {lastDraftSavedAt && (
+        {isTempClosedMode && tempClosedInfo && (
+          <div className="rounded-xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-amber-950 font-black">
+                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>
+                  TEMPORARILY CLOSED FOR RECONCILIATION (
+                  {new Date(tempClosedInfo.tempClosedAt).toLocaleString("en-KE", {
+                    timeZone: "Africa/Nairobi",
+                    day: "2-digit",
+                    month: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                  )
+                </span>
+              </div>
+              <p className="text-[10px] text-amber-800 font-semibold">
+                Pump was freed for next shift. Link any missed C2B / Credit / Expenses, click Re-Sync C2B &amp; POS, then click{" "}
+                <strong>Final Close End Shift</strong> to lock permanently.
+              </p>
+              {reconcileSyncBadge && (
+                <p className="text-[10px] text-emerald-700 font-extrabold">✓ {reconcileSyncBadge}</p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => loadShiftTelemetry(true)}
+                disabled={loadingTelemetry}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1 shadow-xs transition"
+              >
+                <RotateCcw className="w-3 h-3" /> Sync Reconciled C2B &amp; POS
+              </button>
+              {onReopenShift && (
+                <button
+                  type="button"
+                  onClick={handleReopenToLive}
+                  disabled={reopening}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 border border-blue-300 text-blue-700 text-[10px] font-black inline-flex items-center gap-1 transition"
+                >
+                  <Unlock className="w-3 h-3" /> Re-Open Live
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {lastDraftSavedAt && !isTempClosedMode && (
           <div className="rounded-lg bg-indigo-50/95 border border-indigo-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
             <div className="flex items-center gap-1.5 text-indigo-900 font-bold">
               <Save className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
@@ -3679,7 +3900,7 @@ export function EndShiftModal({
             <div className="flex items-center gap-1.5 ml-auto flex-wrap">
               <button
                 type="button"
-                disabled={savingDraft || loading}
+                disabled={savingDraft || savingTempClose || loading}
                 onClick={() => handleSaveDraft(false)}
                 className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-extrabold disabled:opacity-60 transition"
                 title="Save all manual nozzle readings & fields to DB without closing"
@@ -3689,12 +3910,23 @@ export function EndShiftModal({
               </button>
               <button
                 type="button"
-                disabled={savingDraft || loading}
+                disabled={savingDraft || savingTempClose || loading}
                 onClick={() => handleSaveDraft(true)}
                 className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 text-[10.5px] font-extrabold disabled:opacity-60 transition"
                 title="Save to DB and open Shift Summary preview before closing"
               >
                 <Printer className="w-3 h-3" /> Save &amp; Preview
+              </button>
+              <button
+                type="button"
+                disabled={loading || savingDraft || savingTempClose}
+                onClick={() => executeCloseShift("temp_close")}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
+                style={{ background: "linear-gradient(135deg, #d97706 0%, #ea580c 100%)" }}
+                title="Temporarily close shift & free pump to reconcile M-Pesa/C2B & variance before Final Close"
+              >
+                {savingTempClose ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3" />}
+                <span>{isTempClosedMode ? "Update Reconcile" : "Temp Close (Reconcile)"}</span>
               </button>
               <button
                 type="button"
@@ -3709,7 +3941,7 @@ export function EndShiftModal({
               <button
                 type="submit"
                 form="end-shift-form"
-                disabled={loading || savingDraft}
+                disabled={loading || savingDraft || savingTempClose}
                 className="inline-flex items-center gap-1 h-7 px-3 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
                 style={{
                   background: showConfirm
@@ -3720,8 +3952,8 @@ export function EndShiftModal({
                 {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle className="w-3 h-3" />}
                 <span>
                   {showConfirm
-                    ? `Confirm (${nozzleLines.length})`
-                    : "Review & Close"}
+                    ? `Confirm Final Close (${nozzleLines.length})`
+                    : "Final Close End Shift"}
                 </span>
               </button>
             </div>
@@ -3785,6 +4017,7 @@ export function EndShiftModal({
               variant="outline"
               size="sm"
               loading={savingDraft}
+              disabled={savingTempClose || loading}
               onClick={() => handleSaveDraft(false)}
               className="border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold"
             >
@@ -3794,11 +4027,22 @@ export function EndShiftModal({
               type="button"
               variant="outline"
               size="sm"
-              disabled={savingDraft}
+              disabled={savingDraft || savingTempClose || loading}
               onClick={() => handleSaveDraft(true)}
               className="border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold"
             >
               <Printer className="w-3.5 h-3.5" /> Save &amp; Preview Summary
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              loading={savingTempClose}
+              disabled={savingDraft || loading}
+              onClick={() => executeCloseShift("temp_close")}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              {isTempClosedMode ? "Update Temp Close" : "Temp Close (Reconcile)"}
             </Button>
             <Button
               type="button"
@@ -3811,11 +4055,11 @@ export function EndShiftModal({
             >
               {showConfirm ? "Go Back" : "Cancel"}
             </Button>
-            <Button type="submit" form="end-shift-form" loading={loading} variant="destructive" size="sm">
+            <Button type="submit" form="end-shift-form" loading={loading} disabled={savingTempClose || savingDraft} variant="destructive" size="sm">
               <Pause className="w-3.5 h-3.5" />
               {showConfirm
-                ? `Confirm Close (${nozzleLines.length} Nozzle${nozzleLines.length === 1 ? "" : "s"})`
-                : "Review & Close Shift"}
+                ? `Confirm Final Close (${nozzleLines.length} Nozzle${nozzleLines.length === 1 ? "" : "s"})`
+                : "Final Close End Shift"}
             </Button>
           </div>
         </>

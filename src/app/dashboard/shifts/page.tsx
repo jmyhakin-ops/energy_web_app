@@ -34,7 +34,14 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { fmtShort } from "@/components/dashboard/ultra-charts"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatDateTime, getErrorMessage } from "@/lib/utils"
-import { DipReadingRow, TankRefillRow, TankSaleRow } from "@/lib/shift-intelligence"
+import {
+  DipReadingRow,
+  TankRefillRow,
+  TankSaleRow,
+  isShiftTempClosed,
+  stripTempClosedTag,
+  parseTempClosedNotes,
+} from "@/lib/shift-intelligence"
 import { loadUndergroundTanks, resolveTankForPump, appendTankTagToNotes, type UndergroundTank } from "@/lib/underground-tanks"
 import { fetchFuelReturns, insertFuelReturn, type FuelReturnRecord } from "@/lib/fuel-returns"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
@@ -52,7 +59,7 @@ import {
 } from "@/components/shifts/shift-modals"
 import { printShiftAuditFromRecord } from "@/components/shifts/close-shift-report-printer"
 
-type ShiftsTab = "active" | "completed" | "analytics"
+type ShiftsTab = "active" | "reconciling" | "completed" | "analytics"
 type ShiftWindowFilter = "all" | "day" | "night"
 
 interface LiveShiftSalesSummary {
@@ -426,15 +433,16 @@ export default function ShiftsPage() {
 
   const handleEndShift = async (data: Record<string, unknown>) => {
     if (!supabase || !selectedShift) throw new Error("Invalid shift selection")
+    const isTempClose = isShiftTempClosed(String(data.handover_notes || ""))
     const { error } = await supabase
       .from("pump_shifts")
       .update(data)
       .eq("pump_shift_id", selectedShift.pump_shift_id)
     if (error) throw error
 
-    // Also sync closing physical dipstick reading to dip_readings tagged with exact Underground Tank
+    // Also sync closing physical dipstick reading to dip_readings ONLY on Final Close (not on Temporary Reconcile)
     const closeDip = Number(data.closing_dipstick_reading || 0)
-    if (closeDip > 0) {
+    if (!isTempClose && closeDip > 0) {
       const matchedPump = pumps.find((p) => p.pump_id === selectedShift.pump_id)
       const ftId = matchedPump?.fuel_type_id || matchedPump?.fuel_type?.fuel_type_id
       if (ftId) {
@@ -458,9 +466,9 @@ export default function ShiftsPage() {
       }
     }
 
-    // Lock Pump Attendant & block Android pop-up alerts if they have no remaining active open shifts
+    // Lock Pump Attendant & block Android pop-up alerts on Final Close if they have no remaining active open shifts
     let lockedMessage = ""
-    if (autoLockOnClose && selectedShift.attendant_id) {
+    if (!isTempClose && autoLockOnClose && selectedShift.attendant_id) {
       const { data: openRemaining } = await supabase
         .from("pump_shifts")
         .select("pump_shift_id")
@@ -486,14 +494,18 @@ export default function ShiftsPage() {
     }
 
     toast.success(
-      "Shift Reconciled",
-      `${formatCurrency(Number(data.amount_received || 0))} recorded${lockedMessage}`
+      isTempClose ? "Shift Temporarily Closed (Pending Reconciliation)" : "Final Shift Closed & Locked",
+      isTempClose
+        ? `Provisional meters saved & pump freed for next attendant. Reconcile M-Pesa/C2B, then click Final Close.`
+        : `${formatCurrency(Number(data.amount_received || 0))} finalized${lockedMessage}`
     )
     fetchData()
   }
 
   const handleEndShiftBatch = async (items: ShiftBatchCloseItem[]) => {
     if (!supabase || items.length === 0) throw new Error("No shifts selected to close")
+    const isTempClose = items.some((it) => isShiftTempClosed(String(it.payload.handover_notes || "")))
+
     for (const item of items) {
       const { error } = await supabase
         .from("pump_shifts")
@@ -501,7 +513,7 @@ export default function ShiftsPage() {
         .eq("pump_shift_id", item.pumpShiftId)
       if (error) throw error
 
-      if (item.closingDip && item.closingDip > 0 && item.fuelTypeId) {
+      if (!isTempClose && item.closingDip && item.closingDip > 0 && item.fuelTypeId) {
         const linkedTk = resolveTankForPump(
           undergroundTanks,
           item.pumpId,
@@ -524,7 +536,7 @@ export default function ShiftsPage() {
 
     const attId = items[0].attendantId
     let lockedMessage = ""
-    if (autoLockOnClose && attId) {
+    if (!isTempClose && autoLockOnClose && attId) {
       const { data: openRemaining } = await supabase
         .from("pump_shifts")
         .select("pump_shift_id")
@@ -548,9 +560,49 @@ export default function ShiftsPage() {
 
     const totalCashRecorded = items.reduce((sum, it) => sum + Number(it.payload.amount_received || 0), 0)
     toast.success(
-      `${items.length} Pump Shift${items.length === 1 ? "" : "s"} Reconciled`,
-      `Cash ${formatCurrency(totalCashRecorded)} recorded${lockedMessage}`
+      isTempClose
+        ? `${items.length} Pump Shift${items.length === 1 ? "" : "s"} Temp-Closed (Reconciling)`
+        : `${items.length} Pump Shift${items.length === 1 ? "" : "s"} Final Closed`,
+      isTempClose
+        ? `Provisional handover (${formatCurrency(totalCashRecorded)}) saved in Reconciling tab. Finalize after C2B checks.`
+        : `Cash ${formatCurrency(totalCashRecorded)} finalized${lockedMessage}`
     )
+    fetchData()
+  }
+
+  const handleReopenTempShift = async (shiftIds: number[]) => {
+    if (!supabase || shiftIds.length === 0) return
+    const targetShifts = pumpShifts.filter((s) => shiftIds.includes(s.pump_shift_id))
+    for (const sh of targetShifts) {
+      const busyLive = pumpShifts.find(
+        (other) => !other.is_closed && other.pump_id === sh.pump_id && !shiftIds.includes(other.pump_shift_id)
+      )
+      if (busyLive) {
+        throw new Error(
+          `${sh.pump?.pump_name || "Pump"} already has live Shift #${busyLive.pump_shift_id} open. Keep this shift in Temp Reconcile and click Final Close once done.`
+        )
+      }
+    }
+
+    for (const sh of targetShifts) {
+      const cleanNotes = stripTempClosedTag(sh.handover_notes)
+      const { error } = await supabase
+        .from("pump_shifts")
+        .update({
+          is_closed: false,
+          closing_time: null,
+          handover_notes: cleanNotes || null,
+        })
+        .eq("pump_shift_id", sh.pump_shift_id)
+      if (error) throw error
+    }
+
+    const attId = targetShifts[0]?.attendant_id
+    if (attId) {
+      await supabase.from("users_new").update({ is_active: true }).eq("user_id", attId)
+    }
+
+    toast.success("Shift Re-Opened Live", `${targetShifts.length} pump shift(s) restored to Active Forecourt Shifts.`)
     fetchData()
   }
 
@@ -595,8 +647,34 @@ export default function ShiftsPage() {
     }
     return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }))
   }, [activeShifts])
+  const tempClosedShifts = useMemo(
+    () => pumpShifts.filter((s) => s.is_closed && isShiftTempClosed(s.handover_notes) && matchesFilter(s)),
+    [pumpShifts, matchesFilter]
+  )
+
+  const tempClosedGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      { attendantName: string; shiftWindow: string; stationName: string; tempClosedAt: string; shifts: PumpShift[] }
+    >()
+    for (const sh of tempClosedShifts) {
+      const tc = parseTempClosedNotes(sh.handover_notes)
+      const key = `${sh.attendant_id}-${sh.station_id}-${sh.shift_id}-${tc?.tempClosedAt?.slice(0, 16) || sh.opening_time.slice(0, 13)}`
+      const cur = map.get(key) || {
+        attendantName: sh.attendant?.full_name || "Attendant",
+        shiftWindow: sh.shift?.shift_name || "Shift",
+        stationName: sh.station?.station_name || "Station",
+        tempClosedAt: tc?.tempClosedAt || sh.closing_time || sh.opening_time,
+        shifts: [],
+      }
+      cur.shifts.push(sh)
+      map.set(key, cur)
+    }
+    return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }))
+  }, [tempClosedShifts])
+
   const completedShifts = useMemo(
-    () => pumpShifts.filter((s) => s.is_closed && matchesFilter(s)),
+    () => pumpShifts.filter((s) => s.is_closed && !isShiftTempClosed(s.handover_notes) && matchesFilter(s)),
     [pumpShifts, matchesFilter]
   )
 
@@ -1052,6 +1130,7 @@ export default function ShiftsPage() {
           <div className="flex items-center gap-1.5 overflow-x-auto">
             {[
               { key: "active", label: `Active Shifts (${activeShifts.length})`, emoji: "🟢" },
+              { key: "reconciling", label: `Temp Close / Reconcile (${tempClosedShifts.length})`, emoji: "🟡" },
               { key: "completed", label: `Completed Handovers (${completedShifts.length})`, emoji: "📋" },
               { key: "analytics", label: "Analytics & Variances", emoji: "📊" },
             ].map((t) => {
@@ -1084,7 +1163,25 @@ export default function ShiftsPage() {
 
         {/* TAB 1: ACTIVE SHIFTS GRID */}
         {activeTab === "active" && (
-          <div className="bg-white/85 backdrop-blur-xl border border-white/95 rounded-[22px] p-5 shadow-[0_4px_24px_rgba(20,50,120,0.06)]">
+          <div className="bg-white/85 backdrop-blur-xl border border-white/95 rounded-[22px] p-5 shadow-[0_4px_24px_rgba(20,50,120,0.06)] space-y-4">
+            {tempClosedGroups.length > 0 && (
+              <div className="rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50/70 to-amber-50 border border-amber-300/80 p-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {tempClosedGroups.length} Attendant Batch{tempClosedGroups.length === 1 ? "" : "es"} ({tempClosedShifts.length} pump shift
+                    {tempClosedShifts.length === 1 ? "" : "s"}) Temporarily Closed awaiting C2B Reconciliation &amp; Final Close
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("reconciling")}
+                  className="px-3 py-1 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black transition shadow-xs"
+                >
+                  Open Reconcile Queue &rarr;
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -1187,6 +1284,133 @@ export default function ShiftsPage() {
                     />
                   ))}
                 </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 1B: TEMPORARILY CLOSED / PENDING RECONCILIATION */}
+        {activeTab === "reconciling" && (
+          <div className="bg-white/90 backdrop-blur-xl border border-amber-200/80 rounded-[22px] p-5 shadow-[0_4px_24px_rgba(20,50,120,0.06)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600" /> Temporarily Closed Shifts — Pending Reconciliation ({tempClosedShifts.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Pumps have been freed for incoming attendants. Link any pending M-Pesa C2B transactions or expenses, then click{" "}
+                  <strong>Reconcile &amp; Final Close</strong> to lock permanently.
+                </p>
+              </div>
+              <Link
+                href="/dashboard/c2b-payments"
+                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition"
+              >
+                <ArrowRight size={13} /> Go to C2B Reconciliation
+              </Link>
+            </div>
+
+            {tempClosedGroups.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400 font-medium">
+                No temporarily closed shifts awaiting finalization.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                {tempClosedGroups.map((grp) => {
+                  const totalLiters = grp.shifts.reduce(
+                    (s, sh) => s + Number(sh.total_liters ?? Math.max(0, (sh.closing_reading || 0) - sh.opening_reading)),
+                    0
+                  )
+                  const totalSales = grp.shifts.reduce((s, sh) => s + Number(sh.total_sales || 0), 0)
+                  const totalMpesa = grp.shifts.reduce((s, sh) => s + Number(sh.mpesa_sales || 0), 0)
+                  const cashVar = grp.shifts.reduce((s, sh) => s + Number(sh.cash_variance || 0), 0)
+                  return (
+                    <div
+                      key={grp.key}
+                      className="rounded-2xl bg-gradient-to-br from-amber-50/60 via-white to-white border border-amber-300 p-4 shadow-xs space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase mb-1">
+                            TEMP CLOSED · RECONCILING
+                          </span>
+                          <p className="text-sm font-black text-slate-900 truncate">{grp.attendantName}</p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {grp.stationName} · {grp.shiftWindow} · {grp.shifts.length} pump(s)
+                          </p>
+                          <p className="text-[10px] text-amber-800 font-semibold mt-0.5">
+                            Temp Closed: {formatDateTime(grp.tempClosedAt)}
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono shrink-0 ${
+                            cashVar < 0
+                              ? "bg-rose-100 text-rose-700"
+                              : cashVar > 0
+                                ? "bg-blue-100 text-blue-700"
+                                : "bg-emerald-100 text-emerald-700"
+                          }`}
+                        >
+                          Var: {cashVar >= 0 ? "+" : ""}
+                          {formatCurrency(cashVar)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] tabular-nums">
+                        <div>
+                          <span className="text-slate-400 block text-[9.5px] font-bold">FUEL</span>
+                          <span className="font-black text-slate-900">{totalLiters.toFixed(1)} L</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[9.5px] font-bold">M-PESA</span>
+                          <span className="font-black text-emerald-700">{formatCurrency(totalMpesa)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[9.5px] font-bold">TOTAL</span>
+                          <span className="font-black text-slate-900">{formatCurrency(totalSales)}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedShift(grp.shifts[0])
+                            setShowEndModal(true)
+                          }}
+                          className="flex-1 px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm transition"
+                        >
+                          <CheckCircle2 size={13} /> Reconcile &amp; Final Close
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await printShiftAuditFromRecord(supabase, grp.shifts[0], grp.shifts)
+                            if (!ok) toast.error("Popup Blocked", "Allow popups to print Provisional Shift Sheet")
+                          }}
+                          className="px-2.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-bold inline-flex items-center gap-1 transition"
+                          title="Print Provisional Handover Sheet"
+                        >
+                          <Printer size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await handleReopenTempShift(grp.shifts.map((s) => s.pump_shift_id))
+                            } catch (err) {
+                              toast.error("Cannot Re-Open", getErrorMessage(err))
+                            }
+                          }}
+                          className="px-2.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 text-xs font-bold inline-flex items-center gap-1 transition"
+                          title="Restore back to Live Active Shift (if pump is free)"
+                        >
+                          <Unlock size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -1491,6 +1715,7 @@ export default function ShiftsPage() {
           allShifts={pumpShifts}
           onSave={handleEndShift}
           onSaveBatch={handleEndShiftBatch}
+          onReopenShift={handleReopenTempShift}
           onDraftSaved={(updatedShifts) => {
             const byId = new Map(updatedShifts.map((u) => [u.pump_shift_id, u.handover_notes]))
             setPumpShifts((prev) =>

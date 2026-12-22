@@ -30,7 +30,7 @@ import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatExactPrice, getErrorMessage } from "@/lib/utils"
 import { type TankSaleRow } from "@/lib/shift-intelligence"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import {
   enrichClosedShiftAudits,
   computeLiveTankSnapshots,
@@ -61,6 +61,8 @@ import {
   RecordAuditDipModal,
 } from "@/components/stock-tracking/stock-visuals"
 import { ShiftMassiveDataGrid, type LedgerTab } from "@/components/stock-tracking/stock-datagrid"
+import { DirectorsReportModal } from "@/components/reports/directors-report-modal"
+import { FileText } from "lucide-react"
 
 type ViewSection = "all" | "tanks" | "pumps" | "nozzles" | "analytics" | "grid"
 type DatePreset = "today" | "7d" | "30d" | "90d" | "all"
@@ -101,6 +103,39 @@ export default function StockTrackingPage() {
   // Interactive Modals
   const [inspectShift, setInspectShift] = useState<EnrichedShiftAudit | null>(null)
   const [dipModalPreset, setDipModalPreset] = useState<{ stationId?: number; fuelTypeId?: number } | null>(null)
+  const [showDirectorsModal, setShowDirectorsModal] = useState(false)
+  const [costOverrides, setCostOverrides] = useState<Record<number, number>>({})
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    try {
+      const schema = getActiveDbSchema() || "public"
+      const raw = localStorage.getItem(`alpha_energy_stock_cost_overrides_${schema}`)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === "object") setCostOverrides(parsed)
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [])
+
+  const handleCostOverrideChange = useCallback((fuelTypeId: number, costPerLiter: number) => {
+    setCostOverrides((prev) => {
+      const next = { ...prev }
+      if (costPerLiter > 0) next[fuelTypeId] = costPerLiter
+      else delete next[fuelTypeId]
+      if (typeof window !== "undefined") {
+        try {
+          const schema = getActiveDbSchema() || "public"
+          localStorage.setItem(`alpha_energy_stock_cost_overrides_${schema}`, JSON.stringify(next))
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return next
+    })
+  }, [])
 
   const applyPreset = (preset: DatePreset) => {
     setDatePreset(preset)
@@ -247,13 +282,14 @@ export default function StockTrackingPage() {
       dipReadings,
       refills,
       sales: salesRows,
+      costOverrides,
     })
     return all.filter(
       (t) =>
         (!filterStation || t.stationId === filterStation) &&
         (!filterFuelType || t.fuelTypeId === filterFuelType)
     )
-  }, [stations, fuelTypes, pumps, closedShiftsAll, openShiftsAll, dipReadings, refills, salesRows, filterStation, filterFuelType])
+  }, [stations, fuelTypes, pumps, closedShiftsAll, openShiftsAll, dipReadings, refills, salesRows, costOverrides, filterStation, filterFuelType])
 
   // Filter Closed Shifts by Date + Station + Pump + Fuel + Attendant + Search
   const filteredClosedShifts = useMemo(() => {
@@ -355,6 +391,8 @@ export default function StockTrackingPage() {
         filteredClosedAudits: enrichedAllInWindow,
         filteredActiveShifts,
         salesByShiftId,
+        refills,
+        costOverrides,
       }),
     [
       stations,
@@ -365,6 +403,8 @@ export default function StockTrackingPage() {
       enrichedAllInWindow,
       filteredActiveShifts,
       salesByShiftId,
+      refills,
+      costOverrides,
     ]
   )
 
@@ -390,8 +430,11 @@ export default function StockTrackingPage() {
         nozzleSnapshots: nozzleBundle.snapshots,
         filteredRefills,
         enrichedAudits: enrichedAllInWindow,
+        fuelTypes,
+        allRefills: refills,
+        costOverrides,
       }),
-    [liveTanks, pumpSnapshots, nozzleBundle.snapshots, filteredRefills, enrichedAllInWindow]
+    [liveTanks, pumpSnapshots, nozzleBundle.snapshots, filteredRefills, enrichedAllInWindow, fuelTypes, refills, costOverrides]
   )
 
   // Visual Analytics Computations
@@ -638,6 +681,15 @@ export default function StockTrackingPage() {
                 })}
               </div>
 
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowDirectorsModal(true)}
+                className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 font-bold"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Directors Brief</span>
+              </Button>
               <Button variant="outline" size="sm" onClick={handleExportCsv}>
                 <Download className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">CSV</span>
@@ -802,35 +854,12 @@ export default function StockTrackingPage() {
           </div>
         </div>
 
-        {/* 2. RECONCILIATION INTELLIGENCE STATUS STRIP */}
-        <div className="rounded-[20px] border border-blue-200/80 bg-gradient-to-r from-[#eff6ff] via-white to-[#ecfdf5] px-4 py-3 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-slate-900 text-emerald-300 flex items-center justify-center shadow-sm shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <p className="text-xs sm:text-sm font-black text-slate-900">
-                Mid-Shift Refill Aware &amp; Unrounded Financial Valuation Engine
-              </p>
-              <p className="text-[11px] text-slate-600 font-medium">
-                Balances underground tank equations (<code className="px-1 bg-slate-100 rounded font-mono">Open Dip + Refills − Meter Sold</code>) alongside shift-scoped POS transactions and cash handovers.
-              </p>
-            </div>
-          </div>
-          {heroStats.alertCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setFilterStatus(filterStatus === "alert" ? null : "alert")
-                setActiveTab("matrix")
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm transition shrink-0"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              {filterStatus === "alert" ? "Show All Shifts" : `Isolate ${heroStats.alertCount} Alert Shift(s)`}
-            </button>
-          )}
-        </div>
+        {/* 2. GRAND FINAL TOTALS MASTER CARD (TOP OF PAGE — TANKS, PUMPS & NOZZLES: LITERS x COST & SALES PRICE) */}
+        <GrandTotalsCommandStrip
+          totals={grandTotals}
+          costOverrides={costOverrides}
+          onChangeCostOverride={handleCostOverrideChange}
+        />
 
         {/* 3. 6-CARD 3D GLOWING ORB KPI HERO STRIP */}
         <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3">
@@ -895,9 +924,6 @@ export default function StockTrackingPage() {
             }}
           />
         </div>
-
-        {/* 3B. GRAND TOTALS VOLUMES (L) & ASSET / SALES VALUES (KES) */}
-        <GrandTotalsCommandStrip totals={grandTotals} />
 
         {/* 4. SECTION A: LIVE UNDERGROUND TANK CARDS */}
         {(viewSection === "all" || viewSection === "tanks") && liveTanks.length > 0 && (
@@ -1021,6 +1047,16 @@ export default function StockTrackingPage() {
           onClose={() => setDipModalPreset(null)}
         />
       )}
+
+      {/* Directors Datewise, Shiftwise & Thermal Report Modal */}
+      <DirectorsReportModal
+        open={showDirectorsModal}
+        onClose={() => setShowDirectorsModal(false)}
+        initialStationId={filterStation}
+        initialDateFrom={datePreset === "all" ? undefined : fromDate}
+        initialDateTo={datePreset === "all" ? undefined : toDate}
+        initialCostOverrides={costOverrides}
+      />
     </DashboardLayout>
   )
 }

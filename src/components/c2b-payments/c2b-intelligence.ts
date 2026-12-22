@@ -68,6 +68,7 @@ export interface C2BShiftMeta {
   mpesa_sales?: number | null
   total_sales?: number | null
   total_liters?: number | null
+  handover_notes?: string | null
 }
 
 export interface C2BAttendantAssignmentMeta {
@@ -289,6 +290,7 @@ export interface CreateSaleLinkPayload {
   gasId?: number | null
   quantity?: number
   unitPrice?: number
+  saleTimeIso?: string
 }
 
 export interface SplitAllocationInput {
@@ -305,6 +307,7 @@ export interface SplitAllocationInput {
   quantity?: number
   unitPrice?: number
   amountKes: number
+  saleTimeIso?: string
 }
 
 export function toNairobiDateKey(iso?: string | null): string {
@@ -322,6 +325,135 @@ export function toNairobiDateKey(iso?: string | null): string {
 export function nairobiDateDaysAgo(days: number): string {
   const dt = new Date(Date.now() - days * 86_400_000)
   return toNairobiDateKey(dt.toISOString())
+}
+
+const EAT_OFFSET_MS = 3 * 60 * 60 * 1000
+
+export function isC2BShiftTempClosed(notes?: string | null): boolean {
+  return Boolean(notes && notes.includes("[TEMP_CLOSED]") && notes.includes("[/TEMP_CLOSED]"))
+}
+
+/**
+ * Convert an ISO timestamp to HTML datetime-local value ("YYYY-MM-DDTHH:mm") in Africa/Nairobi (+03:00).
+ */
+export function toNairobiDateTimeLocalValue(iso?: string | null): string {
+  const ms = iso ? new Date(iso).getTime() : Date.now()
+  const safeMs = Number.isFinite(ms) ? ms : Date.now()
+  const eat = new Date(safeMs + EAT_OFFSET_MS)
+  const y = eat.getUTCFullYear()
+  const m = String(eat.getUTCMonth() + 1).padStart(2, "0")
+  const d = String(eat.getUTCDate()).padStart(2, "0")
+  const hh = String(eat.getUTCHours()).padStart(2, "0")
+  const mm = String(eat.getUTCMinutes()).padStart(2, "0")
+  return `${y}-${m}-${d}T${hh}:${mm}`
+}
+
+/**
+ * Parse an HTML datetime-local value ("YYYY-MM-DDTHH:mm" in Africa/Nairobi +03:00) back into UTC ISO string.
+ */
+export function fromNairobiDateTimeLocalValue(localVal?: string | null): string {
+  const clean = (localVal || "").trim()
+  if (!clean) return new Date().toISOString()
+  const normalized = clean.length === 16 ? `${clean}:00+03:00` : `${clean}+03:00`
+  const dt = new Date(normalized)
+  return Number.isNaN(dt.getTime()) ? new Date().toISOString() : dt.toISOString()
+}
+
+export function doesTimeOverlapShift(
+  txnIso: string | null | undefined,
+  sh: C2BShiftMeta,
+  padMinutes = 45
+): boolean {
+  if (!txnIso) return false
+  const tMs = new Date(txnIso).getTime()
+  const openMs = new Date(sh.opening_time).getTime()
+  if (!Number.isFinite(tMs) || !Number.isFinite(openMs)) return false
+  const closeMs = sh.closing_time ? new Date(sh.closing_time).getTime() : Date.now()
+  const safeClose = Number.isFinite(closeMs) ? closeMs : Date.now()
+  const padMs = padMinutes * 60_000
+  return tMs >= openMs - padMs && tMs <= safeClose + padMs
+}
+
+export function computeSaleTimeInsideShift(sh: C2BShiftMeta, preferredIso?: string | null): string {
+  if (preferredIso && doesTimeOverlapShift(preferredIso, sh, 30)) {
+    const dt = new Date(preferredIso)
+    if (!Number.isNaN(dt.getTime())) return dt.toISOString()
+  }
+  const openMs = new Date(sh.opening_time).getTime()
+  if (!Number.isFinite(openMs)) return preferredIso || new Date().toISOString()
+  if (sh.closing_time) {
+    const closeMs = new Date(sh.closing_time).getTime()
+    if (Number.isFinite(closeMs) && closeMs > openMs) {
+      return new Date(Math.round(openMs + (closeMs - openMs) * 0.5)).toISOString()
+    }
+  }
+  return new Date(openMs + 15 * 60_000).toISOString()
+}
+
+export function findBestShiftForC2BTime(
+  shifts: C2BShiftMeta[],
+  opts: { stationId: number; pumpId?: number; txnTimeIso?: string | null }
+): C2BShiftMeta | undefined {
+  const stationShifts = shifts.filter((sh) => sh.station_id === opts.stationId)
+  const pool = stationShifts.length > 0 ? stationShifts : shifts
+  if (pool.length === 0) return undefined
+
+  const txnMs = opts.txnTimeIso ? new Date(opts.txnTimeIso).getTime() : Date.now()
+  const validTxnMs = Number.isFinite(txnMs) ? txnMs : Date.now()
+  const txnDateKey = toNairobiDateKey(new Date(validTxnMs).toISOString())
+  const isRecentTxn = Date.now() - validTxnMs < 10 * 3600_000
+
+  let best: C2BShiftMeta | undefined
+  let bestScore = -Infinity
+
+  for (const sh of pool) {
+    let score = 0
+    const pumpMatch = opts.pumpId ? sh.pump_id === opts.pumpId : false
+    if (pumpMatch) score += 120
+    if (doesTimeOverlapShift(opts.txnTimeIso, sh, 45)) score += 2000
+
+    const openKey = toNairobiDateKey(sh.opening_time)
+    const closeKey = sh.closing_time ? toNairobiDateKey(sh.closing_time) : toNairobiDateKey(new Date().toISOString())
+    if (txnDateKey && (openKey === txnDateKey || closeKey === txnDateKey)) {
+      score += 500
+    }
+    if (!sh.is_closed && isRecentTxn) {
+      score += 250
+    } else if (!sh.is_closed && !isRecentTxn) {
+      score -= 100
+    }
+    if (sh.is_closed && isC2BShiftTempClosed(sh.handover_notes)) {
+      score += 80
+    }
+
+    const openMs = new Date(sh.opening_time).getTime()
+    const closeMs = sh.closing_time ? new Date(sh.closing_time).getTime() : Date.now()
+    const midMs = Number.isFinite(openMs) ? (openMs + (Number.isFinite(closeMs) ? closeMs : openMs)) / 2 : 0
+    const hourDiff = Math.abs(validTxnMs - midMs) / 3600_000
+    score -= Math.min(400, hourDiff * 4)
+
+    if (score > bestScore) {
+      bestScore = score
+      best = sh
+    }
+  }
+  return best
+}
+
+export function formatC2BShiftOptionLabel(
+  sh: C2BShiftMeta,
+  attendantName: string,
+  pumpName?: string
+): string {
+  const isTemp = sh.is_closed && isC2BShiftTempClosed(sh.handover_notes)
+  const statusTag = !sh.is_closed ? "[LIVE]" : isTemp ? "[TEMP RECON]" : "[CLOSED]"
+  const openEat = toNairobiDateTimeLocalValue(sh.opening_time)
+  const closeEat = sh.closing_time ? toNairobiDateTimeLocalValue(sh.closing_time) : ""
+  const openDt = openEat ? `${openEat.slice(8, 10)}/${openEat.slice(5, 7)} ${openEat.slice(11, 16)}` : ""
+  const closeTime = closeEat ? closeEat.slice(11, 16) : sh.is_closed ? "End" : "LIVE"
+  const openHr = Number(openEat.slice(11, 13) || "0")
+  const winTag = sh.shift_id === 5 || openHr >= 17 || openHr < 5 ? "Night" : "Day"
+  return `${statusTag} ${winTag} ${openDt}→${closeTime} · #${sh.pump_shift_id} · ${attendantName}${pumpName ? ` · ${pumpName}` : ""}`
 }
 
 export function formatPhoneOrHash(raw?: string | null): { display: string; isHash: boolean } {

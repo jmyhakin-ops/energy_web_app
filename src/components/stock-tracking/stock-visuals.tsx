@@ -42,90 +42,221 @@ import {
 
 // ==================== 0. GRAND TOTALS VOLUMES & VALUES ROLLUP STRIP ====================
 
-export function GrandTotalsCommandStrip({ totals }: { totals: StockGrandTotals }) {
+export function GrandTotalsCommandStrip({
+  totals,
+  costOverrides,
+  onChangeCostOverride,
+}: {
+  totals: StockGrandTotals
+  costOverrides: Record<number, number>
+  onChangeCostOverride: (fuelTypeId: number, costPerLiter: number) => void
+}) {
   return (
-    <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_6px_30px_rgba(12,35,90,0.07)] p-4 space-y-3">
+    <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-blue-200/80 shadow-[0_8px_32px_rgba(12,35,90,0.08)] p-4 sm:p-5 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-r from-blue-600 to-emerald-500" />
-          <h2 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wide">
-            Grand Totals — Volumes (L) &amp; Asset / Sales Values (KES)
-          </h2>
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#071b45] via-[#1d4ed8] to-[#059669] text-white flex items-center justify-center shadow-sm shrink-0">
+            <Scale className="w-4 h-4" />
+          </div>
+          <div>
+            <h2 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wide">
+              Grand Final Totals — All Tanks, Pumps &amp; Nozzles (Liters × Cost &amp; Sales Price)
+            </h2>
+            <p className="text-[11px] text-slate-500 font-medium">
+              Grand Total Liters multiplied by Buying Cost/L and Selling Price/L across every grade
+            </p>
+          </div>
         </div>
-        <span className="px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-extrabold">
+        <span className="px-3 py-1 rounded-full bg-slate-900 text-white text-[10.5px] font-extrabold">
           {totals.tankCount} Tanks · {totals.pumpCount} Pumps · {totals.nozzleCount} Nozzles
         </span>
       </div>
 
+      {/* 4 Executive Grand Final Totals Bento Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        {/* 1. Underground Tanks Grand Total */}
-        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#eff6ff] via-white to-[#f0f9ff] border border-blue-200/80 space-y-1.5">
-          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-blue-700 uppercase">
-            <span>Tanks Grand Total</span>
+        {/* 1. ALL TANKS GRAND FINAL TOTAL */}
+        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#eff6ff] via-white to-[#ecfdf5] border border-blue-200/90 space-y-2">
+          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-blue-800 uppercase">
+            <span>All Tanks Grand Total</span>
             <span>{totals.tankCount} Tanks</span>
           </div>
-          <p className="text-lg font-black font-mono text-slate-900 leading-tight">
-            {totals.totalTankVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
-          </p>
-          <p className="text-sm font-black font-mono text-emerald-700">
-            {formatCurrency(totals.totalTankValueKes)}
-          </p>
-          <p className="text-[10px] text-slate-500 font-medium truncate">
-            Refills +{totals.totalRefillsSinceAnchorLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L · Sold −{totals.totalSalesSinceAnchorLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L
-          </p>
+          <div>
+            <p className="text-[9.5px] font-bold uppercase text-slate-400">Grand Total Liters (All Tanks)</p>
+            <p className="text-xl font-black font-mono text-slate-900 leading-tight">
+              {totals.totalTankVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-blue-100 text-[10.5px] font-mono">
+            <div>
+              <span className="block font-sans text-[9px] font-bold uppercase text-slate-500">Value @ Cost</span>
+              <span className="font-black text-slate-800">
+                {totals.totalTankCostValueKes > 0 ? formatCurrency(totals.totalTankCostValueKes) : "Set Cost/L"}
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="block font-sans text-[9px] font-bold uppercase text-emerald-700">Value @ Sales</span>
+              <span className="font-black text-emerald-700">{formatCurrency(totals.totalTankValueKes)}</span>
+            </div>
+          </div>
+          {totals.totalTankCostValueKes > 0 && (
+            <p className="text-[10px] font-mono font-bold text-indigo-700 pt-0.5">
+              Est. Profit: {formatCurrency(totals.totalTankProfitKes)}
+            </p>
+          )}
         </div>
 
-        {/* 2. Pumps Grand Total */}
-        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#ecfdf5] via-white to-[#f0fdfa] border border-emerald-200/80 space-y-1.5">
-          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-emerald-700 uppercase">
-            <span>Pumps Grand Total</span>
+        {/* 2. ALL PUMPS GRAND FINAL TOTAL */}
+        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#ecfdf5] via-white to-[#f0fdfa] border border-emerald-200/90 space-y-2">
+          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-emerald-800 uppercase">
+            <span>All Pumps Grand Total</span>
             <span>{totals.activePumpCount}/{totals.pumpCount} Live</span>
           </div>
-          <p className="text-lg font-black font-mono text-slate-900 leading-tight">
-            {totals.totalPumpVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
-          </p>
-          <p className="text-sm font-black font-mono text-emerald-700">
-            {formatCurrency(totals.totalPumpValueKes)}
-          </p>
-          <p className="text-[10px] text-slate-500 font-mono truncate">
-            Meter Sum: {totals.totalPumpBalanceMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+          <div>
+            <p className="text-[9.5px] font-bold uppercase text-slate-400">Grand Total Liters Sold</p>
+            <p className="text-xl font-black font-mono text-slate-900 leading-tight">
+              {totals.totalPumpVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-emerald-100 text-[10.5px] font-mono">
+            <div>
+              <span className="block font-sans text-[9px] font-bold uppercase text-slate-500">Cost (Cost×L)</span>
+              <span className="font-black text-slate-800">
+                {totals.totalPumpCostValueKes > 0 ? formatCurrency(totals.totalPumpCostValueKes) : "Set Cost/L"}
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="block font-sans text-[9px] font-bold uppercase text-emerald-700">Sales (Price×L)</span>
+              <span className="font-black text-emerald-700">{formatCurrency(totals.totalPumpValueKes)}</span>
+            </div>
+          </div>
+          <p className="text-[10px] font-mono font-bold text-slate-600 pt-0.5">
+            {totals.totalPumpCostValueKes > 0
+              ? `Gross Profit: ${formatCurrency(totals.totalPumpProfitKes)}`
+              : `Meter Sum: ${totals.totalPumpBalanceMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L`}
           </p>
         </div>
 
-        {/* 3. Nozzles A + B Grand Total */}
-        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#eef2ff] via-white to-[#f5f3ff] border border-indigo-200/80 space-y-1.5">
-          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-indigo-700 uppercase">
-            <span>Nozzles Grand Total</span>
+        {/* 3. ALL NOZZLES (A + B) GRAND FINAL TOTAL */}
+        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#eef2ff] via-white to-[#f5f3ff] border border-indigo-200/90 space-y-2">
+          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-indigo-800 uppercase">
+            <span>All Nozzles Grand Total</span>
             <span>{totals.activeNozzleCount}/{totals.nozzleCount} Live</span>
           </div>
-          <p className="text-lg font-black font-mono text-slate-900 leading-tight">
-            {totals.totalNozzleVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
-          </p>
-          <p className="text-sm font-black font-mono text-indigo-700">
-            {formatCurrency(totals.totalNozzleValueKes)}
-          </p>
-          <p className="text-[10px] text-slate-500 font-mono truncate">
-            A: {totals.nozzleAVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L · B: {totals.nozzleBVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+          <div>
+            <p className="text-[9.5px] font-bold uppercase text-slate-400">Grand Total Nozzle Liters</p>
+            <p className="text-xl font-black font-mono text-slate-900 leading-tight">
+              {totals.totalNozzleVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-indigo-100 text-[10.5px] font-mono">
+            <div>
+              <span className="block font-sans text-[9px] font-bold uppercase text-slate-500">Cost Value</span>
+              <span className="font-black text-slate-800">
+                {totals.totalNozzleCostValueKes > 0 ? formatCurrency(totals.totalNozzleCostValueKes) : "Set Cost/L"}
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="block font-sans text-[9px] font-bold uppercase text-indigo-700">Sales Value</span>
+              <span className="font-black text-indigo-700">{formatCurrency(totals.totalNozzleValueKes)}</span>
+            </div>
+          </div>
+          <p className="text-[10px] font-mono text-slate-600 truncate pt-0.5">
+            A: {totals.nozzleAVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })}L · B: {totals.nozzleBVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })}L · Bal {totals.totalNozzleBalanceMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })}L
           </p>
         </div>
 
-        {/* 4. Deliveries & Net Audit Variance Grand Total */}
-        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#f0fdfa] via-white to-[#fff7ed] border border-teal-200/80 space-y-1.5">
-          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-teal-700 uppercase">
-            <span>Refills &amp; Net Var</span>
-            <span>{totals.refillCount} Deliveries</span>
+        {/* 4. REFILLS & NET VARIANCE GRAND TOTAL */}
+        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-[#f0fdfa] via-white to-[#fff7ed] border border-teal-200/90 space-y-2">
+          <div className="flex items-center justify-between text-[10.5px] font-extrabold text-teal-800 uppercase">
+            <span>Deliveries &amp; Net Var</span>
+            <span>{totals.refillCount} Refills</span>
           </div>
-          <p className="text-lg font-black font-mono text-teal-800 leading-tight">
-            +{totals.totalRefillVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 0 })} L
-          </p>
-          <p className="text-sm font-black font-mono text-slate-800">
-            {totals.totalRefillValueKes > 0 ? formatCurrency(totals.totalRefillValueKes) : "Cost Not Logged"}
-          </p>
-          <p className={`text-[10px] font-mono font-bold truncate ${Math.abs(totals.netTankVarianceLiters) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
-            Net Var: {totals.netTankVarianceLiters >= 0 ? "+" : ""}{totals.netTankVarianceLiters.toFixed(1)} L ({formatExactPrice(totals.netTankVarianceKes, { signed: true })})
+          <div>
+            <p className="text-[9.5px] font-bold uppercase text-slate-400">Grand Total Refill Liters</p>
+            <p className="text-xl font-black font-mono text-teal-800 leading-tight">
+              +{totals.totalRefillVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-teal-100 text-[10.5px] font-mono">
+            <div>
+              <span className="block font-sans text-[9px] font-bold uppercase text-slate-500">Refill Cost</span>
+              <span className="font-black text-slate-800">
+                {totals.totalRefillValueKes > 0 ? formatCurrency(totals.totalRefillValueKes) : "—"}
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="block font-sans text-[9px] font-bold uppercase text-slate-500">Tank Var</span>
+              <span className={`font-black ${Math.abs(totals.netTankVarianceLiters) < 5 ? "text-emerald-700" : "text-rose-700"}`}>
+                {totals.netTankVarianceLiters >= 0 ? "+" : ""}{totals.netTankVarianceLiters.toFixed(1)} L
+              </span>
+            </div>
+          </div>
+          <p className="text-[10px] font-mono text-slate-500 truncate pt-0.5">
+            Var Impact: {formatExactPrice(totals.netTankVarianceKes, { signed: true })}
           </p>
         </div>
       </div>
+
+      {/* Per-Fuel Grade Buying Cost/L Input & Cost vs Sales Formula Breakdown */}
+      {totals.fuelGradeValuations.length > 0 && (
+        <div className="rounded-2xl bg-[#f7fafe] border border-slate-200/80 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-700">
+              Fuel Grade Stock Valuation Breakdown (Buying Cost/L × Tank Liters vs Selling Price/L × Tank Liters)
+            </span>
+            <span className="text-[10px] text-slate-500 font-medium">
+              Auto-reads Refill Cost/L or enter Buying Cost/L below to compute Stock @ Cost live
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+            {totals.fuelGradeValuations.map((g) => {
+              const hasOverride = (costOverrides[g.fuelTypeId] || 0) > 0
+              return (
+                <div
+                  key={g.fuelTypeId}
+                  className="bg-white rounded-xl border border-slate-200/90 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: g.colorCode }} />
+                      <span className="font-black text-slate-900">{g.fuelName}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-mono font-black">
+                        {g.tankLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] font-mono text-slate-600 mt-1">
+                      Sell <strong className="text-slate-900">{formatExactPrice(g.pricePerLiter)}/L</strong> ={" "}
+                      <strong className="text-emerald-700">{formatCurrency(g.tankSalesKes)}</strong>
+                      {g.costPerLiter > 0 && (
+                        <>
+                          {" "}· Cost = <strong className="text-blue-800">{formatCurrency(g.tankCostKes)}</strong>
+                        </>
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label className="text-[10px] font-bold text-slate-500 uppercase">Cost/L:</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={hasOverride ? costOverrides[g.fuelTypeId] : g.costPerLiter > 0 ? g.costPerLiter : ""}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value)
+                        onChangeCostOverride(g.fuelTypeId, Number.isFinite(val) && val > 0 ? val : 0)
+                      }}
+                      placeholder="e.g. 205"
+                      className="w-24 px-2.5 py-1 rounded-lg border border-blue-200 bg-[#f8fbff] text-xs font-mono font-black text-slate-900 text-right outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -135,21 +266,33 @@ export function LiveTankGrandTotalBar({ totals }: { totals: StockGrandTotals }) 
     <div className="rounded-2xl bg-gradient-to-r from-[#eff6ff] via-white to-[#ecfdf5] border border-blue-200/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
       <div className="flex items-center gap-2 font-black text-slate-800">
         <Droplet className="w-4 h-4 text-blue-600" />
-        <span>Tanks Grand Total ({totals.tankCount} Underground Tanks)</span>
+        <span>Tanks Grand Final Total ({totals.tankCount} Tanks)</span>
       </div>
       <div className="flex flex-wrap items-center gap-4 font-mono">
         <span>
-          <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Total Vol:</span>
-          <strong className="text-blue-800 font-black">
-            {totals.totalTankVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
+          <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Grand Total Liters:</span>
+          <strong className="text-slate-900 font-black">
+            {totals.totalTankVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
           </strong>
         </span>
         <span>
-          <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Grand Total Value:</span>
+          <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Total @ Cost:</span>
+          <strong className="text-blue-800 font-black">
+            {totals.totalTankCostValueKes > 0 ? formatCurrency(totals.totalTankCostValueKes) : "—"}
+          </strong>
+        </span>
+        <span>
+          <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Total @ Sales Price:</span>
           <strong className="text-emerald-700 font-black">
             {formatCurrency(totals.totalTankValueKes)}
           </strong>
         </span>
+        {totals.totalTankCostValueKes > 0 && (
+          <span>
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Profit Margin:</span>
+            <strong className="text-indigo-700 font-black">{formatCurrency(totals.totalTankProfitKes)}</strong>
+          </span>
+        )}
       </div>
     </div>
   )
@@ -234,7 +377,10 @@ export function LiveTankBentoCard({
             </span>
           </div>
           <p className="text-xs font-extrabold text-emerald-700 font-mono">
-            Stock Asset: {formatCurrency(tank.estimatedStockValue)}
+            Sales Val: {formatCurrency(tank.estimatedStockValue)}
+          </p>
+          <p className="text-[10.5px] font-bold text-blue-800 font-mono">
+            Cost Val: {tank.estimatedCostValue > 0 ? `${formatCurrency(tank.estimatedCostValue)} (${formatExactPrice(tank.exactCostPerLiter)}/L)` : "Cost Not Set"}
           </p>
           <p className="text-[10px] text-slate-500 font-medium truncate">
             Anchor: {tank.dipAnchorLiters.toLocaleString()} L ({tank.dipAnchorLabel})
@@ -357,19 +503,31 @@ export function PumpCardsSection({
               </div>
 
               {/* Volume & Value Highlight */}
-              <div className="grid grid-cols-2 gap-2 rounded-2xl p-2.5 bg-[#f7fafe] border border-slate-100">
-                <div>
-                  <p className="text-[9px] font-bold uppercase text-blue-600">Total Volume</p>
-                  <p className="text-base font-black font-mono text-slate-900">
-                    {p.totalDispensedLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
-                  </p>
+              <div className="rounded-2xl p-2.5 bg-[#f7fafe] border border-slate-100 space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <p className="text-[9px] font-bold uppercase text-blue-600">Total Liters</p>
+                    <p className="text-base font-black font-mono text-slate-900">
+                      {p.totalDispensedLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[9px] font-bold uppercase text-emerald-600">Sales Price Value</p>
+                    <p className="text-sm font-black font-mono text-emerald-700">
+                      {formatCurrency(p.totalSalesKes)}
+                    </p>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <p className="text-[9px] font-bold uppercase text-emerald-600">Total Value</p>
-                  <p className="text-sm font-black font-mono text-emerald-700">
-                    {formatCurrency(p.totalSalesKes)}
-                  </p>
-                </div>
+                {p.totalCostKes > 0 && (
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-200/70 text-[10px] font-mono">
+                    <span className="text-slate-500">
+                      Cost: <strong className="text-blue-800">{formatCurrency(p.totalCostKes)}</strong>
+                    </span>
+                    <span className="text-indigo-700 font-bold">
+                      Margin: {formatCurrency(p.totalProfitKes)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Nozzle A & B Sub-Totals */}
@@ -411,23 +569,23 @@ export function PumpCardsSection({
       <div className="rounded-2xl bg-gradient-to-r from-[#ecfdf5] via-white to-[#eff6ff] border border-emerald-200/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 font-black text-slate-800">
           <Gauge className="w-4 h-4 text-emerald-600" />
-          <span>Pumps Grand Total ({totals.pumpCount} Pumps)</span>
+          <span>Pumps Grand Final Total ({totals.pumpCount} Pumps)</span>
         </div>
         <div className="flex flex-wrap items-center gap-4 font-mono">
           <span>
-            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Meter Balances:</span>
-            <strong className="text-slate-800 font-black">
-              {totals.totalPumpBalanceMeterLiters.toLocaleString("en-KE", { maximumFractionDigits: 1 })} L
-            </strong>
-          </span>
-          <span>
-            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Total Volume:</span>
-            <strong className="text-blue-800 font-black">
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Grand Total Liters:</span>
+            <strong className="text-slate-900 font-black">
               {totals.totalPumpVolumeLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
             </strong>
           </span>
           <span>
-            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Grand Total Value:</span>
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Cost × L:</span>
+            <strong className="text-blue-800 font-black">
+              {totals.totalPumpCostValueKes > 0 ? formatCurrency(totals.totalPumpCostValueKes) : "—"}
+            </strong>
+          </span>
+          <span>
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Sales × L:</span>
             <strong className="text-emerald-700 font-black">
               {formatCurrency(totals.totalPumpValueKes)}
             </strong>
@@ -468,9 +626,10 @@ export function NozzleBalancesSection({
       (acc, nz) => ({
         balanceMeter: acc.balanceMeter + nz.currentBalanceMeter,
         volume: acc.volume + nz.windowDispensedLiters,
+        cost: acc.cost + nz.windowCostKes,
         value: acc.value + nz.windowSalesKes,
       }),
-      { balanceMeter: 0, volume: 0, value: 0 }
+      { balanceMeter: 0, volume: 0, cost: 0, value: 0 }
     )
   }, [visibleNozzles])
 
@@ -574,18 +733,23 @@ export function NozzleBalancesSection({
 
                 <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
                   <div className="px-2 py-1.5 rounded-xl bg-blue-50/70 border border-blue-100">
-                    <span className="text-blue-600 block font-sans font-bold text-[8.5px] uppercase">Total Vol</span>
+                    <span className="text-blue-600 block font-sans font-bold text-[8.5px] uppercase">Total Liters</span>
                     <span className="font-black text-blue-900">
                       {nz.windowDispensedLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
                     </span>
                   </div>
                   <div className="px-2 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-100 text-right">
-                    <span className="text-emerald-600 block font-sans font-bold text-[8.5px] uppercase">Total Value</span>
+                    <span className="text-emerald-600 block font-sans font-bold text-[8.5px] uppercase">Sales Value</span>
                     <span className="font-black text-emerald-800 truncate block">
                       {formatCurrency(nz.windowSalesKes)}
                     </span>
                   </div>
                 </div>
+                {nz.windowCostKes > 0 && (
+                  <p className="text-[9.5px] font-mono text-slate-500">
+                    Cost Value: <strong className="text-blue-800">{formatCurrency(nz.windowCostKes)}</strong>
+                  </p>
+                )}
 
                 <div className="flex items-center justify-between gap-1 text-[9.5px] text-slate-500 pt-1 border-t border-slate-100">
                   <span className="truncate font-semibold">
@@ -623,13 +787,19 @@ export function NozzleBalancesSection({
             </strong>
           </span>
           <span>
-            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Total Vol:</span>
-            <strong className="text-blue-800 font-black">
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Grand Total Liters:</span>
+            <strong className="text-slate-900 font-black">
               {filteredSubtotal.volume.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
             </strong>
           </span>
           <span>
-            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Total Value:</span>
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Cost × L:</span>
+            <strong className="text-blue-800 font-black">
+              {filteredSubtotal.cost > 0 ? formatCurrency(filteredSubtotal.cost) : "—"}
+            </strong>
+          </span>
+          <span>
+            <span className="font-sans text-[10.5px] font-bold text-slate-500 uppercase mr-1">Sales × L:</span>
             <strong className="text-emerald-700 font-black">
               {formatCurrency(filteredSubtotal.value)}
             </strong>

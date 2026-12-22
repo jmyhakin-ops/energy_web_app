@@ -136,6 +136,8 @@ export interface NozzleBalanceSnapshot {
   fuelName: string
   fuelColor: string
   exactFuelPrice: number
+  exactCostPerLiter: number
+  costSource: "override" | "refill_station" | "refill_grade" | "none"
   status: "live" | "closed" | "idle"
   activeShiftId: number | null
   lastShiftId: number | null
@@ -147,7 +149,9 @@ export interface NozzleBalanceSnapshot {
   liveSalesKes: number
   windowDispensedLiters: number
   windowVarianceLiters: number
+  windowCostKes: number
   windowSalesKes: number
+  windowProfitKes: number
   shiftCount: number
   openMeterDiff: number
   hasMeterDrift: boolean
@@ -163,10 +167,13 @@ export interface PumpStockSnapshot {
   fuelName: string
   fuelColor: string
   exactFuelPrice: number
+  exactCostPerLiter: number
   status: "live" | "closed" | "idle"
   combinedBalanceMeterLiters: number
   totalDispensedLiters: number
+  totalCostKes: number
   totalSalesKes: number
+  totalProfitKes: number
   liveDispensedLiters: number
   liveSalesKes: number
   posLiters: number
@@ -178,10 +185,29 @@ export interface PumpStockSnapshot {
   nozzleB: NozzleBalanceSnapshot | null
 }
 
+export interface FuelGradeValuationRow {
+  fuelTypeId: number
+  fuelName: string
+  colorCode: string
+  pricePerLiter: number
+  costPerLiter: number
+  costSource: "override" | "refill_station" | "refill_grade" | "none"
+  tankLiters: number
+  tankCostKes: number
+  tankSalesKes: number
+  tankProfitKes: number
+  pumpLiters: number
+  pumpCostKes: number
+  pumpSalesKes: number
+  pumpProfitKes: number
+}
+
 export interface StockGrandTotals {
   tankCount: number
   totalTankVolumeLiters: number
+  totalTankCostValueKes: number
   totalTankValueKes: number
+  totalTankProfitKes: number
   totalAnchorVolumeLiters: number
   totalRefillsSinceAnchorLiters: number
   totalSalesSinceAnchorLiters: number
@@ -189,15 +215,21 @@ export interface StockGrandTotals {
   activePumpCount: number
   totalPumpBalanceMeterLiters: number
   totalPumpVolumeLiters: number
+  totalPumpCostValueKes: number
   totalPumpValueKes: number
+  totalPumpProfitKes: number
   nozzleCount: number
   activeNozzleCount: number
   totalNozzleBalanceMeterLiters: number
   totalNozzleVolumeLiters: number
+  totalNozzleCostValueKes: number
   totalNozzleValueKes: number
+  totalNozzleProfitKes: number
   nozzleAVolumeLiters: number
+  nozzleACostKes: number
   nozzleAValueKes: number
   nozzleBVolumeLiters: number
+  nozzleBCostKes: number
   nozzleBValueKes: number
   refillCount: number
   totalRefillVolumeLiters: number
@@ -205,6 +237,7 @@ export interface StockGrandTotals {
   netTankVarianceLiters: number
   netTankVarianceKes: number
   netPosGapLiters: number
+  fuelGradeValuations: FuelGradeValuationRow[]
 }
 
 export interface EnrichedShiftAudit {
@@ -254,8 +287,12 @@ export interface LiveTankSnapshot {
   fuelName: string
   colorCode: string
   exactFuelPrice: number
+  exactCostPerLiter: number
+  costSource: "override" | "refill_station" | "refill_grade" | "none"
   estimatedStockLiters: number
+  estimatedCostValue: number
   estimatedStockValue: number
+  estimatedProfitValue: number
   dipAnchorLiters: number
   dipAnchorLabel: string
   refillsSinceAnchor: number
@@ -329,6 +366,61 @@ export const STATUS_STYLES: Record<
 }
 
 // ==================== SELECTORS ====================
+
+/**
+ * Resolve Buying Cost / L for a station + fuel grade from:
+ * 1) User's saved cost override on Stock Tracking, OR
+ * 2) Weighted average cost_per_liter from tanker refills at that station, OR
+ * 3) Weighted average cost_per_liter across all refills for that fuel grade.
+ */
+export function resolveFuelLandingCostPerLiter(params: {
+  stationId?: number | null
+  fuelTypeId?: number | null
+  refills: RefillFullRow[]
+  costOverrides?: Record<number, number>
+}): { costPerLiter: number; costSource: "override" | "refill_station" | "refill_grade" | "none" } {
+  const { stationId, fuelTypeId, refills, costOverrides } = params
+  if (!fuelTypeId) return { costPerLiter: 0, costSource: "none" }
+
+  const overrideVal = Number(costOverrides?.[fuelTypeId] || 0)
+  if (Number.isFinite(overrideVal) && overrideVal > 0) {
+    return { costPerLiter: overrideVal, costSource: "override" }
+  }
+
+  const computeWeighted = (rows: RefillFullRow[]) => {
+    let qtySum = 0
+    let costSum = 0
+    for (const r of rows) {
+      const c = Number(r.cost_per_liter || 0)
+      if (c <= 0) continue
+      const q = Number(r.quantity_liters || 0)
+      if (q > 0) {
+        qtySum += q
+        costSum += c * q
+      } else {
+        qtySum += 1
+        costSum += c
+      }
+    }
+    if (qtySum <= 0) return 0
+    const raw = costSum / qtySum
+    return Number(raw.toFixed(4))
+  }
+
+  if (stationId) {
+    const stationCost = computeWeighted(
+      refills.filter((r) => r.station_id === stationId && r.fuel_type_id === fuelTypeId && Number(r.cost_per_liter || 0) > 0)
+    )
+    if (stationCost > 0) return { costPerLiter: stationCost, costSource: "refill_station" }
+  }
+
+  const gradeCost = computeWeighted(
+    refills.filter((r) => r.fuel_type_id === fuelTypeId && Number(r.cost_per_liter || 0) > 0)
+  )
+  if (gradeCost > 0) return { costPerLiter: gradeCost, costSource: "refill_grade" }
+
+  return { costPerLiter: 0, costSource: "none" }
+}
 
 export function normalizeJoin<T>(val: T | T[] | null | undefined): T | null {
   if (!val) return null
@@ -636,6 +728,8 @@ export function buildNozzleSnapshotsAndHistory(params: {
   filteredClosedAudits: EnrichedShiftAudit[]
   filteredActiveShifts: ShiftRawRow[]
   salesByShiftId: Map<number, ShiftSalesAggregate>
+  refills?: RefillFullRow[]
+  costOverrides?: Record<number, number>
 }): { snapshots: NozzleBalanceSnapshot[]; history: NozzleMovementRow[] } {
   const {
     stations,
@@ -646,6 +740,8 @@ export function buildNozzleSnapshotsAndHistory(params: {
     filteredClosedAudits,
     filteredActiveShifts,
     salesByShiftId,
+    refills = [],
+    costOverrides,
   } = params
 
   const pumpMap = new Map(pumps.map((p) => [p.pump_id, p]))
@@ -767,6 +863,13 @@ export function buildNozzleSnapshotsAndHistory(params: {
       const anchor = openRow || closedRow
       const status: NozzleBalanceSnapshot["status"] = openRow ? "live" : closedRow ? "closed" : "idle"
       const unitRate = Number(anchor?.exactFuelPrice || cfg.pricePerLiter || fuelMeta?.price_per_liter || 0)
+      const resolvedFuelId = cfg.fuelTypeId ?? p.fuel_type_id ?? null
+      const costInfo = resolveFuelLandingCostPerLiter({
+        stationId: p.station_id,
+        fuelTypeId: resolvedFuelId,
+        refills,
+        costOverrides,
+      })
       const liveDisp = openRow?.dispensedLiters ?? 0
       const liveKes =
         openRow && openRow.totalAmountKes > 0
@@ -774,6 +877,12 @@ export function buildNozzleSnapshotsAndHistory(params: {
           : unitRate > 0
           ? Number((liveDisp * unitRate).toFixed(2))
           : 0
+      const windowDisp = Number((agg?.dispensed ?? 0).toFixed(3))
+      const windowSales = Number((agg?.sales ?? 0).toFixed(2))
+      const windowCost =
+        costInfo.costPerLiter > 0 ? Number((windowDisp * costInfo.costPerLiter).toFixed(2)) : 0
+      const windowProfit =
+        costInfo.costPerLiter > 0 ? Number((windowSales - windowCost).toFixed(2)) : 0
 
       snapshots.push({
         key: k,
@@ -785,10 +894,12 @@ export function buildNozzleSnapshotsAndHistory(params: {
         stationId: p.station_id,
         stationName: stMeta?.station_name || anchor?.stationName || "Station",
         stationCode: stMeta?.station_code || "",
-        fuelTypeId: cfg.fuelTypeId ?? p.fuel_type_id ?? null,
+        fuelTypeId: resolvedFuelId,
         fuelName: anchor?.fuelName || cfg.fuelName || fuelMeta?.fuel_name || "Fuel",
         fuelColor: anchor?.fuelColor || cfg.colorCode || fuelMeta?.color_code || "#2563eb",
         exactFuelPrice: unitRate,
+        exactCostPerLiter: costInfo.costPerLiter,
+        costSource: costInfo.costSource,
         status,
         activeShiftId: openRow?.pumpShiftId ?? null,
         lastShiftId: anchor?.pumpShiftId ?? null,
@@ -798,9 +909,11 @@ export function buildNozzleSnapshotsAndHistory(params: {
         currentBalanceMeter: openRow ? openRow.actualClosingMeter : closedRow?.actualClosingMeter ?? 0,
         liveDispensedLiters: liveDisp,
         liveSalesKes: liveKes,
-        windowDispensedLiters: Number((agg?.dispensed ?? 0).toFixed(3)),
+        windowDispensedLiters: windowDisp,
         windowVarianceLiters: Number((agg?.variance ?? 0).toFixed(3)),
-        windowSalesKes: Number((agg?.sales ?? 0).toFixed(2)),
+        windowCostKes: windowCost,
+        windowSalesKes: windowSales,
+        windowProfitKes: windowProfit,
         shiftCount: agg?.count ?? 0,
         openMeterDiff: agg?.openMeterDiff ?? 0,
         hasMeterDrift:
@@ -856,6 +969,12 @@ export function buildPumpSnapshots(params: {
     const totalSalesKes = Number(
       ((nA?.windowSalesKes ?? 0) + (nB?.windowSalesKes ?? 0)).toFixed(2)
     )
+    const exactCostPerLiter = Number(nA?.exactCostPerLiter || nB?.exactCostPerLiter || 0)
+    const totalCostKes = Number(
+      ((nA?.windowCostKes ?? 0) + (nB?.windowCostKes ?? 0)).toFixed(2)
+    )
+    const totalProfitKes =
+      totalCostKes > 0 ? Number((totalSalesKes - totalCostKes).toFixed(2)) : 0
     const liveDispensedLiters = Number(
       ((nA?.liveDispensedLiters ?? 0) + (nB?.liveDispensedLiters ?? 0)).toFixed(3)
     )
@@ -887,10 +1006,13 @@ export function buildPumpSnapshots(params: {
       fuelName: ft?.fuel_name || nA?.fuelName || "Fuel",
       fuelColor: ft?.color_code || nA?.fuelColor || "#2563eb",
       exactFuelPrice: Number(ft?.price_per_liter || nA?.exactFuelPrice || nB?.exactFuelPrice || 0),
+      exactCostPerLiter,
       status,
       combinedBalanceMeterLiters,
       totalDispensedLiters,
+      totalCostKes,
       totalSalesKes,
+      totalProfitKes,
       liveDispensedLiters,
       liveSalesKes,
       posLiters,
@@ -905,7 +1027,8 @@ export function buildPumpSnapshots(params: {
 }
 
 /**
- * Compute authoritative Grand Totals across Tanks, Pumps, Nozzles (A & B), Deliveries & Variances.
+ * Compute authoritative Grand Totals across Tanks, Pumps, Nozzles (A & B), Deliveries & Variances,
+ * including both Cost-Price Valuation (Cost/L x Total Liters) and Sales-Price Valuation (Sell/L x Total Liters).
  */
 export function buildStockGrandTotals(params: {
   liveTanks: LiveTankSnapshot[]
@@ -913,16 +1036,71 @@ export function buildStockGrandTotals(params: {
   nozzleSnapshots: NozzleBalanceSnapshot[]
   filteredRefills: RefillFullRow[]
   enrichedAudits: EnrichedShiftAudit[]
+  fuelTypes?: FuelTypeInfo[]
+  allRefills?: RefillFullRow[]
+  costOverrides?: Record<number, number>
 }): StockGrandTotals {
-  const { liveTanks, pumpSnapshots, nozzleSnapshots, filteredRefills, enrichedAudits } = params
+  const {
+    liveTanks,
+    pumpSnapshots,
+    nozzleSnapshots,
+    filteredRefills,
+    enrichedAudits,
+    fuelTypes = [],
+    allRefills = [],
+    costOverrides,
+  } = params
 
   const nozzleARows = nozzleSnapshots.filter((n) => n.nozzleNumber === 1)
   const nozzleBRows = nozzleSnapshots.filter((n) => n.nozzleNumber === 2)
 
+  const totalTankCostValueKes = liveTanks.reduce((s, t) => s + t.estimatedCostValue, 0)
+  const totalTankValueKes = liveTanks.reduce((s, t) => s + t.estimatedStockValue, 0)
+  const totalPumpCostValueKes = pumpSnapshots.reduce((s, p) => s + p.totalCostKes, 0)
+  const totalPumpValueKes = pumpSnapshots.reduce((s, p) => s + p.totalSalesKes, 0)
+  const totalNozzleCostValueKes = nozzleSnapshots.reduce((s, n) => s + n.windowCostKes, 0)
+  const totalNozzleValueKes = nozzleSnapshots.reduce((s, n) => s + n.windowSalesKes, 0)
+
+  const fuelGradeValuations: FuelGradeValuationRow[] = fuelTypes
+    .map((ft) => {
+      const gradeTanks = liveTanks.filter((t) => t.fuelTypeId === ft.fuel_type_id)
+      const gradePumps = pumpSnapshots.filter((p) => p.fuelTypeId === ft.fuel_type_id)
+      const costInfo = resolveFuelLandingCostPerLiter({
+        fuelTypeId: ft.fuel_type_id,
+        refills: allRefills,
+        costOverrides,
+      })
+      const tL = gradeTanks.reduce((s, t) => s + t.estimatedStockLiters, 0)
+      const tCost = gradeTanks.reduce((s, t) => s + t.estimatedCostValue, 0)
+      const tSales = gradeTanks.reduce((s, t) => s + t.estimatedStockValue, 0)
+      const pL = gradePumps.reduce((s, p) => s + p.totalDispensedLiters, 0)
+      const pCost = gradePumps.reduce((s, p) => s + p.totalCostKes, 0)
+      const pSales = gradePumps.reduce((s, p) => s + p.totalSalesKes, 0)
+      return {
+        fuelTypeId: ft.fuel_type_id,
+        fuelName: ft.fuel_name,
+        colorCode: ft.color_code || "#2563eb",
+        pricePerLiter: Number(ft.price_per_liter || 0),
+        costPerLiter: gradeTanks[0]?.exactCostPerLiter || costInfo.costPerLiter,
+        costSource: gradeTanks[0]?.costSource || costInfo.costSource,
+        tankLiters: tL,
+        tankCostKes: tCost,
+        tankSalesKes: tSales,
+        tankProfitKes: tCost > 0 ? tSales - tCost : 0,
+        pumpLiters: pL,
+        pumpCostKes: pCost,
+        pumpSalesKes: pSales,
+        pumpProfitKes: pCost > 0 ? pSales - pCost : 0,
+      }
+    })
+    .filter((g) => g.tankLiters > 0 || g.pumpLiters > 0 || liveTanks.some((t) => t.fuelTypeId === g.fuelTypeId))
+
   return {
     tankCount: liveTanks.length,
     totalTankVolumeLiters: liveTanks.reduce((s, t) => s + t.estimatedStockLiters, 0),
-    totalTankValueKes: liveTanks.reduce((s, t) => s + t.estimatedStockValue, 0),
+    totalTankCostValueKes,
+    totalTankValueKes,
+    totalTankProfitKes: totalTankCostValueKes > 0 ? totalTankValueKes - totalTankCostValueKes : 0,
     totalAnchorVolumeLiters: liveTanks.reduce((s, t) => s + t.dipAnchorLiters, 0),
     totalRefillsSinceAnchorLiters: liveTanks.reduce((s, t) => s + t.refillsSinceAnchor, 0),
     totalSalesSinceAnchorLiters: liveTanks.reduce((s, t) => s + t.salesSinceAnchor, 0),
@@ -930,15 +1108,21 @@ export function buildStockGrandTotals(params: {
     activePumpCount: pumpSnapshots.filter((p) => p.status === "live").length,
     totalPumpBalanceMeterLiters: pumpSnapshots.reduce((s, p) => s + p.combinedBalanceMeterLiters, 0),
     totalPumpVolumeLiters: pumpSnapshots.reduce((s, p) => s + p.totalDispensedLiters, 0),
-    totalPumpValueKes: pumpSnapshots.reduce((s, p) => s + p.totalSalesKes, 0),
+    totalPumpCostValueKes,
+    totalPumpValueKes,
+    totalPumpProfitKes: totalPumpCostValueKes > 0 ? totalPumpValueKes - totalPumpCostValueKes : 0,
     nozzleCount: nozzleSnapshots.length,
     activeNozzleCount: nozzleSnapshots.filter((n) => n.status === "live").length,
     totalNozzleBalanceMeterLiters: nozzleSnapshots.reduce((s, n) => s + n.currentBalanceMeter, 0),
     totalNozzleVolumeLiters: nozzleSnapshots.reduce((s, n) => s + n.windowDispensedLiters, 0),
-    totalNozzleValueKes: nozzleSnapshots.reduce((s, n) => s + n.windowSalesKes, 0),
+    totalNozzleCostValueKes,
+    totalNozzleValueKes,
+    totalNozzleProfitKes: totalNozzleCostValueKes > 0 ? totalNozzleValueKes - totalNozzleCostValueKes : 0,
     nozzleAVolumeLiters: nozzleARows.reduce((s, n) => s + n.windowDispensedLiters, 0),
+    nozzleACostKes: nozzleARows.reduce((s, n) => s + n.windowCostKes, 0),
     nozzleAValueKes: nozzleARows.reduce((s, n) => s + n.windowSalesKes, 0),
     nozzleBVolumeLiters: nozzleBRows.reduce((s, n) => s + n.windowDispensedLiters, 0),
+    nozzleBCostKes: nozzleBRows.reduce((s, n) => s + n.windowCostKes, 0),
     nozzleBValueKes: nozzleBRows.reduce((s, n) => s + n.windowSalesKes, 0),
     refillCount: filteredRefills.length,
     totalRefillVolumeLiters: filteredRefills.reduce((s, r) => s + Number(r.quantity_liters || 0), 0),
@@ -946,6 +1130,7 @@ export function buildStockGrandTotals(params: {
     netTankVarianceLiters: enrichedAudits.reduce((s, r) => s + r.tankVariance, 0),
     netTankVarianceKes: enrichedAudits.reduce((s, r) => s + r.tankVarianceKes, 0),
     netPosGapLiters: enrichedAudits.reduce((s, r) => s + r.meterVsPosDiff, 0),
+    fuelGradeValuations,
   }
 }
 
@@ -1122,8 +1307,9 @@ export function computeLiveTankSnapshots(params: {
   dipReadings: DipFullRow[]
   refills: RefillFullRow[]
   sales: TankSaleRow[]
+  costOverrides?: Record<number, number>
 }): LiveTankSnapshot[] {
-  const { stations, fuelTypes, pumps, closedShifts, openShifts, dipReadings, refills, sales } = params
+  const { stations, fuelTypes, pumps, closedShifts, openShifts, dipReadings, refills, sales, costOverrides } = params
   const snapshots: LiveTankSnapshot[] = []
 
   for (const st of stations) {
@@ -1157,6 +1343,15 @@ export function computeLiveTankSnapshots(params: {
       ).length
 
       const liters = baseline.autoOpeningDipLiters
+      const costInfo = resolveFuelLandingCostPerLiter({
+        stationId: st.station_id,
+        fuelTypeId: ft.fuel_type_id,
+        refills,
+        costOverrides,
+      })
+      const sellVal = liters * (ft.price_per_liter || 0)
+      const costVal = costInfo.costPerLiter > 0 ? liters * costInfo.costPerLiter : 0
+      const profitVal = costInfo.costPerLiter > 0 ? sellVal - costVal : 0
       const healthTier: LiveTankSnapshot["healthTier"] =
         liters <= 500 ? "critical" : liters <= 2500 ? "low" : "healthy"
 
@@ -1169,8 +1364,12 @@ export function computeLiveTankSnapshots(params: {
         fuelName: ft.fuel_name,
         colorCode: ft.color_code || "#2563eb",
         exactFuelPrice: ft.price_per_liter || 0,
+        exactCostPerLiter: costInfo.costPerLiter,
+        costSource: costInfo.costSource,
         estimatedStockLiters: liters,
-        estimatedStockValue: liters * (ft.price_per_liter || 0),
+        estimatedCostValue: costVal,
+        estimatedStockValue: sellVal,
+        estimatedProfitValue: profitVal,
         dipAnchorLiters: baseline.dipAnchorLiters,
         dipAnchorLabel: baseline.dipAnchorLabel,
         refillsSinceAnchor: baseline.refillsSinceAnchor,

@@ -296,6 +296,14 @@ export interface ShiftDraftRecord {
   cashVariance?: number
 }
 
+export interface TempClosedRecord {
+  version: 1
+  status: "TEMP_CLOSED"
+  tempClosedAt: string
+  tempClosedBy: string
+  note?: string
+}
+
 const AUDIT_START = "[OPEN_AUDIT]"
 const AUDIT_END = "[/OPEN_AUDIT]"
 const CLOSE_AUDIT_START = "[CLOSE_AUDIT]"
@@ -304,6 +312,8 @@ const SHIFT_SUMMARY_START = "[SHIFT_SUMMARY]"
 const SHIFT_SUMMARY_END = "[/SHIFT_SUMMARY]"
 const SHIFT_DRAFT_START = "[SHIFT_DRAFT]"
 const SHIFT_DRAFT_END = "[/SHIFT_DRAFT]"
+const TEMP_CLOSED_START = "[TEMP_CLOSED]"
+const TEMP_CLOSED_END = "[/TEMP_CLOSED]"
 
 /**
  * Compute authoritative expected underground tank stock & automatic shift opening readings
@@ -543,24 +553,55 @@ export function serializeOpeningAuditNotes(audit: OpeningAuditRecord, extraNote?
 }
 
 /**
+ * Extract structured TempClosedRecord if shift was temporarily closed for reconciliation.
+ */
+export function parseTempClosedNotes(notes: string | null | undefined): TempClosedRecord | null {
+  if (!notes) return null
+  const startIdx = notes.indexOf(TEMP_CLOSED_START)
+  const endIdx = notes.indexOf(TEMP_CLOSED_END)
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return null
+  try {
+    const jsonStr = notes.slice(startIdx + TEMP_CLOSED_START.length, endIdx).trim()
+    return JSON.parse(jsonStr) as TempClosedRecord
+  } catch {
+    return null
+  }
+}
+
+export function isShiftTempClosed(notes: string | null | undefined): boolean {
+  return Boolean(parseTempClosedNotes(notes))
+}
+
+export function stripTempClosedTag(notes: string | null | undefined): string {
+  if (!notes) return ""
+  return notes.replace(/\[TEMP_CLOSED\][\s\S]*?\[\/TEMP_CLOSED\]\s*/g, "").trim()
+}
+
+/**
  * Preserve any existing [OPEN_AUDIT] block and embed [CLOSE_AUDIT] and [SHIFT_SUMMARY] when closing a shift.
+ * When tempClosed is passed, keeps [SHIFT_DRAFT] and attaches [TEMP_CLOSED] for reconciliation; when omitted/null, finalizes cleanly.
  */
 export function mergeClosingHandoverNotes(
   existingNotes: string | null | undefined,
   closingNotes: string,
   closeAudit?: ClosingAuditRecord | null,
-  shiftSummary?: AttendantShiftSummaryRecord | null
+  shiftSummary?: AttendantShiftSummaryRecord | null,
+  tempClosed?: TempClosedRecord | null
 ): string | null {
   const openBlockMatch = existingNotes?.match(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]/)
+  const draftBlockMatch = tempClosed ? existingNotes?.match(/\[SHIFT_DRAFT\][\s\S]*?\[\/SHIFT_DRAFT\]/) : null
   const cashDropsMatch = existingNotes?.match(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]/)
   const rttEventsMatch = existingNotes?.match(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]/)
   const closeBlock = closeAudit ? `${CLOSE_AUDIT_START}${JSON.stringify(closeAudit)}${CLOSE_AUDIT_END}` : null
   const summaryBlock = shiftSummary
     ? `${SHIFT_SUMMARY_START}${JSON.stringify(shiftSummary)}${SHIFT_SUMMARY_END}`
     : null
+  const tempBlock = tempClosed ? `${TEMP_CLOSED_START}${JSON.stringify(tempClosed)}${TEMP_CLOSED_END}` : null
   const cleanClosing = closingNotes.trim()
   const parts = [
     openBlockMatch?.[0],
+    tempBlock,
+    draftBlockMatch?.[0],
     closeBlock,
     summaryBlock,
     cashDropsMatch?.[0],
@@ -627,6 +668,7 @@ export function mergeDraftHandoverNotes(
   draftRecord: ShiftDraftRecord
 ): string {
   const openBlockMatch = existingNotes?.match(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]/)
+  const tempBlockMatch = existingNotes?.match(/\[TEMP_CLOSED\][\s\S]*?\[\/TEMP_CLOSED\]/)
   const closeBlockMatch = existingNotes?.match(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]/)
   const summaryBlockMatch = existingNotes?.match(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]/)
   const cashDropsMatch = existingNotes?.match(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]/)
@@ -635,6 +677,7 @@ export function mergeDraftHandoverNotes(
   const cleanPlain = draftRecord.remarks?.trim() || stripOpeningAuditTag(existingNotes)
   const parts = [
     openBlockMatch?.[0],
+    tempBlockMatch?.[0],
     closeBlockMatch?.[0],
     summaryBlockMatch?.[0],
     draftBlock,
@@ -668,6 +711,7 @@ export function stripOpeningAuditTag(notes: string | null | undefined): string {
     .replace(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]\s*/g, "")
     .replace(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]\s*/g, "")
     .replace(/\[SHIFT_DRAFT\][\s\S]*?\[\/SHIFT_DRAFT\]\s*/g, "")
+    .replace(/\[TEMP_CLOSED\][\s\S]*?\[\/TEMP_CLOSED\]\s*/g, "")
     .replace(/\[NOZZLE_LIVE\][\s\S]*?\[\/NOZZLE_LIVE\]\s*/g, "")
     .replace(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]\s*/g, "")
     .replace(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]\s*/g, "")

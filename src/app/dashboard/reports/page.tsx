@@ -9,6 +9,7 @@ import {
   Download,
   Droplets,
   FileSpreadsheet,
+  FileText,
   Filter,
   Fuel,
   Gauge,
@@ -47,6 +48,7 @@ import {
   ExecutiveReportsDataGrid,
   type ReportGridTab,
 } from "@/components/reports/reports-datagrid"
+import { DirectorsReportModal } from "@/components/reports/directors-report-modal"
 import { c2bHostClient } from "@/components/c2b-payments/c2b-intelligence"
 import { buildUltraFinancialReport, type UltraFinancialPack } from "@/lib/ultra-accounting-engine"
 import {
@@ -107,6 +109,7 @@ export default function ReportsPage() {
   const [financialPack, setFinancialPack] = useState<UltraFinancialPack | null>(null)
   const [finLoading, setFinLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<ReportGridTab>("stations")
+  const [showDirectorsModal, setShowDirectorsModal] = useState(false)
   const gridRef = useRef<HTMLDivElement>(null)
 
   const applyPreset = (preset: DatePreset) => {
@@ -501,6 +504,13 @@ export default function ReportsPage() {
               </div>
 
               <Button
+                variant="aurora"
+                onClick={() => setShowDirectorsModal(true)}
+                className="rounded-full gap-1.5 text-xs font-bold"
+              >
+                <FileText className="w-3.5 h-3.5" /> Directors Brief / Thermal
+              </Button>
+              <Button
                 variant="outline"
                 onClick={exportMasterExcelPack}
                 className="rounded-full gap-1.5 text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
@@ -870,6 +880,15 @@ export default function ReportsPage() {
           </>
         )}
       </div>
+
+      <DirectorsReportModal
+        open={showDirectorsModal}
+        onClose={() => setShowDirectorsModal(false)}
+        initialStationId={stationId}
+        initialDateFrom={dateFrom || undefined}
+        initialDateTo={dateTo || undefined}
+        initialShiftWindow={shiftFilter}
+      />
     </DashboardLayout>
   )
 }
