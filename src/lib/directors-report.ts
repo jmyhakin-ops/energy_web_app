@@ -455,7 +455,8 @@ export function classifyShiftWindow(sh: ShiftRawRow): "day" | "night" {
   }
   const openHr = getNairobiHour(sh.opening_time)
   if (openHr !== null) {
-    return openHr >= 5 && openHr < 16 ? "day" : "night"
+    // Day shift starts 05:00–16:59 EAT; Night shift starts 17:00 (5:00 PM) and runs overnight until morning
+    return openHr >= 5 && openHr < 17 ? "day" : "night"
   }
   return "day"
 }
@@ -476,7 +477,8 @@ function matchesShiftWindow(
   }
   const hr = getNairobiHour(iso)
   if (hr === null) return true
-  const isDayHour = hr >= 6 && hr < 18
+  // Day shift: 06:00–16:59 EAT; Night shift starts 17:00 (5:00 PM) and runs until 05:59/07:30 AM next day
+  const isDayHour = hr >= 6 && hr < 17
   return window === "day" ? isDayHour : !isDayHour
 }
 
@@ -782,23 +784,34 @@ export function buildDirectorsDailyReport(params: {
   const todayKey = toNairobiDateKey(new Date())
   const allShiftMetaMap = new Map<number, { shiftType: "day" | "night"; dateKey: string }>()
   for (const sh of inputs.shifts) {
-    const refTs = sh.is_closed ? sh.closing_time || sh.opening_time : sh.opening_time
-    const dk = sh.is_closed
-      ? toNairobiDateKey(refTs)
-      : effectiveDateTo >= todayKey
-        ? todayKey
-        : toNairobiDateKey(sh.opening_time)
+    // Operational date of EVERY shift (open or closed) is strictly its START date (opening_time EAT).
+    // Example: Night Shift starting 23rd 17:00 and ending 24th 07:30 belongs strictly to the 23rd,
+    // never to the 24th Day Shift or 24th full-day filter.
+    const dk = toNairobiDateKey(sh.opening_time || sh.closing_time)
     allShiftMetaMap.set(sh.pump_shift_id, {
       shiftType: classifyShiftWindow(sh),
       dateKey: dk,
     })
   }
 
-  // 1. Filter POS Fuel Sales in Range & Shift Window
+  const getSaleOperationalDateKey = (s: {
+    pump_shift_id?: number | null
+    sale_time?: string | null
+    created_at?: string | null
+  }): string => {
+    if (s.pump_shift_id) {
+      const shMeta = allShiftMetaMap.get(s.pump_shift_id)
+      if (shMeta?.dateKey) return shMeta.dateKey
+    }
+    return toNairobiDateKey(s.sale_time || s.created_at)
+  }
+
+  // 1. Filter POS Fuel Sales in Range & Shift Window (bucketed by shift start date when linked to a shift)
   const filteredFuelSales = inputs.sales.filter((s) => {
     if (stationId && s.station_id !== stationId) return false
     const ts = s.sale_time || s.created_at
-    if (!isInDateRange(ts, effectiveDateFrom, effectiveDateTo)) return false
+    const opDateKey = getSaleOperationalDateKey(s)
+    if (!isInDateRange(opDateKey, effectiveDateFrom, effectiveDateTo)) return false
     if (shiftWindow !== "all") {
       const shMeta = s.pump_shift_id ? allShiftMetaMap.get(s.pump_shift_id) : undefined
       if (shMeta) {
@@ -838,20 +851,14 @@ export function buildDirectorsDailyReport(params: {
     else agg.cash += amt
   }
 
-  // 2. Filter Shifts in Range (closed on target date OR currently open/active from target date)
+  // 2. Filter Shifts in Range strictly by shift start date (opening_time EAT)
   const relevantShifts = inputs.shifts.filter((sh) => {
     if (stationId && sh.station_id !== stationId) return false
     const meta = allShiftMetaMap.get(sh.pump_shift_id)
-    const dk = meta?.dateKey || ""
+    const dk = meta?.dateKey || toNairobiDateKey(sh.opening_time || sh.closing_time)
     const stType = meta?.shiftType || classifyShiftWindow(sh)
     if (shiftWindow !== "all" && stType !== shiftWindow) return false
-    if (sh.is_closed) {
-      return isInDateRange(dk, effectiveDateFrom, effectiveDateTo)
-    }
-    if (effectiveDateTo >= todayKey) {
-      return dk >= effectiveDateFrom && dk <= effectiveDateTo
-    }
-    return isInDateRange(sh.opening_time, effectiveDateFrom, effectiveDateTo)
+    return isInDateRange(dk, effectiveDateFrom, effectiveDateTo)
   })
 
   // 3. Build Per-Pump Meter Lines (with Dual-Nozzle A & B)
@@ -1499,7 +1506,7 @@ export function buildDirectorsDailyReport(params: {
       })
       const meta = allShiftMetaMap.get(sh.pump_shift_id)
       const shiftType = meta?.shiftType || classifyShiftWindow(sh)
-      const dateKey = meta?.dateKey || toNairobiDateKey(sh.closing_time || sh.opening_time)
+      const dateKey = meta?.dateKey || toNairobiDateKey(sh.opening_time || sh.closing_time)
       const configured = p
         ? getNozzlesForPump(p.pump_id, {
             fuel_type_id: p.fuel_type_id,
@@ -1582,7 +1589,11 @@ export function buildDirectorsDailyReport(params: {
       const profitKes = costInfo.costPerLiter > 0 ? Number((salesKes - costKes).toFixed(2)) : 0
 
       const cashK = shAgg && shAgg.amount > 0 ? shAgg.cash : Number(sh.cash_sales || 0)
-      const mpesaK = shAgg && shAgg.amount > 0 ? shAgg.mpesa : Number(sh.mpesa_sales || 0)
+      const mpesaK = sh.is_closed
+        ? Math.max(Number(sh.mpesa_sales || 0), shAgg?.mpesa || 0)
+        : shAgg && shAgg.amount > 0
+          ? shAgg.mpesa
+          : Number(sh.mpesa_sales || 0)
       const creditK = shAgg && shAgg.amount > 0 ? shAgg.credit : Number(sh.credit_sales || 0)
       const cardK = shAgg ? shAgg.card : 0
 
@@ -1717,7 +1728,7 @@ export function buildDirectorsDailyReport(params: {
   const dateKeySet = new Set<string>()
   for (const sr of shiftRows) if (sr.dateKey) dateKeySet.add(sr.dateKey)
   for (const s of filteredFuelSales) {
-    const dk = toNairobiDateKey(s.sale_time || s.created_at)
+    const dk = getSaleOperationalDateKey(s)
     if (dk) dateKeySet.add(dk)
   }
   for (const gs of filteredGasSales) {
@@ -1751,7 +1762,7 @@ export function buildDirectorsDailyReport(params: {
       // Include unshifted fuel POS sales stamped on dk so cash/mpesa stays complete
       const unshiftedFuelOnDate = filteredFuelSales.filter((s) => {
         if (s.pump_shift_id && shiftIdsOnDate.has(s.pump_shift_id)) return false
-        return toNairobiDateKey(s.sale_time || s.created_at) === dk
+        return getSaleOperationalDateKey(s) === dk
       })
 
       let unshiftedL = 0

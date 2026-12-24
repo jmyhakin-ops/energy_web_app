@@ -40,6 +40,7 @@ import {
   printCreditThermalReceipt,
 } from "@/lib/credit-receipt-print"
 import {
+  clampSaleTimeStrictlyToShift,
   computeSaleTimeInsideShift,
   doesTimeOverlapShift,
   findBestShiftForC2BTime,
@@ -47,6 +48,8 @@ import {
   fromNairobiDateTimeLocalValue,
   isC2BShiftHandoverLocked,
   isC2BShiftTempClosed,
+  isTimeStrictlyInsideShift,
+  isTxnMatchingShiftDateOrWindow,
   toNairobiDateKey,
   toNairobiDateTimeLocalValue,
   type AttendantC2BRollup,
@@ -333,6 +336,48 @@ export function AttendantC2BLeaderboardCard({
 
 // ==================== 4. SHARED STATION -> PUMP -> SHIFT -> ATTENDANT FORM PICKER ====================
 
+function validateStrictShiftLinkTarget(
+  params: {
+    category?: C2BCategory
+    stationId: number
+    pumpId: number
+    shiftOption: number | "NEW_OPEN_SHIFT"
+    saleTimeIso?: string
+  },
+  shifts: C2BShiftMeta[],
+  fallbackTxnIso?: string | null
+): string | null {
+  if (params.category && params.category !== "fuel") return null
+  if (typeof params.shiftOption !== "number") return null
+  const sh = shifts.find((s) => s.pump_shift_id === params.shiftOption)
+  if (!sh) return `Shift #${params.shiftOption} was not found.`
+  if (sh.station_id && sh.station_id !== params.stationId) {
+    return `Shift #${sh.pump_shift_id} belongs to Station #${sh.station_id}, not Station #${params.stationId}.`
+  }
+  if (sh.pump_id !== params.pumpId) {
+    return `Shift #${sh.pump_shift_id} belongs to Pump #${sh.pump_id}. Pick the matching pump for this shift.`
+  }
+  const effectiveIso = params.saleTimeIso || fallbackTxnIso
+  if (!isTimeStrictlyInsideShift(effectiveIso, sh, 1)) {
+    const openLbl = toNairobiDateTimeLocalValue(sh.opening_time).replace("T", " ")
+    const closeLbl = sh.closing_time ? toNairobiDateTimeLocalValue(sh.closing_time).replace("T", " ") : "LIVE"
+    return `Sale Date & Time must sit strictly inside Shift #${sh.pump_shift_id} (${openLbl} → ${closeLbl} EAT). Click "= Shift Window" or choose the exact matching shift.`
+  }
+  return null
+}
+
+function autoAlignSaleTimeForShiftPick(sh: C2BShiftMeta | undefined, preferredIso?: string | null): string | undefined {
+  if (!sh) return preferredIso || undefined
+  const openMs = new Date(sh.opening_time).getTime()
+  const prefMs = preferredIso ? new Date(preferredIso).getTime() : NaN
+  // If payment occurred strictly BEFORE the selected shift even started, keep original timestamp so strict blocker alerts Admin instead of hiding a wrong-date pick
+  if (Number.isFinite(openMs) && Number.isFinite(prefMs) && prefMs < openMs - 2 * 60_000) {
+    return new Date(prefMs).toISOString()
+  }
+  // If inside [open .. close] keeps exact time; if post-close late payment on a closed shift, pins strictly inside shift
+  return clampSaleTimeStrictlyToShift(sh, preferredIso)
+}
+
 function StationPumpShiftAttendantPicker({
   amountKes,
   defaultStationId,
@@ -360,7 +405,9 @@ function StationPumpShiftAttendantPicker({
   value: CreateSaleLinkPayload
   onChange: (next: CreateSaleLinkPayload) => void
 }) {
-  const [shiftScope, setShiftScope] = useState<"all" | "closed" | "open" | "same_date">("all")
+  const [shiftScope, setShiftScope] = useState<"strict_time" | "same_date" | "closed" | "open" | "all">(
+    txnTimeIso ? "strict_time" : "all"
+  )
   const [showAllStationPumpsShifts, setShowAllStationPumpsShifts] = useState(false)
 
   const fuelMap = useMemo(() => {
@@ -386,20 +433,26 @@ function StationPumpShiftAttendantPicker({
     return filtered.length > 0 ? filtered : pumps.filter((p) => p.is_active !== false)
   }, [pumps, value.stationId])
 
-  const txnDateKey = useMemo(() => toNairobiDateKey(txnTimeIso || value.saleTimeIso), [txnTimeIso, value.saleTimeIso])
-
   const baseStationShifts = useMemo(() => {
     const exactPumpShifts = shifts.filter((sh) => sh.pump_id === value.pumpId)
     const stationShifts = shifts.filter((sh) => sh.station_id === value.stationId)
     const pool = showAllStationPumpsShifts || exactPumpShifts.length === 0 ? stationShifts : exactPumpShifts
     return [...pool].sort((a, b) => {
-      const aMatch = doesTimeOverlapShift(txnTimeIso, a, 45) ? 0 : 1
-      const bMatch = doesTimeOverlapShift(txnTimeIso, b, 45) ? 0 : 1
-      if (aMatch !== bMatch) return aMatch - bMatch
+      const aStrict = isTimeStrictlyInsideShift(txnTimeIso, a, 1) ? 0 : isTxnMatchingShiftDateOrWindow(txnTimeIso, a) ? 1 : 2
+      const bStrict = isTimeStrictlyInsideShift(txnTimeIso, b, 1) ? 0 : isTxnMatchingShiftDateOrWindow(txnTimeIso, b) ? 1 : 2
+      if (aStrict !== bStrict) return aStrict - bStrict
       return (b.opening_time || "").localeCompare(a.opening_time || "")
     })
   }, [shifts, value.pumpId, value.stationId, showAllStationPumpsShifts, txnTimeIso])
 
+  const strictTimeShifts = useMemo(
+    () => (txnTimeIso ? baseStationShifts.filter((s) => isTimeStrictlyInsideShift(txnTimeIso, s, 2)) : baseStationShifts),
+    [baseStationShifts, txnTimeIso]
+  )
+  const sameDateShifts = useMemo(
+    () => (txnTimeIso ? baseStationShifts.filter((s) => isTxnMatchingShiftDateOrWindow(txnTimeIso, s)) : baseStationShifts),
+    [baseStationShifts, txnTimeIso]
+  )
   const closedShiftCount = useMemo(
     () => baseStationShifts.filter((s) => s.is_closed || isC2BShiftHandoverLocked(s.handover_notes)).length,
     [baseStationShifts]
@@ -409,26 +462,29 @@ function StationPumpShiftAttendantPicker({
     [baseStationShifts]
   )
 
+  useEffect(() => {
+    if (!txnTimeIso) {
+      setShiftScope("all")
+      return
+    }
+    if (strictTimeShifts.length > 0) setShiftScope("strict_time")
+    else if (sameDateShifts.length > 0) setShiftScope("same_date")
+    else setShiftScope("all")
+  }, [txnTimeIso, value.pumpId, strictTimeShifts.length, sameDateShifts.length])
+
   const pumpShifts = useMemo(() => {
     let list = baseStationShifts
-    if (shiftScope === "closed") list = baseStationShifts.filter((s) => s.is_closed || isC2BShiftHandoverLocked(s.handover_notes))
+    if (shiftScope === "strict_time") list = strictTimeShifts
+    else if (shiftScope === "same_date") list = sameDateShifts
+    else if (shiftScope === "closed") list = baseStationShifts.filter((s) => s.is_closed || isC2BShiftHandoverLocked(s.handover_notes))
     else if (shiftScope === "open") list = baseStationShifts.filter((s) => !s.is_closed && !isC2BShiftHandoverLocked(s.handover_notes))
-    else if (shiftScope === "same_date" && txnDateKey) {
-      const sameDay = baseStationShifts.filter(
-        (s) =>
-          toNairobiDateKey(s.opening_time) === txnDateKey ||
-          (s.closing_time && toNairobiDateKey(s.closing_time) === txnDateKey) ||
-          doesTimeOverlapShift(txnTimeIso, s, 60)
-      )
-      if (sameDay.length > 0) list = sameDay
-    }
-    // Keep currently selected shift visible even if filter switched
+    // Keep currently selected shift visible even if user switches scope tab
     if (typeof value.shiftOption === "number" && !list.some((s) => s.pump_shift_id === value.shiftOption)) {
       const current = shifts.find((s) => s.pump_shift_id === value.shiftOption)
       if (current) return [current, ...list]
     }
     return list
-  }, [baseStationShifts, shiftScope, txnDateKey, txnTimeIso, value.shiftOption, shifts])
+  }, [baseStationShifts, shiftScope, strictTimeShifts, sameDateShifts, value.shiftOption, shifts])
 
   const timeMatchedShift = useMemo(
     () => findBestShiftForC2BTime(shifts, { stationId: value.stationId, pumpId: value.pumpId, txnTimeIso }),
@@ -488,8 +544,8 @@ function StationPumpShiftAttendantPicker({
       attendantId: bestShift?.attendant_id || stationAtt?.attendant_id || value.attendantId || users[0]?.user_id || 1,
       fuelTypeId: preferredPump?.fuel_type_id ?? null,
       pricePerLiter: Number(fuel?.price_per_liter || 0) || value.pricePerLiter || 178.7,
-      saleTimeIso: bestShift?.is_closed
-        ? computeSaleTimeInsideShift(bestShift, txnTimeIso || value.saleTimeIso)
+      saleTimeIso: bestShift
+        ? autoAlignSaleTimeForShiftPick(bestShift, txnTimeIso || value.saleTimeIso)
         : value.saleTimeIso || txnTimeIso || undefined,
     })
   }
@@ -506,8 +562,8 @@ function StationPumpShiftAttendantPicker({
       pricePerLiter: Number(fuel?.price_per_liter || value.pricePerLiter || 178.7),
       shiftOption: bestShift ? bestShift.pump_shift_id : "NEW_OPEN_SHIFT",
       attendantId: bestShift?.attendant_id || value.attendantId,
-      saleTimeIso: bestShift?.is_closed
-        ? computeSaleTimeInsideShift(bestShift, txnTimeIso || value.saleTimeIso)
+      saleTimeIso: bestShift
+        ? autoAlignSaleTimeForShiftPick(bestShift, txnTimeIso || value.saleTimeIso)
         : value.saleTimeIso || txnTimeIso || undefined,
     })
   }
@@ -523,13 +579,14 @@ function StationPumpShiftAttendantPicker({
     const matchedFuel = matchedPump?.fuel_type_id ? fuelMap.get(matchedPump.fuel_type_id) : undefined
     onChange({
       ...value,
+      stationId: matched?.station_id || value.stationId,
       pumpId: matched?.pump_id || value.pumpId,
       fuelTypeId: matchedPump?.fuel_type_id ?? value.fuelTypeId,
       pricePerLiter: Number(matchedFuel?.price_per_liter || value.pricePerLiter || 178.7),
       shiftOption: shiftIdNum,
       attendantId: matched?.attendant_id || value.attendantId,
-      saleTimeIso: matched?.is_closed
-        ? computeSaleTimeInsideShift(matched, txnTimeIso || value.saleTimeIso)
+      saleTimeIso: matched
+        ? autoAlignSaleTimeForShiftPick(matched, txnTimeIso || value.saleTimeIso)
         : value.saleTimeIso || txnTimeIso || undefined,
     })
   }
@@ -540,6 +597,15 @@ function StationPumpShiftAttendantPicker({
   const selectedShift =
     typeof value.shiftOption === "number" ? shifts.find((s) => s.pump_shift_id === value.shiftOption) : null
   const isSelectedTempClosed = Boolean(selectedShift?.is_closed && isC2BShiftTempClosed(selectedShift.handover_notes))
+  const isStrictInsideSelected = !selectedShift || isTimeStrictlyInsideShift(value.saleTimeIso || txnTimeIso, selectedShift, 1)
+  const isPostCloseLatePayment = Boolean(
+    selectedShift?.is_closed &&
+      selectedShift.closing_time &&
+      txnTimeIso &&
+      new Date(txnTimeIso).getTime() > new Date(selectedShift.closing_time).getTime() + 60_000
+  )
+  const minLocalBound = selectedShift ? toNairobiDateTimeLocalValue(selectedShift.opening_time) : undefined
+  const maxLocalBound = selectedShift?.closing_time ? toNairobiDateTimeLocalValue(selectedShift.closing_time) : undefined
   const callbackStName = stations.find((s) => s.station_id === defaultStationId)?.station_name
   const currentSaleTimeLocal = toNairobiDateTimeLocalValue(value.saleTimeIso || txnTimeIso)
 
@@ -608,10 +674,11 @@ function StationPumpShiftAttendantPicker({
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  { id: "all", label: `All (${baseStationShifts.length})` },
+                  { id: "strict_time", label: `Exact Time (${strictTimeShifts.length})` },
+                  { id: "same_date", label: `Date Match (${sameDateShifts.length})` },
                   { id: "closed", label: `Closed / Recon (${closedShiftCount})` },
                   { id: "open", label: `Live (${openShiftCount})` },
-                  { id: "same_date", label: "Same Date" },
+                  { id: "all", label: `All (${baseStationShifts.length})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -650,16 +717,52 @@ function StationPumpShiftAttendantPicker({
             {pumpShifts.map((sh) => {
               const attName = userMap.get(sh.attendant_id)?.full_name || `Staff #${sh.attendant_id}`
               const pName = showAllStationPumpsShifts ? pumpMap.get(sh.pump_id)?.pump_name : undefined
-              const isMatch = doesTimeOverlapShift(txnTimeIso, sh, 45)
+              const isMatch = isTimeStrictlyInsideShift(txnTimeIso, sh, 2)
               const lbl = formatC2BShiftOptionLabel(sh, attName, pName)
               return (
                 <option key={sh.pump_shift_id} value={sh.pump_shift_id}>
-                  {isMatch ? `★ MATCH · ${lbl}` : lbl}
+                  {isMatch ? `★ STRICT TIME · ${lbl}` : lbl}
                 </option>
               )
             })}
             <option value="NEW_OPEN_SHIFT">+ Auto-Open New Shift for Attendant</option>
           </select>
+
+          {selectedShift && !isStrictInsideSelected && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-[10.5px]">
+              <span className="font-bold text-rose-900">
+                Sale timestamp is outside Shift #{selectedShift.pump_shift_id} bounds ({minLocalBound?.replace("T", " ")} →{" "}
+                {maxLocalBound ? maxLocalBound.replace("T", " ") : "LIVE"} EAT). Saving is blocked until aligned.
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...value,
+                    saleTimeIso: clampSaleTimeStrictlyToShift(selectedShift, txnTimeIso || value.saleTimeIso),
+                  })
+                }
+                className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[10px]"
+              >
+                Snap Strictly Inside Shift #{selectedShift.pump_shift_id}
+              </button>
+            </div>
+          )}
+
+          {selectedShift && isStrictInsideSelected && isPostCloseLatePayment && (
+            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-[10.5px] font-bold text-amber-900">
+              Post-Close Customer Payment: M-Pesa arrived after Shift #{selectedShift.pump_shift_id} closed. Timestamp pinned inside
+              Shift #{selectedShift.pump_shift_id} — increments <strong>M-Pesa Total ONLY</strong> (meter readings &amp; total liters stay locked).
+            </div>
+          )}
+
+          {selectedShift && isStrictInsideSelected && !isPostCloseLatePayment && (
+            <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800">
+              Strict Date &amp; Time Verified inside Shift #{selectedShift.pump_shift_id} ({minLocalBound?.replace("T", " ")} →{" "}
+              {maxLocalBound ? maxLocalBound.replace("T", " ") : "LIVE"} EAT)
+              {selectedShift.is_closed ? " · Closed Shift: M-Pesa Total ONLY (Meters Locked)" : ""}
+            </div>
+          )}
 
           {timeMatchedShift && value.shiftOption !== timeMatchedShift.pump_shift_id && (
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[10.5px]">
@@ -743,6 +846,8 @@ function StationPumpShiftAttendantPicker({
           </div>
           <input
             type="datetime-local"
+            min={minLocalBound}
+            max={maxLocalBound}
             value={currentSaleTimeLocal}
             onChange={(e) => onChange({ ...value, saleTimeIso: fromNairobiDateTimeLocalValue(e.target.value) })}
             className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-[#f8fbff] text-xs font-bold font-mono text-slate-900 outline-none focus:bg-white focus:border-sky-600"
@@ -779,8 +884,8 @@ function StationPumpShiftAttendantPicker({
           {selectedShift?.is_closed && (
             <p className="text-[9.5px] font-bold text-amber-700">
               {isSelectedTempClosed
-                ? "+ Adds directly onto Temp-Closed Reconciliation shift"
-                : "+ Updates Closed Shift M-Pesa, Sales & Liters totals"}
+                ? "+ Temp-Closed Recon: M-Pesa Total ONLY (Meters Locked)"
+                : "+ Closed Shift: Increments M-Pesa Total ONLY (Meters Locked)"}
             </p>
           )}
         </div>
@@ -908,8 +1013,8 @@ export function C2BInspectorModal({
     const stAtt = attendantAssignments.find((a) => a.station_id === targetStationId && a.is_active !== false)
     const firstLub = lubricants.find((l) => l.is_active !== false) || lubricants[0]
     const firstGas = gases.find((g) => g.is_active !== false) || gases[0]
-    const defaultSaleTimeIso = bestShift?.is_closed
-      ? computeSaleTimeInsideShift(bestShift, txnTimeIso)
+    const defaultSaleTimeIso = bestShift
+      ? clampSaleTimeStrictlyToShift(bestShift, txnTimeIso)
       : txnTimeIso || new Date().toISOString()
 
     return {
@@ -977,8 +1082,8 @@ export function C2BInspectorModal({
       quantity: 1,
       unitPrice: retailUnitPrice,
       amountKes: amtKes > 0 ? amtKes : retailUnitPrice,
-      saleTimeIso: sh?.is_closed
-        ? computeSaleTimeInsideShift(sh, txnTimeIso)
+      saleTimeIso: sh
+        ? clampSaleTimeStrictlyToShift(sh, txnTimeIso)
         : txnTimeIso || buildInitialPayload.saleTimeIso,
     }
   }
@@ -1081,17 +1186,29 @@ export function C2BInspectorModal({
         if (merged.category === "fuel" && patch.pumpId !== undefined) {
           const pump = pumps.find((p) => p.pump_id === patch.pumpId)
           const f = pump?.fuel_type_id ? fuelMap.get(pump.fuel_type_id) : undefined
-          const bestSh = shifts
-            .filter((sh) => sh.pump_id === patch.pumpId || sh.station_id === merged.stationId)
-            .sort((a, b) => (a.is_closed === b.is_closed ? 0 : a.is_closed ? 1 : -1))[0]
+          const bestSh = findBestShiftForC2BTime(shifts, {
+            stationId: merged.stationId,
+            pumpId: patch.pumpId,
+            txnTimeIso,
+          })
           merged.fuelTypeId = pump?.fuel_type_id ?? merged.fuelTypeId
           merged.pricePerLiter = Number(f?.price_per_liter || merged.pricePerLiter || 178.7)
           merged.shiftOption = bestSh ? bestSh.pump_shift_id : "NEW_OPEN_SHIFT"
           merged.attendantId = bestSh?.attendant_id || merged.attendantId
+          merged.saleTimeIso = bestSh ? clampSaleTimeStrictlyToShift(bestSh, txnTimeIso || merged.saleTimeIso) : merged.saleTimeIso
         }
         if (merged.category === "fuel" && patch.shiftOption !== undefined && typeof patch.shiftOption === "number") {
           const sh = shifts.find((s) => s.pump_shift_id === patch.shiftOption)
-          if (sh?.attendant_id) merged.attendantId = sh.attendant_id
+          if (sh) {
+            merged.stationId = sh.station_id || merged.stationId
+            merged.pumpId = sh.pump_id
+            const shPump = pumps.find((p) => p.pump_id === sh.pump_id)
+            const shFuel = shPump?.fuel_type_id ? fuelMap.get(shPump.fuel_type_id) : undefined
+            merged.fuelTypeId = shPump?.fuel_type_id ?? merged.fuelTypeId
+            if (shFuel?.price_per_liter) merged.pricePerLiter = Number(shFuel.price_per_liter)
+            if (sh.attendant_id) merged.attendantId = sh.attendant_id
+            merged.saleTimeIso = clampSaleTimeStrictlyToShift(sh, txnTimeIso || merged.saleTimeIso)
+          }
         }
         if (merged.category === "lubes" && (patch.lubricantId !== undefined || patch.quantity !== undefined)) {
           const lub = merged.lubricantId ? lubMap.get(merged.lubricantId) : undefined
@@ -1127,6 +1244,13 @@ export function C2BInspectorModal({
       toast.error("Incomplete Assignment", "Select Fuel Pump & Shift.")
       return
     }
+    if (cat === "fuel") {
+      const strictErr = validateStrictShiftLinkTarget(formPayload, shifts, txnTimeIso)
+      if (strictErr) {
+        toast.error("Strict Date/Time Shift Check", strictErr)
+        return
+      }
+    }
     if (cat === "lubes" && !formPayload.lubricantId) {
       toast.error("Incomplete Assignment", "Select a Lubricant SKU.")
       return
@@ -1154,6 +1278,13 @@ export function C2BInspectorModal({
         `Fill every Fuel/Lube/Gas line cleanly so total equals ${formatCurrency(targetToAllocateKes)}.`
       )
       return
+    }
+    for (const row of splitRows) {
+      const strictErr = validateStrictShiftLinkTarget(row, shifts, txnTimeIso)
+      if (strictErr) {
+        toast.error("Strict Date/Time Shift Check", strictErr)
+        return
+      }
     }
     setSubmitting(true)
     try {
@@ -2286,8 +2417,8 @@ export function C2BBulkLinkModal({
       1,
     fuelTypeId: defaultPump?.fuel_type_id ?? null,
     pricePerLiter: Number(defaultFuel?.price_per_liter || 178.7),
-    saleTimeIso: bestShift?.is_closed
-      ? computeSaleTimeInsideShift(bestShift, bulkTxnTimeIso)
+    saleTimeIso: bestShift
+      ? clampSaleTimeStrictlyToShift(bestShift, bulkTxnTimeIso)
       : bulkTxnTimeIso || new Date().toISOString(),
   })
   const [submitting, setSubmitting] = useState(false)
@@ -2298,6 +2429,11 @@ export function C2BBulkLinkModal({
 
   const handleBulkSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const strictErr = validateStrictShiftLinkTarget(payload, shifts, bulkTxnTimeIso)
+    if (strictErr) {
+      toast.error("Strict Date/Time Shift Check", strictErr)
+      return
+    }
     setSubmitting(true)
     try {
       await onBulkCreateAndLink(txns, payload)

@@ -52,7 +52,9 @@ import {
   buildDailyC2BFlow,
   buildStationTillRollups,
   c2bHostClient,
+  clampSaleTimeStrictlyToShift,
   enrichC2BTransactions,
+  isTimeStrictlyInsideShift,
   matchesC2BSearch,
   nairobiDateDaysAgo,
   toNairobiDateKey,
@@ -628,13 +630,21 @@ export default function C2BPaymentsPage() {
   )
 
   // ===== SHARED APK-EXACT DATABASE SAVE: INSERT POS SALE ROW & MARK C2B LINKED =====
-  const resolveSaleTimestampIso = (explicitIso?: string | null, txnFallbackIso?: string | null): string => {
+  const resolveSaleTimestampIso = (
+    explicitIso?: string | null,
+    txnFallbackIso?: string | null,
+    targetShift?: C2BShiftMeta
+  ): string => {
     const candidate = explicitIso || txnFallbackIso
+    let baseIso = new Date().toISOString()
     if (candidate) {
       const parsed = new Date(candidate)
-      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString()
+      if (!Number.isNaN(parsed.getTime())) baseIso = parsed.toISOString()
     }
-    return new Date().toISOString()
+    if (targetShift) {
+      return clampSaleTimeStrictlyToShift(targetShift, baseIso)
+    }
+    return baseIso
   }
 
   const insertPosSaleRow = async (
@@ -647,7 +657,30 @@ export default function C2BPaymentsPage() {
   ): Promise<{ saleId: number; saleIdNo: string; usedReceiptNum: number }> => {
     if (!supabase) throw new Error("Database not configured")
 
-    const recordedSaleIso = resolveSaleTimestampIso(payload.saleTimeIso, txn.raw.transaction_time || txn.eventIso)
+    const targetShift = shifts.find((s) => s.pump_shift_id === resolvedShiftId)
+    if (targetShift) {
+      if (targetShift.station_id && payload.stationId && targetShift.station_id !== payload.stationId) {
+        throw new Error(`Strict Shift Guard: Shift #${resolvedShiftId} belongs to a different station.`)
+      }
+      if (payload.pumpId && targetShift.pump_id !== payload.pumpId) {
+        throw new Error(`Strict Shift Guard: Shift #${resolvedShiftId} belongs to a different pump.`)
+      }
+      const checkIso = payload.saleTimeIso || txn.raw.transaction_time || txn.eventIso
+      if (checkIso && !isTimeStrictlyInsideShift(checkIso, targetShift, 1)) {
+        // Allow post-close late payments on closed shifts by pinning inside shift; block pre-open / wrong-shift timestamps
+        const tMs = new Date(checkIso).getTime()
+        const openMs = new Date(targetShift.opening_time).getTime()
+        if (Number.isFinite(tMs) && Number.isFinite(openMs) && tMs < openMs - 60_000) {
+          throw new Error(`Strict Shift Date/Time Guard: Payment time is before Shift #${resolvedShiftId} opened.`)
+        }
+      }
+    }
+
+    const recordedSaleIso = resolveSaleTimestampIso(
+      payload.saleTimeIso,
+      txn.raw.transaction_time || txn.eventIso,
+      targetShift
+    )
     const litersSold = payload.pricePerLiter > 0 ? amountKes / payload.pricePerLiter : 0
     const customerMobile = (txn.rawPhone || txn.phoneDisplay || "C2B").slice(0, 20)
 
@@ -698,11 +731,12 @@ export default function C2BPaymentsPage() {
       throw lastError || new Error("Failed to insert POS sale record")
     }
 
-    // Update closed shift mpesa_sales/total_sales safely if reconciling onto a past closed shift
+    // Post-close customer payment on a closed shift: increment M-Pesa total ONLY.
+    // Meter readings (opening_reading, closing_reading, total_liters) & meter total_sales remain strictly locked.
     if (isTargetShiftClosed) {
       const { data: shiftNow } = await supabase
         .from("pump_shifts")
-        .select("mpesa_sales, total_sales, total_liters")
+        .select("mpesa_sales")
         .eq("pump_shift_id", resolvedShiftId)
         .single()
 
@@ -711,8 +745,6 @@ export default function C2BPaymentsPage() {
           .from("pump_shifts")
           .update({
             mpesa_sales: Number(shiftNow.mpesa_sales || 0) + amountKes,
-            total_sales: Number(shiftNow.total_sales || 0) + amountKes,
-            total_liters: Number(shiftNow.total_liters || 0) + litersSold,
           })
           .eq("pump_shift_id", resolvedShiftId)
       }
@@ -779,11 +811,13 @@ export default function C2BPaymentsPage() {
       return { shiftId: payload.shiftOption, isClosed: Boolean(found?.is_closed) }
     }
 
-    // Determine Nairobi hour for Day Shift (4) vs Night Shift (5)
+    // Determine Nairobi hour for Day Shift (4: 06:00–16:59) vs Night Shift (5: 17:00–05:59) from sale timestamp
+    const refDate = payload.saleTimeIso ? new Date(payload.saleTimeIso) : new Date()
+    const validRef = Number.isNaN(refDate.getTime()) ? new Date() : refDate
     const nairobiHour = Number(
-      new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Nairobi", hour: "2-digit", hour12: false }).format(new Date())
+      new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Nairobi", hour: "2-digit", hour12: false }).format(validRef)
     )
-    const shiftDefId = nairobiHour >= 6 && nairobiHour < 18 ? 4 : 5
+    const shiftDefId = nairobiHour >= 6 && nairobiHour < 17 ? 4 : 5
 
     const { data: opened, error: openErr } = await supabase
       .from("pump_shifts")
@@ -793,7 +827,7 @@ export default function C2BPaymentsPage() {
         attendant_id: payload.attendantId,
         station_id: payload.stationId,
         opening_reading: 0,
-        opening_time: new Date().toISOString(),
+        opening_time: validRef.toISOString(),
         is_closed: false,
         fuel_price_per_liter: payload.pricePerLiter,
       })
@@ -1183,6 +1217,12 @@ export default function C2BPaymentsPage() {
     if (!supabase) throw new Error("Database not configured")
     const nowIso = new Date().toISOString()
 
+    const { data: saleRow } = await supabase
+      .from("sales")
+      .select("sale_id, pump_shift_id, amount, total_amount, transaction_status, sale_time")
+      .eq("sale_id", saleId)
+      .single()
+
     if (txn.raw.sourceHost === "live_px" && getActiveDbSchema() === "public") {
       const { error: pxErr } = await c2bHostClient
         .from("c2b_transactions")
@@ -1198,8 +1238,30 @@ export default function C2BPaymentsPage() {
 
     await supabase
       .from("sales")
-      .update({ mpesa_receipt_number: txn.receipt })
+      .update({
+        mpesa_receipt_number: txn.receipt,
+        transaction_status: "M-PESA",
+        payment_method: "mpesa",
+      })
       .eq("sale_id", saleId)
+
+    // If attaching to a sale inside a closed shift that wasn't already M-PESA, increment closed shift M-Pesa total ONLY (meters untouched)
+    const saleShiftId = saleRow?.pump_shift_id ? Number(saleRow.pump_shift_id) : 0
+    const wasAlreadyMpesa = String(saleRow?.transaction_status || "").toUpperCase() === "M-PESA"
+    if (saleShiftId > 0 && !wasAlreadyMpesa) {
+      const { data: shiftNow } = await supabase
+        .from("pump_shifts")
+        .select("is_closed, mpesa_sales")
+        .eq("pump_shift_id", saleShiftId)
+        .single()
+      if (shiftNow?.is_closed) {
+        const incAmt = Number(saleRow?.total_amount || saleRow?.amount || txn.amountKes)
+        await supabase
+          .from("pump_shifts")
+          .update({ mpesa_sales: Number(shiftNow.mpesa_sales || 0) + incAmt })
+          .eq("pump_shift_id", saleShiftId)
+      }
+    }
 
     toast.success("C2B Matched to Existing Sale", `${txn.receipt} linked to sale #${saleId}`)
     await fetchData(true)
@@ -1295,11 +1357,12 @@ export default function C2BPaymentsPage() {
       const lubAllocs = allocations.filter((a) => a.sourceTable === "lubricant_sales")
       const gasAllocs = allocations.filter((a) => a.sourceTable === "gas_sales")
 
+      // Reversing closed-shift M-Pesa link: decrement mpesa_sales ONLY, leaving meter readings & total_sales locked
       for (const alloc of allocations) {
         if (alloc.sourceTable === "sales" && alloc.isShiftClosed && alloc.shiftId) {
           const { data: shiftNow } = await supabase
             .from("pump_shifts")
-            .select("mpesa_sales, total_sales, total_liters")
+            .select("mpesa_sales")
             .eq("pump_shift_id", alloc.shiftId)
             .single()
 
@@ -1308,8 +1371,6 @@ export default function C2BPaymentsPage() {
               .from("pump_shifts")
               .update({
                 mpesa_sales: Math.max(0, Number(shiftNow.mpesa_sales || 0) - alloc.amountKes),
-                total_sales: Math.max(0, Number(shiftNow.total_sales || 0) - alloc.amountKes),
-                total_liters: Math.max(0, Number(shiftNow.total_liters || 0) - alloc.litersSold),
               })
               .eq("pump_shift_id", alloc.shiftId)
           }

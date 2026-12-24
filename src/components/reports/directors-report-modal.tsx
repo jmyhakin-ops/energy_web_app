@@ -467,8 +467,11 @@ export function DirectorsReportModal({
               </button>
             </div>
 
-            {/* Shift Filter */}
-            <div className="inline-flex items-center rounded-full bg-slate-100 p-0.5 border border-slate-200">
+            {/* Shift Filter (strictly anchored to shift opening date in EAT) */}
+            <div
+              className="inline-flex items-center rounded-full bg-slate-100 p-0.5 border border-slate-200"
+              title="Shifts filter strictly by their start date (EAT): e.g. a 23rd Night Shift (5:00 PM – 7:30 AM) belongs to the 23rd and is excluded from the 24th"
+            >
               {(["all", "day", "night"] as const).map((win) => (
                 <button
                   key={win}

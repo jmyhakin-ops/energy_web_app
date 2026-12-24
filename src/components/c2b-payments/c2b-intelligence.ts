@@ -363,10 +363,10 @@ export function fromNairobiDateTimeLocalValue(localVal?: string | null): string 
   return Number.isNaN(dt.getTime()) ? new Date().toISOString() : dt.toISOString()
 }
 
-export function doesTimeOverlapShift(
+export function isTimeStrictlyInsideShift(
   txnIso: string | null | undefined,
   sh: C2BShiftMeta,
-  padMinutes = 45
+  toleranceMinutes = 0
 ): boolean {
   if (!txnIso) return false
   const tMs = new Date(txnIso).getTime()
@@ -374,24 +374,64 @@ export function doesTimeOverlapShift(
   if (!Number.isFinite(tMs) || !Number.isFinite(openMs)) return false
   const closeMs = sh.closing_time ? new Date(sh.closing_time).getTime() : Date.now()
   const safeClose = Number.isFinite(closeMs) ? closeMs : Date.now()
-  const padMs = padMinutes * 60_000
-  return tMs >= openMs - padMs && tMs <= safeClose + padMs
+  const tolMs = Math.max(0, toleranceMinutes) * 60_000
+  return tMs >= openMs - tolMs && tMs <= safeClose + tolMs
+}
+
+export function isTxnMatchingShiftDateOrWindow(
+  txnIso: string | null | undefined,
+  sh: C2BShiftMeta
+): boolean {
+  if (!txnIso) return false
+  if (isTimeStrictlyInsideShift(txnIso, sh, 2)) return true
+  const txnDateKey = toNairobiDateKey(txnIso)
+  const openKey = toNairobiDateKey(sh.opening_time)
+  const closeKey = sh.closing_time ? toNairobiDateKey(sh.closing_time) : ""
+  if (txnDateKey && openKey && txnDateKey === openKey) return true
+  if (txnDateKey && closeKey && txnDateKey === closeKey) {
+    const tMs = new Date(txnIso).getTime()
+    const closeMs = new Date(sh.closing_time!).getTime()
+    if (Number.isFinite(tMs) && Number.isFinite(closeMs) && tMs <= closeMs + 12 * 3600_000) {
+      return true
+    }
+  }
+  return false
+}
+
+export function clampSaleTimeStrictlyToShift(sh: C2BShiftMeta, preferredIso?: string | null): string {
+  const openMs = new Date(sh.opening_time).getTime()
+  if (!Number.isFinite(openMs)) return preferredIso || new Date().toISOString()
+  const rawCloseMs = sh.closing_time ? new Date(sh.closing_time).getTime() : Date.now()
+  const closeMs = Number.isFinite(rawCloseMs) && rawCloseMs >= openMs ? rawCloseMs : openMs + 60_000
+
+  if (preferredIso) {
+    const prefMs = new Date(preferredIso).getTime()
+    if (Number.isFinite(prefMs)) {
+      if (prefMs >= openMs && prefMs <= closeMs) {
+        return new Date(prefMs).toISOString()
+      }
+      if (prefMs > closeMs) {
+        // Post-close late payment: pin strictly inside closed shift just before closing_time
+        return new Date(Math.max(openMs, closeMs - 60_000)).toISOString()
+      }
+      // Pre-open edge: pin strictly inside shift just after opening_time
+      return new Date(Math.min(closeMs, openMs + 60_000)).toISOString()
+    }
+  }
+
+  return new Date(Math.round(openMs + (closeMs - openMs) * 0.5)).toISOString()
+}
+
+export function doesTimeOverlapShift(
+  txnIso: string | null | undefined,
+  sh: C2BShiftMeta,
+  padMinutes = 2
+): boolean {
+  return isTimeStrictlyInsideShift(txnIso, sh, padMinutes)
 }
 
 export function computeSaleTimeInsideShift(sh: C2BShiftMeta, preferredIso?: string | null): string {
-  if (preferredIso && doesTimeOverlapShift(preferredIso, sh, 30)) {
-    const dt = new Date(preferredIso)
-    if (!Number.isNaN(dt.getTime())) return dt.toISOString()
-  }
-  const openMs = new Date(sh.opening_time).getTime()
-  if (!Number.isFinite(openMs)) return preferredIso || new Date().toISOString()
-  if (sh.closing_time) {
-    const closeMs = new Date(sh.closing_time).getTime()
-    if (Number.isFinite(closeMs) && closeMs > openMs) {
-      return new Date(Math.round(openMs + (closeMs - openMs) * 0.5)).toISOString()
-    }
-  }
-  return new Date(openMs + 15 * 60_000).toISOString()
+  return clampSaleTimeStrictlyToShift(sh, preferredIso)
 }
 
 export function findBestShiftForC2BTime(
@@ -413,13 +453,16 @@ export function findBestShiftForC2BTime(
   for (const sh of pool) {
     let score = 0
     const pumpMatch = opts.pumpId ? sh.pump_id === opts.pumpId : false
-    if (pumpMatch) score += 120
-    if (doesTimeOverlapShift(opts.txnTimeIso, sh, 45)) score += 2000
+    if (pumpMatch) score += 200
+    if (isTimeStrictlyInsideShift(opts.txnTimeIso, sh, 0)) score += 5000
+    else if (isTimeStrictlyInsideShift(opts.txnTimeIso, sh, 15)) score += 1500
 
     const openKey = toNairobiDateKey(sh.opening_time)
-    const closeKey = sh.closing_time ? toNairobiDateKey(sh.closing_time) : toNairobiDateKey(new Date().toISOString())
-    if (txnDateKey && (openKey === txnDateKey || closeKey === txnDateKey)) {
-      score += 500
+    const closeKey = sh.closing_time ? toNairobiDateKey(sh.closing_time) : ""
+    if (txnDateKey && openKey === txnDateKey) {
+      score += 400
+    } else if (txnDateKey && closeKey && closeKey === txnDateKey) {
+      score += 180
     }
     if (!sh.is_closed && !isC2BShiftHandoverLocked(sh.handover_notes) && isRecentTxn) {
       score += 250
@@ -642,7 +685,7 @@ export function resolveShiftWindow(
           hour12: false,
         }).format(d)
       )
-      if (hourEat >= 6 && hourEat < 18) {
+      if (hourEat >= 6 && hourEat < 17) {
         return { shiftWindow: "day", shiftWindowLabel: "Day Shift" }
       }
       return { shiftWindow: "night", shiftWindowLabel: "Night Shift" }
