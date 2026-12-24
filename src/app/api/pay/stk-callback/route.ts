@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import { verifyIncomingDarajaWebhook } from "@/lib/daraja-webhook-security"
+import {
+  extractTrustedClientIp,
+  loadSecurityFortressState,
+  recordSecurityIncident,
+  verifyStkCallbackWithSafaricom,
+} from "@/lib/security-fortress"
 
 function getPrimaryDb(schema = "public") {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -31,20 +37,21 @@ export async function POST(request: NextRequest) {
       channel: "stk",
     })
     if (!verify.allowed) {
-      const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
-      await writeServerAuditLog(schema, {
+      await recordSecurityIncident(schema, {
         station_id: stationIdNum,
-        action: "WEBHOOK_UNAUTHORIZED",
-        entity_type: "mpesa_stk_callback",
+        severity: "high",
+        event_type: "WEBHOOK_UNAUTHORIZED",
+        source_ip: extractTrustedClientIp(request),
+        receipt_no: null,
+        amount: null,
         summary: verify.reason || "Rejected Daraja STK callback with invalid webhook token",
-        ip_address: getClientIp(request),
-        source: "webhook",
       })
       return NextResponse.json(
         { ResultCode: 1, ResultDesc: verify.reason || "Unauthorized" },
         { status: verify.statusCode || 401 }
       )
     }
+    const sourceIp = extractTrustedClientIp(request)
     const body = (await request.json()) as {
       Body?: {
         stkCallback?: {
@@ -68,11 +75,71 @@ export async function POST(request: NextRequest) {
     const resultCode = Number(cb.ResultCode ?? 1)
     const resultDesc = String(cb.ResultDesc || "")
     let receipt: string | null = null
+    let callbackAmount: number | null = null
 
     if (resultCode === 0 && Array.isArray(cb.CallbackMetadata?.Item)) {
       for (const item of cb.CallbackMetadata.Item) {
         if (item.Name === "MpesaReceiptNumber" && item.Value) {
           receipt = String(item.Value)
+        }
+        if (item.Name === "Amount" && item.Value !== undefined) {
+          const parsedAmt = Number(item.Value)
+          if (Number.isFinite(parsedAmt)) callbackAmount = parsedAmt
+        }
+      }
+    }
+
+    const db = getPrimaryDb(schema)
+    const fortress = await loadSecurityFortressState(schema)
+
+    // Verify CheckoutRequestID actually exists as an initiated STK request & check amount tampering
+    if (db) {
+      const { data: existingStk } = await db
+        .from("mpesa_transactions")
+        .select("id, station_id, amount, status")
+        .eq("checkout_request_id", checkoutId)
+        .maybeSingle()
+
+      if (resultCode === 0 && existingStk && callbackAmount !== null) {
+        const expectedAmt = Number(existingStk.amount || 0)
+        if (expectedAmt > 0 && Math.abs(callbackAmount - expectedAmt) > 1) {
+          await recordSecurityIncident(schema, {
+            station_id: stationIdNum || existingStk.station_id || null,
+            severity: "critical",
+            event_type: "STK_AMOUNT_MISMATCH_BLOCKED",
+            source_ip: sourceIp,
+            receipt_no: receipt,
+            amount: callbackAmount,
+            summary: `Blocked STK completion: callback reported KES ${callbackAmount} vs expected KES ${expectedAmt} for ${checkoutId}`,
+          })
+          return NextResponse.json(
+            { ResultCode: 1, ResultDesc: "Amount mismatch rejected" },
+            { status: 403 }
+          )
+        }
+      }
+
+      // Live Zero-Trust Verification directly against Safaricom /mpesa/stkpushquery/v1/query
+      if (resultCode === 0 && fortress.policy.stkLiveCrossVerify) {
+        const liveCheck = await verifyStkCallbackWithSafaricom({
+          schema,
+          stationId: stationIdNum || (existingStk?.station_id ? Number(existingStk.station_id) : null),
+          checkoutRequestId: checkoutId,
+        })
+        if (!liveCheck.skipped && !liveCheck.verified) {
+          await recordSecurityIncident(schema, {
+            station_id: stationIdNum || (existingStk?.station_id ? Number(existingStk.station_id) : null),
+            severity: "critical",
+            event_type: "STK_FORGERY_BLOCKED",
+            source_ip: sourceIp,
+            receipt_no: receipt,
+            amount: callbackAmount,
+            summary: `Blocked forged STK callback (${checkoutId}): ${liveCheck.reason}`,
+          })
+          return NextResponse.json(
+            { ResultCode: 1, ResultDesc: "STK transaction rejected by live Safaricom verification" },
+            { status: 403 }
+          )
         }
       }
     }
@@ -82,7 +149,6 @@ export async function POST(request: NextRequest) {
     const saleStatus =
       resultCode === 0 ? "M-PESA" : resultCode === 1032 ? "CANCELLED" : "FAILED"
 
-    const db = getPrimaryDb(schema)
     if (db) {
       await db
         .from("mpesa_transactions")

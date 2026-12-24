@@ -156,6 +156,7 @@ const MENU_GROUPS: NavGroup[] = [
     items: [
       { label: "Users", icon: UserCog, href: "/dashboard/users", keywords: "accounts login passwords" },
       { label: "Roles", icon: Shield, href: "/dashboard/roles", keywords: "permissions access control" },
+      { label: "Security Fortress", icon: ShieldAlert, href: "/dashboard/security", keywords: "firewall anti fake mpesa database lock quarantine threats" },
       { label: "Database Backup", icon: Database, href: "/dashboard/backup", keywords: "backup compress zip gz sql archive restore" },
       { label: "Settings", icon: Settings, href: "/dashboard/settings", keywords: "configuration" },
     ],
@@ -811,6 +812,15 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                   <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-gradient-to-tr from-rose-500 to-red-500 text-white rounded-full text-[9px] font-black flex items-center justify-center shadow-[0_2px_6px_rgba(239,68,68,0.45)]">
                     <Zap size={9} strokeWidth={2.8} />
                   </span>
+                </Link>
+
+                {/* Security Fortress Shortcut */}
+                <Link
+                  href="/dashboard/security"
+                  className="w-9 h-9 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-600 hover:text-emerald-600 flex items-center justify-center shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:scale-105 transition-all"
+                  title="Security Fortress & Anti-Fraud Shield"
+                >
+                  <Shield size={15} strokeWidth={2.2} />
                 </Link>
 
                 {/* Quick Screen Lock (Preserves Open Page & Work) */}

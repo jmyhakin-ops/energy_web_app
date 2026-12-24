@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import { verifyIncomingDarajaWebhook } from "@/lib/daraja-webhook-security"
+import {
+  evaluateC2BIncomingForensics,
+  extractTrustedClientIp,
+  loadSecurityFortressState,
+  recordSecurityIncident,
+  saveQuarantinedC2BTransaction,
+} from "@/lib/security-fortress"
 
 const C2B_HOST_URL =
   process.env.NEXT_PUBLIC_C2B_SUPABASE_URL || "https://pxcdaivlvltmdifxietb.supabase.co"
@@ -171,14 +178,14 @@ export async function handleC2BConfirmation(
       channel: "c2b",
     })
     if (!preVerify.allowed) {
-      const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
-      await writeServerAuditLog(schema, {
+      await recordSecurityIncident(schema, {
         station_id: overrideStation || parsedQueryStation || null,
-        action: "WEBHOOK_UNAUTHORIZED",
-        entity_type: "mpesa_c2b_confirm",
+        severity: "high",
+        event_type: "WEBHOOK_UNAUTHORIZED",
+        source_ip: extractTrustedClientIp(request),
+        receipt_no: null,
+        amount: null,
         summary: preVerify.reason || "Rejected C2B confirmation callback with invalid webhook token",
-        ip_address: getClientIp(request),
-        source: "webhook",
       })
       return NextResponse.json(
         { ResultCode: 1, ResultDesc: preVerify.reason || "Unauthorized" },
@@ -186,6 +193,7 @@ export async function handleC2BConfirmation(
       )
     }
 
+    const sourceIp = extractTrustedClientIp(request)
     const body = await parseIncomingBody(request)
     const transId = String(body.TransID || body.transId || "").trim().slice(0, 48)
     const amount = parseFloat(String(body.TransAmount || body.amount || "0"))
@@ -199,8 +207,11 @@ export async function handleC2BConfirmation(
       [firstName, middleName, lastName].filter(Boolean).join(" ").trim() ||
       String(body.customer_name || "").trim()
     ).slice(0, 120)
-    const transTimeIso = parseDarajaTime(String(body.TransTime || ""))
+    const rawTransTime = String(body.TransTime || "")
+    const transTimeIso = parseDarajaTime(rawTransTime)
     const businessShortCode = String(body.BusinessShortCode || "").trim().slice(0, 24)
+    const transactionType = String(body.TransactionType || "").trim().slice(0, 40)
+    const orgAccountBalance = String(body.OrgAccountBalance || "").trim().slice(0, 32)
 
     if (
       !transId ||
@@ -209,7 +220,20 @@ export async function handleC2BConfirmation(
       amount <= 0 ||
       amount > 5_000_000
     ) {
-      return NextResponse.json({ ResultCode: 0, ResultDesc: "Accepted" })
+      await recordSecurityIncident(schema, {
+        station_id: overrideStation || parsedQueryStation || null,
+        severity: "medium",
+        event_type: "C2B_INVALID_PAYLOAD",
+        source_ip: sourceIp,
+        receipt_no: transId || null,
+        amount: Number.isFinite(amount) ? amount : null,
+        summary: "Rejected C2B callback with invalid TransID or TransAmount bounds",
+        payload_preview: body,
+      })
+      return NextResponse.json(
+        { ResultCode: 1, ResultDesc: "Invalid transaction payload" },
+        { status: 400 }
+      )
     }
 
     let resolvedStationId: number | null =
@@ -243,43 +267,109 @@ export async function handleC2BConfirmation(
       if (exact) resolvedStationId = Number(exact.station_id)
     }
 
-    // Verify BusinessShortCode against configured active station(s) when present to block spoofed payloads
-    if (businessShortCode && primaryDb) {
+    // Gather configured shortcodes + environment to close missing/spoofed BusinessShortCode attacks
+    const allowedCodes = new Set<string>()
+    const stationCodes = new Set<string>()
+    let isSandboxStation = false
+    if (primaryDb) {
       const { data: activeStRows } = await primaryDb
         .from("stations")
         .select("station_id, mpesa_shortcode, mpesa_till_number")
         .eq("is_active", true)
       const { data: activeExtRows } = await primaryDb
         .from("c2b_station_settings")
-        .select("station_id, c2b_shortcode, c2b_till_number, stk_shortcode, stk_party_b")
+        .select("station_id, daraja_environment, c2b_shortcode, c2b_till_number, stk_shortcode, stk_party_b")
 
-      const allowedCodes = new Set<string>()
       for (const s of (activeStRows || []) as Array<Record<string, unknown>>) {
-        if (s.mpesa_shortcode) allowedCodes.add(String(s.mpesa_shortcode).trim())
-        if (s.mpesa_till_number) allowedCodes.add(String(s.mpesa_till_number).trim())
+        const sid = Number(s.station_id)
+        if (s.mpesa_shortcode) {
+          const v = String(s.mpesa_shortcode).trim()
+          allowedCodes.add(v)
+          if (!resolvedStationId || sid === resolvedStationId) stationCodes.add(v)
+        }
+        if (s.mpesa_till_number) {
+          const v = String(s.mpesa_till_number).trim()
+          allowedCodes.add(v)
+          if (!resolvedStationId || sid === resolvedStationId) stationCodes.add(v)
+        }
       }
       for (const c of (activeExtRows || []) as Array<Record<string, unknown>>) {
-        if (c.c2b_shortcode) allowedCodes.add(String(c.c2b_shortcode).trim())
-        if (c.c2b_till_number) allowedCodes.add(String(c.c2b_till_number).trim())
-        if (c.stk_shortcode) allowedCodes.add(String(c.stk_shortcode).trim())
-        if (c.stk_party_b) allowedCodes.add(String(c.stk_party_b).trim())
+        const sid = Number(c.station_id)
+        if ((!resolvedStationId || sid === resolvedStationId) && c.daraja_environment === "sandbox") {
+          isSandboxStation = true
+        }
+        for (const k of ["c2b_shortcode", "c2b_till_number", "stk_shortcode", "stk_party_b"]) {
+          if (c[k]) {
+            const v = String(c[k]).trim()
+            allowedCodes.add(v)
+            if (!resolvedStationId || sid === resolvedStationId) stationCodes.add(v)
+          }
+        }
       }
+    }
 
-      if (allowedCodes.size > 0 && !allowedCodes.has(businessShortCode)) {
-        const { writeServerAuditLog, getClientIp } = await import("@/lib/server-audit")
-        await writeServerAuditLog(schema, {
+    const fortressState = await loadSecurityFortressState(schema)
+    const targetCodePool =
+      fortressState.policy.strictShortCodeStationMatch && stationCodes.size > 0
+        ? stationCodes
+        : allowedCodes
+
+    const forensic = evaluateC2BIncomingForensics({
+      policy: fortressState.policy,
+      sourceIp,
+      transId,
+      amount,
+      rawTransTime,
+      parsedTransTimeIso: transTimeIso,
+      phone,
+      businessShortCode,
+      transactionType,
+      orgAccountBalance,
+      hasConfiguredShortCodes: targetCodePool.size > 0,
+      stationShortCodesMatch: Boolean(businessShortCode && targetCodePool.has(businessShortCode)),
+      isSandboxStation,
+    })
+
+    if (forensic.verdict === "reject") {
+      await recordSecurityIncident(schema, {
+        station_id: resolvedStationId ?? null,
+        severity: "critical",
+        event_type: "C2B_FORENSIC_BLOCKED",
+        source_ip: sourceIp,
+        receipt_no: transId,
+        amount,
+        summary: `Blocked spoofed C2B callback (${transId}): ${forensic.reasons.join("; ")}`,
+        payload_preview: body,
+      })
+      return NextResponse.json(
+        { ResultCode: 1, ResultDesc: forensic.reasons[0] || "Rejected by Security Fortress" },
+        { status: forensic.httpStatus }
+      )
+    }
+
+    // Cross-table duplicate receipt protection (prevents replay even across quarantine vs main ledger)
+    if (fortressState.policy.blockDuplicateReceiptAcrossTables && primaryDb) {
+      const upperTrans = transId.toUpperCase()
+      const dupInQuarantine = fortressState.quarantine.some(
+        (q) => q.mpesa_receipt.toUpperCase() === upperTrans
+      )
+      const { data: existingC2b } = await primaryDb
+        .from("c2b_transactions")
+        .select("id")
+        .ilike("mpesa_receipt", transId)
+        .limit(1)
+
+      if (dupInQuarantine || (existingC2b && existingC2b.length > 0)) {
+        await recordSecurityIncident(schema, {
           station_id: resolvedStationId ?? null,
-          action: "C2B_SHORTCODE_MISMATCH",
-          entity_type: "mpesa_c2b_confirm",
-          entity_id: transId,
-          summary: `Blocked C2B callback with unknown BusinessShortCode ${businessShortCode}`,
-          ip_address: getClientIp(request),
-          source: "webhook",
+          severity: "medium",
+          event_type: "C2B_REPLAY_DUPLICATE",
+          source_ip: sourceIp,
+          receipt_no: transId,
+          amount,
+          summary: `Ignored duplicate replay of M-Pesa receipt ${transId}`,
         })
-        return NextResponse.json(
-          { ResultCode: 1, ResultDesc: "Unknown BusinessShortCode" },
-          { status: 403 }
-        )
+        return NextResponse.json({ ResultCode: 0, ResultDesc: "Already recorded" })
       }
     }
 
@@ -290,6 +380,49 @@ export async function handleC2BConfirmation(
 
     if (!resolvedStationId) {
       resolvedStationId = 1
+    }
+
+    if (forensic.verdict === "quarantine") {
+      const qRec = await saveQuarantinedC2BTransaction(schema, {
+        station_id: resolvedStationId,
+        mpesa_receipt: transId,
+        amount,
+        phone,
+        account_reference: accountRef,
+        customer_name: customerName || "Walk-In M-Pesa",
+        business_short_code: businessShortCode,
+        transaction_time: transTimeIso,
+        source_ip: sourceIp,
+        risk_score: forensic.riskScore,
+        reasons: forensic.reasons,
+        raw_payload: body,
+      })
+      await recordSecurityIncident(schema, {
+        station_id: resolvedStationId,
+        severity: "high",
+        event_type: "C2B_QUARANTINED",
+        source_ip: sourceIp,
+        receipt_no: transId,
+        amount,
+        summary: `Quarantined (${qRec.quarantine_id}, Risk ${forensic.riskScore}%): ${forensic.reasons.join("; ")}`,
+        payload_preview: body,
+      })
+      return NextResponse.json({
+        ResultCode: 0,
+        ResultDesc: "Accepted for security review",
+      })
+    }
+
+    if (!forensic.ipTrusted && fortressState.policy.ipAllowlistMode === "audit_only") {
+      await recordSecurityIncident(schema, {
+        station_id: resolvedStationId,
+        severity: "low",
+        event_type: "C2B_UNLISTED_IP_OBSERVED",
+        source_ip: sourceIp,
+        receipt_no: transId,
+        amount,
+        summary: `Receipt ${transId} arrived from IP ${sourceIp} outside default Safaricom CIDR range (audit mode)`,
+      })
     }
 
     const rowPayload: Record<string, unknown> = {
