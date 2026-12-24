@@ -928,10 +928,10 @@ export default function ShiftsPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-4">
+      <div className="space-y-4 pb-24 md:pb-6">
         {/* Executive Shift Command Header + Station Quick-Select Bar */}
-        <div className="bg-white/90 backdrop-blur-xl border border-white rounded-[24px] p-4 shadow-[0_6px_28px_rgba(15,40,90,0.07)] space-y-3.5 no-print">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-white/90 backdrop-blur-xl border border-white rounded-[20px] sm:rounded-[24px] p-3.5 sm:p-4 shadow-[0_6px_28px_rgba(15,40,90,0.07)] space-y-3 sm:space-y-3.5 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div
                 className="w-11 h-11 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-md"
@@ -1089,7 +1089,7 @@ export default function ShiftsPage() {
         </div>
 
         {/* 4 ULTRA-PREMIUM 3D-ORB HERO CARDS */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 no-print">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 no-print">
           <UltraHeroCard
             variant="emerald"
             icon={<Play size={22} strokeWidth={2.5} />}
@@ -1319,16 +1319,16 @@ export default function ShiftsPage() {
                               {grp.shifts.map((s) => s.pump?.pump_name).filter(Boolean).join(", ")}
                             </span>
                           </div>
-                          <div className="flex items-center gap-1.5 pt-1">
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
                             <button
                               type="button"
                               onClick={async () => {
                                 const ok = await printShiftAuditFromRecord(supabase, grp.shifts[0], grp.shifts)
                                 if (!ok) toast.error("Popup Blocked", "Allow popups to open Shift Summary Report")
                               }}
-                              className="px-2.5 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10.5px] font-bold text-indigo-700 inline-flex items-center gap-1 transition"
+                              className="px-2.5 py-2 sm:py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[11px] sm:text-[10.5px] font-bold text-indigo-700 inline-flex items-center gap-1 transition"
                             >
-                              <Printer size={12} /> Live Summary Sheet
+                              <Printer size={12} /> Live Summary
                             </button>
                             <button
                               type="button"
@@ -1342,7 +1342,7 @@ export default function ShiftsPage() {
                                   toast.error("Handoff Lock Failed", getErrorMessage(err))
                                 }
                               }}
-                              className="px-2.5 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[10.5px] font-bold text-amber-900 inline-flex items-center gap-1 transition"
+                              className="px-2.5 py-2 sm:py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] sm:text-[10.5px] font-bold text-amber-900 inline-flex items-center gap-1 transition"
                               title="Lock sales on these pumps without closing so next shift can start immediately while this shift reconciles >3m C2B"
                             >
                               <Lock size={12} /> Handoff
@@ -1353,7 +1353,7 @@ export default function ShiftsPage() {
                                 setSelectedShift(grp.shifts[0])
                                 setShowEndModal(true)
                               }}
-                              className="flex-1 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-rose-600 to-red-600 hover:opacity-95 text-white text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition"
+                              className="flex-1 min-w-[130px] px-2.5 py-2 sm:py-1.5 rounded-full bg-gradient-to-r from-rose-600 to-red-600 hover:opacity-95 text-white text-[11px] sm:text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition"
                             >
                               <Pause size={12} /> Close All &amp; Print
                             </button>
@@ -1693,122 +1693,215 @@ export default function ShiftsPage() {
                 No completed shifts found for the selected filter
               </div>
             ) : (
-              <div className="rounded-[18px] border border-slate-200/80 overflow-hidden bg-white">
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[820px] text-left">
-                    <thead className="bg-[#f8faff] border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      <tr>
-                        <th className="py-3 px-4">Station &amp; Pump</th>
-                        <th className="py-3 px-4">Attendant</th>
-                        <th className="py-3 px-4">Window / Closed</th>
-                        <th className="py-3 px-4 text-right">Meter &amp; Liters</th>
-                        <th className="py-3 px-4 text-right">M-Pesa / Credit</th>
-                        <th className="py-3 px-4 text-right">Cash Handover</th>
-                        <th className="py-3 px-4 text-center">Variance</th>
-                        <th className="py-3 px-4 text-right no-print">Audit</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
-                      {paginatedCompleted.map((shift) => {
-                        const liters =
-                          shift.total_liters ?? Math.max(0, (shift.closing_reading || 0) - shift.opening_reading)
-                        const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
-                        const variance = shift.cash_variance ?? (shift.amount_received || 0) - (shift.cash_sales || 0)
-                        const fuelColor = shift.pump?.fuel_type?.color_code || "#3b82f6"
-                        return (
-                          <tr key={shift.pump_shift_id} className="hover:bg-blue-50/40 transition-colors">
-                            <td className="py-3 px-4">
-                              <div className="flex items-center gap-2.5">
-                                <span
-                                  className="w-2.5 h-8 rounded-full flex-shrink-0"
-                                  style={{ backgroundColor: fuelColor }}
-                                />
-                                <div>
-                                  <p className="font-bold text-slate-800">{shift.station?.station_name}</p>
-                                  <p className="text-[11px] text-slate-500">
-                                    {shift.pump?.pump_name} · {shift.pump?.fuel_type?.fuel_name || "Fuel"}
-                                  </p>
-                                </div>
-                              </div>
-                            </td>
-                            <td className="py-3 px-4">
-                              <div className="flex items-center gap-2">
-                                <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center flex-shrink-0">
-                                  {(shift.attendant?.full_name || "A")[0]}
-                                </div>
-                                <span className="font-semibold text-slate-700">{shift.attendant?.full_name}</span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span
-                                className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                  isNight ? "bg-indigo-100 text-indigo-700" : "bg-amber-100 text-amber-700"
-                                }`}
-                              >
-                                {isNight ? <Moon size={10} /> : <Sun size={10} />}
-                                {shift.shift?.shift_name}
-                              </span>
-                              <p className="text-[10px] text-slate-400 mt-0.5">
-                                {shift.closing_time ? formatDateTime(shift.closing_time) : "—"}
+              <>
+                {/* Mobile Touch Cards (< md) */}
+                <div className="md:hidden space-y-2.5">
+                  {paginatedCompleted.map((shift) => {
+                    const liters =
+                      shift.total_liters ?? Math.max(0, (shift.closing_reading || 0) - shift.opening_reading)
+                    const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
+                    const variance = shift.cash_variance ?? (shift.amount_received || 0) - (shift.cash_sales || 0)
+                    const fuelColor = shift.pump?.fuel_type?.color_code || "#3b82f6"
+                    return (
+                      <div
+                        key={`m-${shift.pump_shift_id}`}
+                        className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-xs space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-2 h-8 rounded-full shrink-0" style={{ backgroundColor: fuelColor }} />
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-slate-900 truncate">{shift.attendant?.full_name || "Attendant"}</p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {shift.station?.station_name} · {shift.pump?.pump_name} ({shift.pump?.fuel_type?.fuel_name || "Fuel"})
                               </p>
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono">
-                              <p className="font-bold text-slate-800">{liters.toFixed(1)} L</p>
-                              <p className="text-[10px] text-slate-400">
-                                {shift.opening_reading.toFixed(0)} → {(shift.closing_reading || 0).toFixed(0)}
-                              </p>
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono">
-                              <p className="font-semibold text-emerald-700">M-Pesa: {fmtShort(shift.mpesa_sales || 0)}</p>
-                              <p className="text-[10px] text-purple-600">Credit: {fmtShort(shift.credit_sales || 0)}</p>
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono">
-                              <p className="font-bold text-slate-900">{formatCurrency(shift.amount_received || 0)}</p>
-                              <p className="text-[10px] text-slate-400">Exp: {fmtShort(shift.shift_expenses || 0)}</p>
-                            </td>
-                            <td className="py-3 px-4 text-center">
-                              <span
-                                className={`inline-block text-[10px] font-bold px-2.5 py-0.5 rounded-full font-mono ${
-                                  variance < 0
-                                    ? "bg-rose-100 text-rose-700"
-                                    : variance > 0
-                                      ? "bg-blue-100 text-blue-700"
-                                      : "bg-emerald-100 text-emerald-700"
-                                }`}
-                              >
-                                {variance >= 0 ? "+" : ""}
-                                {formatCurrency(variance)}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right no-print">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const ok = await printShiftAuditFromRecord(supabase, shift)
-                                    if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Close Shift Report")
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 transition"
-                                  title="Open Ultra Printable Close Shift Report"
-                                >
-                                  <Printer size={12} /> Print
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectShift(shift)}
-                                  className="px-3 py-1.5 rounded-full bg-[#f5f8fd] hover:bg-blue-50 border border-slate-200 text-xs font-semibold text-blue-700 inline-flex items-center gap-1 transition"
-                                >
-                                  <FileText size={12} /> Inspect
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[10px] font-black px-2 py-0.5 rounded-full font-mono shrink-0 ${
+                              variance < 0
+                                ? "bg-rose-100 text-rose-700"
+                                : variance > 0
+                                  ? "bg-blue-100 text-blue-700"
+                                  : "bg-emerald-100 text-emerald-700"
+                            }`}
+                          >
+                            {variance >= 0 ? "+" : ""}
+                            {formatCurrency(variance)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span
+                            className={`inline-flex items-center gap-1 font-bold px-2 py-0.5 rounded-full ${
+                              isNight ? "bg-indigo-100 text-indigo-700" : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {isNight ? <Moon size={10} /> : <Sun size={10} />}
+                            {shift.shift?.shift_name}
+                          </span>
+                          <span className="text-slate-400 font-medium">
+                            {shift.closing_time ? formatDateTime(shift.closing_time) : "—"}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 p-2 rounded-xl bg-[#f8faff] border border-slate-200/70 text-[10.5px] font-mono">
+                          <div>
+                            <span className="block text-[9px] font-sans font-bold text-slate-400">METERS ({liters.toFixed(1)}L)</span>
+                            <span className="font-bold text-slate-800">{shift.opening_reading.toFixed(0)}→{(shift.closing_reading || 0).toFixed(0)}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[9px] font-sans font-bold text-emerald-600">M-PESA</span>
+                            <span className="font-bold text-emerald-700">{fmtShort(shift.mpesa_sales || 0)}</span>
+                          </div>
+                          <div className="text-right">
+                            <span className="block text-[9px] font-sans font-bold text-slate-400">CASH IN</span>
+                            <span className="font-black text-slate-900">{fmtShort(shift.amount_received || 0)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-0.5 no-print">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await printShiftAuditFromRecord(supabase, shift)
+                              if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Close Shift Report")
+                            }}
+                            className="flex-1 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-emerald-700 inline-flex items-center justify-center gap-1.5 transition"
+                          >
+                            <Printer size={13} /> Print Report
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInspectShift(shift)}
+                            className="flex-1 py-2 rounded-xl bg-[#f5f8fd] hover:bg-blue-50 border border-slate-200 text-xs font-bold text-blue-700 inline-flex items-center justify-center gap-1.5 transition"
+                          >
+                            <FileText size={13} /> Inspect
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
-              </div>
+
+                {/* Desktop Data Table (>= md) */}
+                <div className="hidden md:block rounded-[18px] border border-slate-200/80 overflow-hidden bg-white">
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[820px] text-left">
+                      <thead className="bg-[#f8faff] border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                        <tr>
+                          <th className="py-3 px-4">Station &amp; Pump</th>
+                          <th className="py-3 px-4">Attendant</th>
+                          <th className="py-3 px-4">Window / Closed</th>
+                          <th className="py-3 px-4 text-right">Meter &amp; Liters</th>
+                          <th className="py-3 px-4 text-right">M-Pesa / Credit</th>
+                          <th className="py-3 px-4 text-right">Cash Handover</th>
+                          <th className="py-3 px-4 text-center">Variance</th>
+                          <th className="py-3 px-4 text-right no-print">Audit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {paginatedCompleted.map((shift) => {
+                          const liters =
+                            shift.total_liters ?? Math.max(0, (shift.closing_reading || 0) - shift.opening_reading)
+                          const isNight = shift.shift?.shift_name?.toLowerCase().includes("night")
+                          const variance = shift.cash_variance ?? (shift.amount_received || 0) - (shift.cash_sales || 0)
+                          const fuelColor = shift.pump?.fuel_type?.color_code || "#3b82f6"
+                          return (
+                            <tr key={shift.pump_shift_id} className="hover:bg-blue-50/40 transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2.5">
+                                  <span
+                                    className="w-2.5 h-8 rounded-full flex-shrink-0"
+                                    style={{ backgroundColor: fuelColor }}
+                                  />
+                                  <div>
+                                    <p className="font-bold text-slate-800">{shift.station?.station_name}</p>
+                                    <p className="text-[11px] text-slate-500">
+                                      {shift.pump?.pump_name} · {shift.pump?.fuel_type?.fuel_name || "Fuel"}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2">
+                                  <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center flex-shrink-0">
+                                    {(shift.attendant?.full_name || "A")[0]}
+                                  </div>
+                                  <span className="font-semibold text-slate-700">{shift.attendant?.full_name}</span>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    isNight ? "bg-indigo-100 text-indigo-700" : "bg-amber-100 text-amber-700"
+                                  }`}
+                                >
+                                  {isNight ? <Moon size={10} /> : <Sun size={10} />}
+                                  {shift.shift?.shift_name}
+                                </span>
+                                <p className="text-[10px] text-slate-400 mt-0.5">
+                                  {shift.closing_time ? formatDateTime(shift.closing_time) : "—"}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono">
+                                <p className="font-bold text-slate-800">{liters.toFixed(1)} L</p>
+                                <p className="text-[10px] text-slate-400">
+                                  {shift.opening_reading.toFixed(0)} → {(shift.closing_reading || 0).toFixed(0)}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono">
+                                <p className="font-semibold text-emerald-700">M-Pesa: {fmtShort(shift.mpesa_sales || 0)}</p>
+                                <p className="text-[10px] text-purple-600">Credit: {fmtShort(shift.credit_sales || 0)}</p>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono">
+                                <p className="font-bold text-slate-900">{formatCurrency(shift.amount_received || 0)}</p>
+                                <p className="text-[10px] text-slate-400">Exp: {fmtShort(shift.shift_expenses || 0)}</p>
+                              </td>
+                              <td className="py-3 px-4 text-center">
+                                <span
+                                  className={`inline-block text-[10px] font-bold px-2.5 py-0.5 rounded-full font-mono ${
+                                    variance < 0
+                                      ? "bg-rose-100 text-rose-700"
+                                      : variance > 0
+                                        ? "bg-blue-100 text-blue-700"
+                                        : "bg-emerald-100 text-emerald-700"
+                                  }`}
+                                >
+                                  {variance >= 0 ? "+" : ""}
+                                  {formatCurrency(variance)}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right no-print">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const ok = await printShiftAuditFromRecord(supabase, shift)
+                                      if (!ok) toast.error("Popup Blocked", "Allow popups to open Printable Close Shift Report")
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold text-emerald-700 inline-flex items-center gap-1 transition"
+                                    title="Open Ultra Printable Close Shift Report"
+                                  >
+                                    <Printer size={12} /> Print
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectShift(shift)}
+                                    className="px-3 py-1.5 rounded-full bg-[#f5f8fd] hover:bg-blue-50 border border-slate-200 text-xs font-semibold text-blue-700 inline-flex items-center gap-1 transition"
+                                  >
+                                    <FileText size={12} /> Inspect
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
             )}
 
             {/* Pagination Footer */}

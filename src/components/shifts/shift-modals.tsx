@@ -758,11 +758,11 @@ export function StartShiftModal({
                 : `${selectedPumpsList.length} pump(s) reconciled cleanly (${selectedPumpsList.length * 2} nozzles)`
               : "Check 1 or more pumps assigned to this attendant"}
           </div>
-          <div className="flex items-center gap-2 ml-auto">
-            <Button type="button" variant="outline" size="sm" onClick={onClose}>
+          <div className="flex flex-wrap items-center gap-2 ml-auto w-full sm:w-auto">
+            <Button type="button" variant="outline" size="sm" onClick={onClose} className="flex-1 sm:flex-none">
               Cancel
             </Button>
-            <Button type="submit" form="start-shift-form" loading={loading} variant="aurora" size="sm">
+            <Button type="submit" form="start-shift-form" loading={loading} variant="aurora" size="sm" className="flex-[2] sm:flex-none">
               <Play className="w-3.5 h-3.5" /> Start{" "}
               {selectedPumpsList.length > 1 ? `${selectedPumpsList.length} Pumps` : "Shift"} &amp; Log Dips
             </Button>
@@ -770,7 +770,7 @@ export function StartShiftModal({
         </>
       }
     >
-      <form id="start-shift-form" onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
+      <form id="start-shift-form" onSubmit={handleSubmit} className="p-3.5 sm:p-6 space-y-3.5 sm:space-y-4">
         {/* Shift Type Selector */}
         <div>
           <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">
@@ -1366,14 +1366,14 @@ function NonFuelWorksheetCard({
             if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setQtyText(e.target.value)
           }}
           placeholder="Qty"
-          className="col-span-2 px-2 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-bold text-center font-mono outline-none focus:border-blue-500"
+          className="col-span-2 h-9 sm:h-8 px-2 bg-[#f8faff] border border-slate-200 rounded-lg text-xs sm:text-[11px] font-bold text-center font-mono outline-none focus:border-blue-500"
         />
         <input
           type="text"
           value={nameText}
           onChange={(e) => setNameText(e.target.value)}
           placeholder={itemPlaceholder}
-          className="col-span-5 px-2.5 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-semibold outline-none focus:border-blue-500"
+          className="col-span-5 h-9 sm:h-8 px-2.5 bg-[#f8faff] border border-slate-200 rounded-lg text-xs sm:text-[11px] font-semibold outline-none focus:border-blue-500"
         />
         <input
           type="text"
@@ -1383,12 +1383,12 @@ function NonFuelWorksheetCard({
             if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setAmtText(e.target.value)
           }}
           placeholder="Amount"
-          className="col-span-3 px-2 py-1.5 bg-[#f8faff] border border-slate-200 rounded-lg text-[11px] font-bold text-right font-mono outline-none focus:border-blue-500"
+          className="col-span-3 h-9 sm:h-8 px-2 bg-[#f8faff] border border-slate-200 rounded-lg text-xs sm:text-[11px] font-bold text-right font-mono outline-none focus:border-blue-500"
         />
         <button
           type="button"
           onClick={handleQuickAdd}
-          className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 hover:bg-blue-700 text-white text-[10.5px] font-bold transition"
+          className="col-span-2 h-9 sm:h-8 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 hover:bg-blue-700 text-white text-[11px] sm:text-[10.5px] font-bold transition"
           title={`Add ${title} item`}
         >
           <Plus className="w-3 h-3" /> Add
@@ -3347,7 +3347,151 @@ export function EndShiftModal({
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto">
+                  {/* Mobile Nozzle Touch Cards (< md) — Zero Horizontal Scroll */}
+                  <div className="md:hidden divide-y divide-blue-100 bg-white">
+                    {lines.map((nz, lineIdx) => {
+                      const rowKey = nz.lineKey || `${nz.pumpShiftId}-n${nz.nozzleNumber || 1}`
+                      const draftRow = nozzleDrafts.find((d) => d.lineKey === rowKey)
+                      const hasManualInput = (draftRow?.stopMeterText ?? "").trim() !== ""
+                      const autoClose = nz.autoCloseMeter ?? nz.startMeter
+                      const autoL = nz.autoStopLiters ?? 0
+                      const varL = nz.meterVarianceLiters ?? 0
+                      const varKes = nz.meterVarianceKes ?? 0
+                      const rowStatus = nz.meterStatus || "N/A"
+                      return (
+                        <div key={`m-${rowKey}`} className="p-3 space-y-2.5 bg-white">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-blue-800 truncate">
+                                {formatPumpNozzleName(nz.pumpName, nz.nozzleNumber || (lineIdx % 2 === 0 ? 1 : 2), nz.nozzleLabel)}
+                              </p>
+                              {nz.nozzleNumber === 1 && !draftRow?.isSplit && (
+                                <p className="text-[10px] text-slate-500 font-mono">
+                                  POS: {(posByShiftMap[nz.pumpShiftId]?.liters || 0).toFixed(2)}L ({posByShiftMap[nz.pumpShiftId]?.count || 0} tx)
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="px-2 py-0.5 rounded-full bg-blue-50 font-mono font-black text-[10px] text-blue-700">
+                                {hasManualInput ? `${nz.totalLiters.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L` : "Pending"}
+                              </span>
+                              {hasManualInput && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-black font-mono border ${
+                                    rowStatus === "OK" || rowStatus === "N/A"
+                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      : varL > 0
+                                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                                        : "bg-rose-50 text-rose-700 border-rose-200"
+                                  }`}
+                                >
+                                  {varL >= 0 ? "+" : ""}{varL.toFixed(2)}L
+                                </span>
+                              )}
+                              {draftRow?.isSplit ? (
+                                <button
+                                  type="button"
+                                  onClick={() => removeNozzleSplit(rowKey)}
+                                  className="p-1.5 rounded-lg bg-rose-50 text-rose-600"
+                                  title="Remove split row"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => addPriceSplitForNozzle(nz)}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 text-[10px] font-bold text-slate-700"
+                                >
+                                  +Split
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[9.5px] font-extrabold text-slate-500 uppercase mb-0.5">Start *</label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={draftRow?.startMeterText ?? String(nz.startMeter)}
+                                onChange={(e) => updateNozzleDraft(rowKey, "startMeterText", e.target.value)}
+                                className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg font-mono font-bold text-xs text-slate-800 focus:border-blue-500 outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[9.5px] font-extrabold text-indigo-700 uppercase mb-0.5">Auto (POS)</label>
+                              <div className="flex items-center justify-between gap-1 h-9 px-2 rounded-lg bg-indigo-50/90 border border-indigo-200">
+                                <div className="min-w-0 leading-tight">
+                                  <p className="font-mono font-black text-[11px] text-indigo-900 truncate">
+                                    {autoClose.toLocaleString("en-KE", { maximumFractionDigits: 3 })}
+                                  </p>
+                                  <p className="font-mono text-[9px] font-bold text-indigo-600">
+                                    {autoL.toLocaleString("en-KE", { maximumFractionDigits: 2 })} L
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => copyAutoStopToNozzle(rowKey, autoClose)}
+                                  className="px-2 py-1 rounded-md bg-white hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 text-[9.5px] font-black shrink-0"
+                                  title="Copy Auto (POS) Stop into Manual Stop"
+                                >
+                                  Copy
+                                </button>
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="block text-[9.5px] font-extrabold text-amber-800 uppercase mb-0.5">Manual Stop *</label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={draftRow?.stopMeterText ?? String(nz.stopMeter)}
+                                onChange={(e) => updateNozzleDraft(rowKey, "stopMeterText", e.target.value)}
+                                className={`w-full h-9 px-2.5 rounded-lg font-mono font-black text-xs outline-none ${
+                                  !hasManualInput
+                                    ? "bg-amber-50 border-2 border-amber-400 text-slate-900 focus:border-blue-600"
+                                    : Math.abs(varL) > 0.1
+                                      ? "bg-white border-2 border-amber-400 text-slate-900 focus:border-blue-600"
+                                      : "bg-[#f8faff] border-2 border-blue-400 text-slate-900 focus:border-emerald-500"
+                                }`}
+                                placeholder="Enter stop meter"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div>
+                                <label className="block text-[9.5px] font-extrabold text-slate-500 uppercase mb-0.5">Price/L</label>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={draftRow?.priceText ?? String(nz.pricePerLiter)}
+                                  onChange={(e) => updateNozzleDraft(rowKey, "priceText", e.target.value)}
+                                  className="w-full h-9 px-2 bg-[#f8faff] border border-slate-200 rounded-lg font-mono font-bold text-xs text-slate-800 focus:border-emerald-500 outline-none"
+                                />
+                              </div>
+                              <div className="flex flex-col justify-end pb-0.5 text-right">
+                                <span className="text-[9px] font-extrabold text-slate-400 uppercase">Total</span>
+                                <span className="font-mono font-black text-xs text-emerald-700 truncate">
+                                  {nz.totalAmount.toLocaleString("en-KE", { maximumFractionDigits: 0 })}
+                                </span>
+                                {Math.abs(varKes) >= 1 && hasManualInput && (
+                                  <span className={`text-[8.5px] font-bold ${varL >= 0 ? "text-blue-700" : "text-rose-600"}`}>
+                                    Var {varKes >= 0 ? "+" : "−"}{Math.abs(varKes).toLocaleString("en-KE", { maximumFractionDigits: 0 })}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {/* Desktop Multi-Nozzle Table (>= md) */}
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full min-w-[820px] text-[10.5px]">
                       <thead
                         className={
@@ -3637,7 +3781,7 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setRttLitersText(e.target.value)
                   }}
-                  className="w-full h-7 px-2 bg-orange-50/40 border border-orange-200 rounded-md text-[11px] font-black font-mono outline-none focus:border-orange-500"
+                  className="w-full h-9 sm:h-7 px-2 bg-orange-50/40 border border-orange-200 rounded-md text-xs sm:text-[11px] font-black font-mono outline-none focus:border-orange-500"
                   placeholder="0"
                 />
               </div>
@@ -3650,7 +3794,7 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setRttPriceText(e.target.value)
                   }}
-                  className="w-full h-7 px-2 bg-[#f8faff] border border-slate-200 rounded-md text-[11px] font-bold font-mono outline-none focus:border-blue-500"
+                  className="w-full h-9 sm:h-7 px-2 bg-[#f8faff] border border-slate-200 rounded-md text-xs sm:text-[11px] font-bold font-mono outline-none focus:border-blue-500"
                 />
               </div>
               <div>
@@ -3663,7 +3807,7 @@ export function EndShiftModal({
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingDipText(e.target.value)
                   }}
                   placeholder={expectedClosingDip > 0 ? String(expectedClosingDip) : "Optional"}
-                  className="w-full h-7 px-2 bg-[#f8faff] border border-emerald-200 rounded-md text-[11px] font-bold font-mono outline-none focus:border-emerald-500"
+                  className="w-full h-9 sm:h-7 px-2 bg-[#f8faff] border border-emerald-200 rounded-md text-xs sm:text-[11px] font-bold font-mono outline-none focus:border-emerald-500"
                 />
               </div>
               <div>
@@ -3675,7 +3819,7 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setClosingFloatText(e.target.value)
                   }}
-                  className="w-full h-7 px-2 bg-[#f8faff] border border-teal-200 rounded-md text-[11px] font-bold font-mono outline-none focus:border-teal-500"
+                  className="w-full h-9 sm:h-7 px-2 bg-[#f8faff] border border-teal-200 rounded-md text-xs sm:text-[11px] font-bold font-mono outline-none focus:border-teal-500"
                 />
               </div>
             </div>
@@ -3751,7 +3895,7 @@ export function EndShiftModal({
                 onChange={(e) => {
                   if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setInvoicesText(e.target.value)
                 }}
-                className="w-full h-7 px-2 bg-white border border-purple-200 rounded-md font-mono font-black text-[11.5px] text-purple-900 outline-none focus:border-purple-500"
+                className="w-full h-9 sm:h-7 px-2 bg-white border border-purple-200 rounded-md font-mono font-black text-xs sm:text-[11.5px] text-purple-900 outline-none focus:border-purple-500"
               />
               {posCreditHint.detail && (
                 <p className="text-[8.5px] font-semibold text-purple-700 leading-tight truncate" title={posCreditHint.detail}>
@@ -3772,7 +3916,7 @@ export function EndShiftModal({
                 onChange={(e) => {
                   if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setMpesaText(e.target.value)
                 }}
-                className="w-full h-7 px-2 bg-white border border-emerald-200 rounded-md font-mono font-black text-[11.5px] text-emerald-900 outline-none focus:border-emerald-500"
+                className="w-full h-9 sm:h-7 px-2 bg-white border border-emerald-200 rounded-md font-mono font-black text-xs sm:text-[11.5px] text-emerald-900 outline-none focus:border-emerald-500"
               />
             </div>
 
@@ -3792,7 +3936,7 @@ export function EndShiftModal({
                     if (sum > 0) setVisaTotalText(String(sum))
                   }}
                   placeholder="e.g. 800"
-                  className="h-7 px-2 bg-white border border-blue-200 rounded-md font-mono text-[10.5px] outline-none focus:border-blue-500"
+                  className="h-9 sm:h-7 px-2 bg-white border border-blue-200 rounded-md font-mono text-xs sm:text-[10.5px] outline-none focus:border-blue-500"
                 />
                 <input
                   type="text"
@@ -3801,7 +3945,7 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setVisaTotalText(e.target.value)
                   }}
-                  className="h-7 px-2 bg-white border border-blue-200 rounded-md font-mono font-black text-[11.5px] text-blue-900 outline-none focus:border-blue-500"
+                  className="h-9 sm:h-7 px-2 bg-white border border-blue-200 rounded-md font-mono font-black text-xs sm:text-[11.5px] text-blue-900 outline-none focus:border-blue-500"
                 />
               </div>
             </div>
@@ -3840,7 +3984,7 @@ export function EndShiftModal({
                     if (sum > 0 || v.trim() === "") setExpensesTotalText(String(sum))
                   }}
                   placeholder="100 + 60"
-                  className="h-7 px-2 bg-white border border-rose-200 rounded-md font-mono text-[10.5px] outline-none focus:border-rose-500"
+                  className="h-9 sm:h-7 px-2 bg-white border border-rose-200 rounded-md font-mono text-xs sm:text-[10.5px] outline-none focus:border-rose-500"
                 />
                 <input
                   type="text"
@@ -3849,7 +3993,7 @@ export function EndShiftModal({
                   onChange={(e) => {
                     if (e.target.value === "" || /^\d*\.?\d*$/.test(e.target.value)) setExpensesTotalText(e.target.value)
                   }}
-                  className="h-7 px-2 bg-white border border-rose-200 rounded-md font-mono font-black text-[11.5px] text-rose-900 outline-none focus:border-rose-500"
+                  className="h-9 sm:h-7 px-2 bg-white border border-rose-200 rounded-md font-mono font-black text-xs sm:text-[11.5px] text-rose-900 outline-none focus:border-rose-500"
                 />
               </div>
             </div>
@@ -3912,7 +4056,7 @@ export function EndShiftModal({
                       }
                     }}
                     placeholder="275"
-                    className="w-full h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
+                    className="w-full h-9 sm:h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-xs sm:text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
                   />
                 </div>
                 <div>
@@ -3930,7 +4074,7 @@ export function EndShiftModal({
                       }
                     }}
                     placeholder="18350"
-                    className="w-full h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
+                    className="w-full h-9 sm:h-7 px-2 bg-white border border-amber-200 rounded-md font-mono font-black text-xs sm:text-[11.5px] text-slate-900 outline-none focus:border-amber-500"
                   />
                 </div>
                 <div className="bg-white rounded-md border border-amber-300 px-2 py-0.5 flex flex-col justify-center">
@@ -4043,9 +4187,9 @@ export function EndShiftModal({
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose()
         }}
-        className="fixed inset-0 z-[120] bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3 transition-opacity duration-150"
+        className="fixed inset-0 z-[120] bg-slate-950/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-3 transition-opacity duration-150"
       >
-        <div className="bg-[#f4f8ff] rounded-2xl border border-blue-200 shadow-[0_24px_70px_rgba(10,34,78,0.34)] w-full max-w-[980px] overflow-hidden max-h-[91vh] flex flex-col">
+        <div className="bg-[#f4f8ff] rounded-t-[20px] sm:rounded-2xl border border-blue-200 shadow-[0_24px_70px_rgba(10,34,78,0.34)] w-full max-w-[980px] overflow-hidden h-[97dvh] sm:h-auto max-h-[97dvh] sm:max-h-[91vh] flex flex-col">
           {/* EXACT LOGIN PAGE CANOPY HEADER (CRISP WHITE + /images/alphaplus-canopy.png + BLUE WAVE SVG) */}
           <div className="relative w-full bg-white shrink-0 overflow-hidden no-print">
             {/* Right-Aligned Daytime AlphaPlus Station Canopy Artwork (matches /login exactly) */}
@@ -4236,12 +4380,12 @@ export function EndShiftModal({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+            <div className="flex items-center gap-1.5 ml-auto w-full sm:w-auto flex-wrap">
               <button
                 type="button"
                 disabled={savingDraft || savingTempClose || loading}
                 onClick={() => handleSaveDraft(false)}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-extrabold disabled:opacity-60 transition"
+                className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] sm:text-[10.5px] font-extrabold disabled:opacity-60 transition"
                 title="Save all manual nozzle readings & fields to DB without closing"
               >
                 {savingDraft ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
@@ -4251,7 +4395,7 @@ export function EndShiftModal({
                 type="button"
                 disabled={savingDraft || savingTempClose || loading}
                 onClick={() => handleSaveDraft(true)}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 text-[10.5px] font-extrabold disabled:opacity-60 transition"
+                className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 text-[11px] sm:text-[10.5px] font-extrabold disabled:opacity-60 transition"
                 title="Save to DB and open Shift Summary preview before closing"
               >
                 <Printer className="w-3 h-3" /> Save &amp; Preview
@@ -4261,7 +4405,7 @@ export function EndShiftModal({
                   type="button"
                   disabled={loading || savingDraft || savingTempClose}
                   onClick={() => handleToggleHandoverSalesLock(true)}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
+                  className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg text-white text-[11px] sm:text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
                   style={{ background: "linear-gradient(135deg, #4f46e5 0%, #2563eb 100%)" }}
                   title="Lock sales on this shift WITHOUT closing it so next attendant can open immediately while outgoing shift reconciles >3m C2B & pending sales"
                 >
@@ -4273,12 +4417,12 @@ export function EndShiftModal({
                 type="button"
                 disabled={loading || savingDraft || savingTempClose}
                 onClick={() => executeCloseShift("temp_close")}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
+                className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg text-white text-[11px] sm:text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
                 style={{ background: "linear-gradient(135deg, #d97706 0%, #ea580c 100%)" }}
                 title="Temporarily close shift & free pump to reconcile M-Pesa/C2B & variance before Final Close"
               >
                 {savingTempClose ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3" />}
-                <span>{isTempClosedMode ? "Update Reconcile" : "Temp Close (Reconcile)"}</span>
+                <span>{isTempClosedMode ? "Update Reconcile" : "Temp Close"}</span>
               </button>
               <button
                 type="button"
@@ -4286,7 +4430,7 @@ export function EndShiftModal({
                   if (showConfirm) setShowConfirm(false)
                   else onClose()
                 }}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[10.5px] font-bold transition"
+                className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[11px] sm:text-[10.5px] font-bold transition"
               >
                 {showConfirm ? "Back" : "Cancel"}
               </button>
@@ -4294,7 +4438,7 @@ export function EndShiftModal({
                 type="submit"
                 form="end-shift-form"
                 disabled={loading || savingDraft || savingTempClose}
-                className="inline-flex items-center gap-1 h-7 px-3 rounded-lg text-white text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-3.5 sm:px-3 rounded-lg text-white text-[11px] sm:text-[10.5px] font-black shadow-sm hover:brightness-105 disabled:opacity-60 transition"
                 style={{
                   background: showConfirm
                     ? "linear-gradient(135deg, #dc2626 0%, #e11d48 100%)"
