@@ -2396,6 +2396,14 @@ export function printDirectorsThermalReport(
       vertical-align: top;
     }
     table.tbl th.r, table.tbl td.r { text-align: right; }
+    table.tbl.tbl-dips th, table.tbl.tbl-dips td { padding: 3px 3.5px; }
+    table.tbl.tbl-dips th + th, table.tbl.tbl-dips td + td {
+      border-left: 0.75px solid #71717a;
+      padding-left: 4px;
+    }
+    table.tbl.tbl-dips th { border-top: 1px solid #09090b; border-bottom: 1px solid #09090b; background: #f4f4f5; }
+    .ticket.w58 table.tbl.tbl-dips th, .ticket.w58 table.tbl.tbl-dips td { padding: 2.5px 2px; font-size: 8.4px; }
+    .ticket.w58 table.tbl.tbl-dips th + th, .ticket.w58 table.tbl.tbl-dips td + td { padding-left: 2.5px; }
     .nz-sub { font-size: 8.5px; color: #3f3f46; line-height: 1.3; padding-left: 6px; }
     .sh-card {
       border: 1px dashed #71717a;
@@ -2495,7 +2503,7 @@ export function printDirectorsThermalReport(
       <span>1. DIPS FOR ${escapeHtml(report.stationShortName)}</span>
       <span>${report.tanks.length} TANKS</span>
     </div>
-    <table class="tbl mono">
+    <table class="tbl tbl-dips mono">
       <thead>
         <tr>
           <th>TANK</th>
@@ -3603,11 +3611,20 @@ function buildThermalDipsPdfUint8Array(
   report: DirectorsDailyReport,
   widthMm: 80 | 58 = 80
 ): Uint8Array {
-  const pageWidthPt = widthMm === 58 ? 164.41 : 226.77
-  const marginX = widthMm === 58 ? 8 : 10
-  const maxCols = widthMm === 58 ? 34 : 44
-  const fontSize = widthMm === 58 ? 6.6 : 7.6
-  const lineH = widthMm === 58 ? 9.4 : 10.8
+  const is58 = widthMm === 58
+  const pageWidthPt = is58 ? 164.41 : 226.77
+  const marginX = is58 ? 6 : 8
+  const rightEdge = pageWidthPt - marginX
+  const maxCols = is58 ? 34 : 44
+  const fontSize = is58 ? 6.6 : 7.6
+  const lineH = is58 ? 9.4 : 10.8
+  const tblFont = is58 ? 5.2 : 6.4
+  const tblCharW = tblFont * 0.6
+
+  // Vertical column divider X coordinates separating Tank | Dip (L) | Cost | Sales
+  const x1 = is58 ? 44 : 62
+  const x2 = is58 ? 80 : 108
+  const x3 = is58 ? 119 : 159
 
   const padLR = (leftRaw: string, rightRaw: string): string => {
     const left = pdfAsciiSafe(leftRaw)
@@ -3629,97 +3646,174 @@ function buildThermalDipsPdfUint8Array(
   const dashRule = "-".repeat(maxCols)
   const dblRule = "=".repeat(maxCols)
 
-  type PdfRow = { text: string; bold?: boolean; banner?: boolean; spaceBefore?: number }
-  const rows: PdfRow[] = []
+  type PdfLine =
+    | { kind: "text"; text: string; bold?: boolean; banner?: boolean; spaceBefore?: number }
+    | { kind: "table_start"; spaceBefore?: number }
+    | { kind: "table_header" }
+    | { kind: "table_row"; tankCode: string; subMeta: string; dipStr: string; costStr: string; salesStr: string }
+    | { kind: "table_end" }
 
-  rows.push({ text: centerText(report.companyName.toUpperCase()), bold: true })
-  if (report.kraPin) rows.push({ text: centerText(`KRA PIN: ${report.kraPin}`) })
-  rows.push({ text: centerText(report.stationLabel) })
-  rows.push({
-    text: centerText(`THERMAL DIPS · ${report.stationShortName}`),
+  const items: PdfLine[] = []
+
+  items.push({ kind: "text", text: centerText(report.companyName.toUpperCase()), bold: true })
+  if (report.kraPin) items.push({ kind: "text", text: centerText(`KRA PIN: ${report.kraPin}`) })
+  items.push({ kind: "text", text: centerText(report.stationLabel) })
+  items.push({
+    kind: "text",
+    text: centerText(`THERMAL DIPS - ${report.stationShortName}`),
     bold: true,
     banner: true,
     spaceBefore: 3,
   })
-  rows.push({
+  items.push({
+    kind: "text",
     text: centerText(`${report.dateDisplay} (${report.shiftWindow.toUpperCase()})`),
     bold: true,
   })
-  rows.push({ text: padLR("Printed:", report.generatedAtDisplay.slice(0, 22)) })
-  rows.push({ text: dashRule })
-  rows.push({ text: padLR("TANK / GRADE", "DIP (L) | FILL"), bold: true })
-  rows.push({ text: dashRule })
+  items.push({ kind: "text", text: padLR("Printed:", report.generatedAtDisplay.slice(0, 22)) })
 
+  // Tabular tank dips section with thin vertical rules
+  items.push({ kind: "table_start", spaceBefore: 4 })
+  items.push({ kind: "table_header" })
   for (const t of report.tanks) {
-    const srcTag = t.dipSource === "manual_override" ? "EDIT" : t.dipSource === "physical_dip" ? "DIP" : "BOOK"
-    rows.push({
-      text: padLR(`${t.shortCode} [${srcTag}]`, `${fmtNum(t.physicalDipLiters, 0, 2)} L (${t.fillPct.toFixed(0)}%)`),
-      bold: true,
+    const costFormatted = t.stockValueCostKes > 0 ? fmtNum(t.stockValueCostKes, 0, 0) : "-"
+    const salesFormatted = fmtNum(t.stockValueSalesKes, 0, 0)
+    const dipFormatted = fmtNum(t.physicalDipLiters, 0, 2)
+    items.push({
+      kind: "table_row",
+      tankCode: t.shortCode,
+      subMeta: `${deriveShortGradePrefix(t.fuelName)} ${t.fillPct.toFixed(0)}%`,
+      dipStr: dipFormatted,
+      costStr: costFormatted,
+      salesStr: salesFormatted,
     })
-    rows.push({
-      text: padLR(`  ${t.fuelName}`, `Cap ${fmtNum(t.capacityLiters, 0, 0)}L`),
-    })
-    if (t.costPerLiter > 0 || t.stockValueCostKes > 0) {
-      rows.push({
-        text: padLR(`  Buy @${t.costPerLiter.toFixed(2)}`, `Cost ${formatCurrency(t.stockValueCostKes)}`),
-      })
-    }
-    rows.push({
-      text: padLR(`  Sell @${t.pricePerLiter.toFixed(2)}`, `Sale ${formatCurrency(t.stockValueSalesKes)}`),
-    })
-    if (t.bookDipLiters > 0 && Math.abs(t.dipDeltaLiters) >= 1) {
-      rows.push({
-        text: padLR(
-          `  Book ${fmtNum(t.bookDipLiters, 0, 1)}L`,
-          `Var ${t.dipDeltaLiters > 0 ? "+" : ""}${fmtNum(t.dipDeltaLiters, 0, 1)}L`
-        ),
-      })
-    }
-    rows.push({ text: dashRule })
   }
+  items.push({ kind: "table_end" })
 
-  rows.push({ text: padLR("TOTAL TANK DIPS:", `${fmtNum(report.totalDipLiters, 0, 2)} L`), bold: true, spaceBefore: 2 })
+  items.push({
+    kind: "text",
+    text: padLR("TOTAL TANK DIPS:", `${fmtNum(report.totalDipLiters, 0, 2)} L`),
+    bold: true,
+    spaceBefore: 4,
+  })
   const overallFill =
     report.totalDipCapacityLiters > 0
       ? Math.round((report.totalDipLiters / report.totalDipCapacityLiters) * 100)
       : 0
-  rows.push({ text: padLR("TOTAL CAPACITY / FILL:", `${fmtNum(report.totalDipCapacityLiters, 0, 0)} L (${overallFill}%)`) })
+  items.push({
+    kind: "text",
+    text: padLR("TOTAL CAPACITY / FILL:", `${fmtNum(report.totalDipCapacityLiters, 0, 0)} L (${overallFill}%)`),
+  })
   if (report.totalDipCostValueKes > 0) {
-    rows.push({ text: padLR("STOCK @ BUY COST:", formatCurrency(report.totalDipCostValueKes)), bold: true })
+    items.push({ kind: "text", text: padLR("STOCK @ BUY COST:", formatCurrency(report.totalDipCostValueKes)), bold: true })
   }
-  rows.push({ text: padLR("STOCK @ SALES PRICE:", formatCurrency(report.totalDipSalesValueKes)), bold: true })
+  items.push({
+    kind: "text",
+    text: padLR("STOCK @ SALES PRICE:", formatCurrency(report.totalDipSalesValueKes)),
+    bold: true,
+  })
   if (report.totalDipMarginKes > 0) {
-    rows.push({ text: padLR("EST STOCK MARGIN:", formatCurrency(report.totalDipMarginKes)) })
+    items.push({ kind: "text", text: padLR("EST STOCK MARGIN:", formatCurrency(report.totalDipMarginKes)) })
   }
   if (report.refillDeliveriesLiters > 0) {
-    rows.push({ text: padLR("REFILLS IN PERIOD:", `+${fmtNum(report.refillDeliveriesLiters, 0, 2)} L`) })
+    items.push({
+      kind: "text",
+      text: padLR("REFILLS IN PERIOD:", `+${fmtNum(report.refillDeliveriesLiters, 0, 2)} L`),
+    })
   }
-  rows.push({ text: dblRule, spaceBefore: 3 })
-  rows.push({ text: centerText(`Mgr Sign: ____________________`), spaceBefore: 6 })
-  rows.push({ text: centerText(`Dir Audit: ___________________`), spaceBefore: 4 })
-  rows.push({ text: centerText("AlphaPlus ERP - Thermal Dips Roll"), spaceBefore: 3 })
+  items.push({ kind: "text", text: dblRule, spaceBefore: 3 })
+  items.push({ kind: "text", text: centerText(`Mgr Sign: ____________________`), spaceBefore: 6 })
+  items.push({ kind: "text", text: centerText(`Dir Audit: ___________________`), spaceBefore: 4 })
+  items.push({ kind: "text", text: centerText("AlphaPlus ERP - Thermal Dips Roll"), spaceBefore: 3 })
 
-  const totalExtraGap = rows.reduce((s, r) => s + (r.spaceBefore || 0), 0)
-  const pageHeightPt = Math.max(220, Math.ceil(28 + rows.length * lineH + totalExtraGap + 18))
+  // Compute exact page height dynamically
+  const headerH = 12
+  const rowH = is58 ? 16 : 19
+  let calcHeight = 18
+  for (const it of items) {
+    if (it.kind === "text") calcHeight += (it.spaceBefore || 0) + lineH
+    else if (it.kind === "table_start") calcHeight += it.spaceBefore || 0
+    else if (it.kind === "table_header") calcHeight += headerH
+    else if (it.kind === "table_row") calcHeight += rowH
+    else if (it.kind === "table_end") calcHeight += 4
+  }
+  const pageHeightPt = Math.max(230, Math.ceil(calcHeight + 18))
 
   const streamOps: string[] = []
   let y = pageHeightPt - 18
+  let tableTopY = 0
 
-  for (const r of rows) {
-    y -= r.spaceBefore || 0
-    if (r.banner) {
-      const boxH = lineH + 4
-      streamOps.push(`0.05 0.05 0.06 rg`)
-      streamOps.push(`${marginX.toFixed(2)} ${(y - 2.5).toFixed(2)} ${(pageWidthPt - marginX * 2).toFixed(2)} ${boxH.toFixed(2)} re f`)
-      streamOps.push(`1 1 1 rg`)
-      streamOps.push(`BT /F2 ${fontSize.toFixed(2)} Tf ${marginX.toFixed(2)} ${(y + 1).toFixed(2)} Td (${escapePdfLiteral(r.text)}) Tj ET`)
-      streamOps.push(`0 0 0 rg`)
-    } else {
-      const fontAlias = r.bold ? "/F2" : "/F1"
+  const drawTextAt = (x: number, ty: number, txt: string, size: number, bold = false) => {
+    const alias = bold ? "/F2" : "/F1"
+    streamOps.push(`BT ${alias} ${size.toFixed(2)} Tf ${x.toFixed(2)} ${ty.toFixed(2)} Td (${escapePdfLiteral(txt)}) Tj ET`)
+  }
+
+  const drawRightInCol = (colRight: number, ty: number, txt: string, size: number, bold = false) => {
+    const clean = pdfAsciiSafe(txt)
+    const tx = Math.max(marginX, colRight - 2.5 - clean.length * (size * 0.6))
+    drawTextAt(tx, ty, clean, size, bold)
+  }
+
+  for (const it of items) {
+    if (it.kind === "text") {
+      y -= it.spaceBefore || 0
+      if (it.banner) {
+        const boxH = lineH + 4
+        streamOps.push(`0.05 0.05 0.06 rg`)
+        streamOps.push(`${marginX.toFixed(2)} ${(y - 2.5).toFixed(2)} ${(pageWidthPt - marginX * 2).toFixed(2)} ${boxH.toFixed(2)} re f`)
+        streamOps.push(`1 1 1 rg`)
+        drawTextAt(marginX, y + 1, it.text, fontSize, true)
+        streamOps.push(`0 0 0 rg`)
+      } else {
+        streamOps.push(`0.04 0.04 0.05 rg`)
+        drawTextAt(marginX, y, it.text, fontSize, !!it.bold)
+      }
+      y -= lineH
+    } else if (it.kind === "table_start") {
+      y -= it.spaceBefore || 0
+      tableTopY = y + 3
+    } else if (it.kind === "table_header") {
+      // Shaded header bar + top/bottom dark border
+      streamOps.push(`0.94 0.94 0.96 rg`)
+      streamOps.push(`${marginX.toFixed(2)} ${(tableTopY - headerH).toFixed(2)} ${(rightEdge - marginX).toFixed(2)} ${headerH.toFixed(2)} re f`)
+      streamOps.push(`0.05 0.05 0.06 RG 0.75 w`)
+      streamOps.push(`${marginX.toFixed(2)} ${tableTopY.toFixed(2)} m ${rightEdge.toFixed(2)} ${tableTopY.toFixed(2)} l S`)
+      streamOps.push(`${marginX.toFixed(2)} ${(tableTopY - headerH).toFixed(2)} m ${rightEdge.toFixed(2)} ${(tableTopY - headerH).toFixed(2)} l S`)
       streamOps.push(`0.04 0.04 0.05 rg`)
-      streamOps.push(`BT ${fontAlias} ${fontSize.toFixed(2)} Tf ${marginX.toFixed(2)} ${y.toFixed(2)} Td (${escapePdfLiteral(r.text)}) Tj ET`)
+      const hy = tableTopY - headerH + 3.5
+      drawTextAt(marginX + 2, hy, "TANK", tblFont, true)
+      drawRightInCol(x2, hy, "DIP (L)", tblFont, true)
+      drawRightInCol(x3, hy, "COST KES", tblFont, true)
+      drawRightInCol(rightEdge, hy, "SALE KES", tblFont, true)
+      y = tableTopY - headerH
+    } else if (it.kind === "table_row") {
+      const rowBottom = y - rowH
+      streamOps.push(`0.04 0.04 0.05 rg`)
+      drawTextAt(marginX + 2, y - (is58 ? 6.5 : 7.5), it.tankCode.slice(0, Math.floor((x1 - marginX - 4) / tblCharW)), tblFont, true)
+      streamOps.push(`0.35 0.35 0.38 rg`)
+      drawTextAt(marginX + 2, y - (is58 ? 12.8 : 14.5), it.subMeta.slice(0, Math.floor((x1 - marginX - 4) / tblCharW)), Math.max(4.6, tblFont - 0.7), false)
+      streamOps.push(`0.04 0.04 0.05 rg`)
+      const midY = y - (is58 ? 9.5 : 10.8)
+      drawRightInCol(x2, midY, it.dipStr, tblFont, true)
+      drawRightInCol(x3, midY, it.costStr, tblFont, false)
+      drawRightInCol(rightEdge, midY, it.salesStr, tblFont, true)
+      // Thin dashed horizontal separator under each tank row
+      streamOps.push(`0.70 0.70 0.75 RG 0.40 w [2 2] 0 d`)
+      streamOps.push(`${marginX.toFixed(2)} ${rowBottom.toFixed(2)} m ${rightEdge.toFixed(2)} ${rowBottom.toFixed(2)} l S`)
+      streamOps.push(`[] 0 d`)
+      y = rowBottom
+    } else if (it.kind === "table_end") {
+      const tableBottomY = y
+      // Solid bottom border
+      streamOps.push(`0.05 0.05 0.06 RG 0.75 w`)
+      streamOps.push(`${marginX.toFixed(2)} ${tableBottomY.toFixed(2)} m ${rightEdge.toFixed(2)} ${tableBottomY.toFixed(2)} l S`)
+      // Continuous thin vertical lines separating TANK | DIP (L) | COST KES | SALE KES
+      streamOps.push(`0.42 0.42 0.46 RG 0.45 w`)
+      streamOps.push(`${x1.toFixed(2)} ${tableTopY.toFixed(2)} m ${x1.toFixed(2)} ${tableBottomY.toFixed(2)} l S`)
+      streamOps.push(`${x2.toFixed(2)} ${tableTopY.toFixed(2)} m ${x2.toFixed(2)} ${tableBottomY.toFixed(2)} l S`)
+      streamOps.push(`${x3.toFixed(2)} ${tableTopY.toFixed(2)} m ${x3.toFixed(2)} ${tableBottomY.toFixed(2)} l S`)
+      y -= 4
     }
-    y -= lineH
   }
 
   const streamStr = streamOps.join("\n") + "\n"
@@ -3926,9 +4020,15 @@ export function printDirectorsDipsThermalReport(
       justify-content: space-between;
     }
     table.tbl { width: 100%; border-collapse: collapse; margin: 2px 0; }
-    table.tbl th { font-size: 8.4px; font-weight: 900; border-bottom: 1px solid #09090b; padding: 2.5px 1px; text-align: left; }
-    table.tbl td { padding: 3.5px 1px; border-bottom: 1px dashed #d4d4d8; vertical-align: top; }
+    table.tbl th { font-size: 8.2px; font-weight: 900; border-top: 1px solid #09090b; border-bottom: 1px solid #09090b; padding: 3px 3.5px; text-align: left; background: #f4f4f5; }
+    table.tbl td { padding: 3.5px 3.5px; border-bottom: 1px dashed #d4d4d8; vertical-align: top; }
     table.tbl th.r, table.tbl td.r { text-align: right; }
+    table.tbl.tbl-dips th + th, table.tbl.tbl-dips td + td {
+      border-left: 0.75px solid #71717a;
+      padding-left: 4px;
+    }
+    .ticket.w58 table.tbl.tbl-dips th, .ticket.w58 table.tbl.tbl-dips td { padding: 2.5px 2px; font-size: 8.4px; }
+    .ticket.w58 table.tbl.tbl-dips th + th, .ticket.w58 table.tbl.tbl-dips td + td { padding-left: 2.5px; }
     .tot-box { border: 1.5px solid #09090b; padding: 4.5px 5px; margin: 6px 0; background: #fafafa; }
     .tot-box .kv.grand { font-size: 11.2px; font-weight: 900; border-top: 1.5px solid #09090b; margin-top: 3px; padding-top: 3px; }
     .sig-line { border-top: 1px dashed #09090b; margin-top: 14px; padding-top: 2px; font-size: 8.8px; text-align: center; }
@@ -3970,7 +4070,7 @@ export function printDirectorsDipsThermalReport(
       <span>TANK DIPS &amp; VALUATION</span>
       <span>${report.tanks.length} TANKS</span>
     </div>
-    <table class="tbl mono">
+    <table class="tbl tbl-dips mono">
       <thead>
         <tr>
           <th>TANK</th>

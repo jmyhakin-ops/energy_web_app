@@ -1753,20 +1753,37 @@ export function DirectorsReportModal({
                   <div className="font-black uppercase bg-slate-100 px-1 py-0.5 mb-1">
                     1. DIPS FOR {report.stationShortName} {report.dateDisplay}
                   </div>
-                  {report.tanks.map((t) => (
-                    <div key={t.tankId} className="mb-1">
-                      <div className="flex justify-between font-black">
-                        <span>
-                          {t.shortCode}-{fmtQty(t.physicalDipLiters, 0, 2)} L
-                        </span>
-                        <span>{t.fillPct.toFixed(0)}%</span>
-                      </div>
-                      <div className="flex justify-between text-[10px] text-slate-700 pl-1">
-                        <span>Cost {formatCurrency(t.stockValueCostKes)}</span>
-                        <span>Sale {formatCurrency(t.stockValueSalesKes)}</span>
-                      </div>
-                    </div>
-                  ))}
+                  <div className="overflow-x-auto mb-1.5">
+                    <table className="w-full border-collapse text-[10px]">
+                      <thead>
+                        <tr className="bg-slate-100 border-y border-slate-900 font-black uppercase divide-x divide-slate-400">
+                          <th className="py-1 px-1 text-left">TANK</th>
+                          <th className="py-1 px-1 text-right">DIP (L)</th>
+                          <th className="py-1 px-1 text-right">COST</th>
+                          <th className="py-1 px-1 text-right">SALES</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-dashed divide-slate-300 tabular-nums">
+                        {report.tanks.map((t) => (
+                          <tr key={t.tankId} className="divide-x divide-slate-400">
+                            <td className="py-1 px-1 align-top">
+                              <div className="font-black text-slate-950">{t.shortCode}</div>
+                              <div className="text-[8.5px] text-slate-600">{t.fillPct.toFixed(0)}%</div>
+                            </td>
+                            <td className="py-1 px-1 text-right font-black align-top">
+                              {fmtQty(t.physicalDipLiters, 0, 2)}
+                            </td>
+                            <td className="py-1 px-1 text-right text-slate-800 align-top">
+                              {t.stockValueCostKes > 0 ? fmtQty(t.stockValueCostKes, 0, 0) : "—"}
+                            </td>
+                            <td className="py-1 px-1 text-right font-black text-slate-950 align-top">
+                              {fmtQty(t.stockValueSalesKes, 0, 0)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                   <div className="border-t border-slate-900 pt-1 mt-1 font-black">
                     <div className="flex justify-between">
                       <span>TOTAL DIPS:</span>
