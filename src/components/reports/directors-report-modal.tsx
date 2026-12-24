@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Calendar,
   Clock,
+  Download,
 } from "lucide-react"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { Button } from "@/components/ui/button"
@@ -32,7 +33,11 @@ import {
   fetchDirectorsReportInputs,
   buildDirectorsDailyReport,
   buildDirectorsWhatsAppText,
+  buildDirectorsDipsWhatsAppText,
   printDirectorsThermalReport,
+  printDirectorsDipsThermalReport,
+  downloadDirectorsDipsThermalPdf,
+  createDirectorsDipsThermalPdfFile,
   printDirectorsBoardA4Report,
   exportDirectorsReportExcel,
   toNairobiDateKey,
@@ -93,10 +98,11 @@ export function DirectorsReportModal({
 
   const [viewMode, setViewMode] = useState<ModalTab>("executive")
   const [thermalWidthMm, setThermalWidthMm] = useState<80 | 58>(80)
+  const [thermalScope, setThermalScope] = useState<"full" | "dips">("full")
   const [includeNozzleDetails, setIncludeNozzleDetails] = useState(true)
   const [includeDatewise, setIncludeDatewise] = useState(true)
   const [includeShiftwise, setIncludeShiftwise] = useState(true)
-  const [whatsAppMode, setWhatsAppMode] = useState<"compact" | "detailed">("detailed")
+  const [whatsAppMode, setWhatsAppMode] = useState<"compact" | "dips" | "detailed">("detailed")
 
   const [showOverrides, setShowOverrides] = useState(false)
   const [costOverrides, setCostOverrides] = useState<Record<number, number>>(initialCostOverrides || {})
@@ -196,8 +202,16 @@ export function DirectorsReportModal({
     parsedLubesOverride,
   ])
 
+  const dipsWhatsAppText = useMemo(() => {
+    if (!report) return ""
+    return buildDirectorsDipsWhatsAppText(report, "detailed")
+  }, [report])
+
   const whatsAppText = useMemo(() => {
     if (!report) return ""
+    if (whatsAppMode === "dips") {
+      return buildDirectorsDipsWhatsAppText(report, "detailed")
+    }
     return buildDirectorsWhatsAppText(report, whatsAppMode)
   }, [report, whatsAppMode])
 
@@ -262,6 +276,65 @@ export function DirectorsReportModal({
     if (!whatsAppText) return
     const url = `https://wa.me/?text=${encodeURIComponent(whatsAppText)}`
     window.open(url, "_blank", "noopener,noreferrer")
+  }
+
+  const handlePrintDipsThermal = (widthMm: 80 | 58, autoPrint = false) => {
+    if (!report) return
+    const ok = printDirectorsDipsThermalReport(report, { widthMm, autoPrint })
+    if (!ok) {
+      toast.error("Popup Blocked", "Allow popups for this site to print the Thermal Tank Dips roll.")
+    }
+  }
+
+  const handleDownloadDipsPdf = (widthMm: 80 | 58) => {
+    if (!report) return
+    try {
+      const { fileName } = downloadDirectorsDipsThermalPdf(report, widthMm)
+      toast.success("Thermal Dips PDF Saved", `Downloaded ${fileName} (${widthMm}mm roll format).`)
+    } catch (err) {
+      toast.error("PDF Export Failed", getErrorMessage(err))
+    }
+  }
+
+  const handleCopyDipsWhatsApp = async () => {
+    if (!dipsWhatsAppText) return
+    try {
+      await navigator.clipboard.writeText(dipsWhatsAppText)
+      setCopied(true)
+      toast.success("Copied Tank Dips Brief", "Ready to paste directly into WhatsApp.")
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      toast.error("Copy Failed", "Open the WhatsApp tab to select and copy manually.")
+    }
+  }
+
+  const handleShareDipsWhatsApp = () => {
+    if (!dipsWhatsAppText) return
+    const url = `https://wa.me/?text=${encodeURIComponent(dipsWhatsAppText)}`
+    window.open(url, "_blank", "noopener,noreferrer")
+  }
+
+  const handleShareDipsPdfNative = async (widthMm: 80 | 58) => {
+    if (!report) return
+    try {
+      const { file, fileName } = createDirectorsDipsThermalPdfFile(report, widthMm)
+      const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean }
+      if (typeof nav.share === "function" && typeof nav.canShare === "function" && nav.canShare({ files: [file] })) {
+        await nav.share({
+          title: `Tank Dips - ${report.stationShortName} (${report.dateDisplay})`,
+          text: dipsWhatsAppText,
+          files: [file],
+        })
+        toast.success("Shared Thermal Dips PDF", `Sent ${fileName}.`)
+        return
+      }
+      downloadDirectorsDipsThermalPdf(report, widthMm)
+      toast.success("Thermal Dips PDF Downloaded", `Saved ${fileName} — attach it directly in WhatsApp!`)
+    } catch (err) {
+      // Ignore user cancellation on native share sheet
+      if (err instanceof Error && err.name === "AbortError") return
+      handleDownloadDipsPdf(widthMm)
+    }
   }
 
   const handlePrintThermal = (widthMm: 80 | 58, autoPrint = false) => {
@@ -771,16 +844,52 @@ export function DirectorsReportModal({
               {/* Left 5 cols: Dips + LPG & Lubes */}
               <div className="lg:col-span-5 space-y-4">
                 <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-xs">
-                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                    <div>
-                      <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
-                        DIPS FOR {report.stationShortName} · {report.dateDisplay}
-                      </h3>
-                      <p className="text-[11px] text-slate-500">Physical dips, capacity fill &amp; stock valuation</p>
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                          DIPS FOR {report.stationShortName} · {report.dateDisplay}
+                        </h3>
+                        <p className="text-[11px] text-slate-500">Physical dips, capacity fill &amp; stock valuation</p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800">
+                        {report.tanks.length} Tanks
+                      </span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800">
-                      {report.tanks.length} Tanks
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePrintDipsThermal(thermalWidthMm, true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 text-white text-[10px] font-bold hover:bg-slate-800 transition"
+                      >
+                        <Receipt className="w-3 h-3 text-emerald-300" />
+                        Print Dips ({thermalWidthMm}mm)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadDipsPdf(thermalWidthMm)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-600 text-white text-[10px] font-bold hover:bg-blue-700 transition"
+                      >
+                        <Download className="w-3 h-3" />
+                        Thermal Dips PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyDipsWhatsApp}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-emerald-300 text-emerald-800 text-[10px] font-bold hover:bg-emerald-50 transition"
+                      >
+                        <Copy className="w-3 h-3" />
+                        Copy Dips
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleShareDipsWhatsApp}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 transition"
+                      >
+                        <Share2 className="w-3 h-3" />
+                        WhatsApp Dips
+                      </button>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -936,26 +1045,46 @@ export function DirectorsReportModal({
               {/* Right 7 cols: Meter Sales + Nozzle A/B Detail */}
               <div className="lg:col-span-7 space-y-4">
                 <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-xs">
-                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
-                        METER SALES · DISPENSER &amp; NOZZLE A/B RECONCILIATION
-                      </h3>
-                      <p className="text-[11px] text-slate-500">
-                        PMS: {fmtQty(report.pmsMeterLiters, 2, 3)} L ({formatCurrency(report.pmsSalesKes)}) · AGO:{" "}
-                        {fmtQty(report.agoMeterLiters, 2, 3)} L ({formatCurrency(report.agoSalesKes)})
-                      </p>
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                          METER SALES · COMBINED BY TANK &amp; NOZZLE A/B
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          PMS: {fmtQty(report.pmsMeterLiters, 2, 3)} L ({formatCurrency(report.pmsSalesKes)}) · AGO:{" "}
+                          {fmtQty(report.agoMeterLiters, 2, 3)} L ({formatCurrency(report.agoSalesKes)})
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-xs font-black bg-emerald-600 text-white tabular-nums">
+                        TOTAL SALES: {fmtQty(report.totalMeterSalesLiters, 2, 3)} L
+                      </span>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full text-xs font-black bg-emerald-600 text-white tabular-nums">
-                      TOTAL SALES: {fmtQty(report.totalMeterSalesLiters, 2, 3)} L
-                    </span>
+                    {report.tankMeters.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {report.tankMeters.map((tm) => (
+                          <span
+                            key={`pill_${tm.key}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-800 shadow-2xs tabular-nums"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: tm.colorCode }}
+                            />
+                            <span className="font-black text-slate-900">{tm.tankShortCode}:</span>
+                            <span>{fmtQty(tm.meterSoldLiters, 2, 3)} L</span>
+                            <span className="text-emerald-700 font-extrabold">({formatCurrency(tm.salesValueKes)})</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="bg-slate-50/70 text-slate-500 border-b border-slate-200 text-[10px] uppercase">
-                          <th className="py-2 px-3 text-left font-extrabold">Dispenser / Nozzles</th>
+                          <th className="py-2 px-3 text-left font-extrabold">Underground Tank / Dispenser &amp; Nozzles</th>
                           <th className="py-2 px-2 text-right font-extrabold">Meter L</th>
                           <th className="py-2 px-2 text-right font-extrabold">POS L</th>
                           <th className="py-2 px-2 text-right font-extrabold">Sales (KES)</th>
@@ -964,70 +1093,119 @@ export function DirectorsReportModal({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 tabular-nums">
-                        {report.meters.length === 0 ? (
+                        {report.tankMeters.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="py-10 text-center text-slate-400 font-semibold">
                               No pump shifts found for {report.dateDisplay} ({report.shiftWindow.toUpperCase()}). Try switching date window or station.
                             </td>
                           </tr>
                         ) : (
-                          report.meters.map((m) => (
-                            <tr key={m.key} className="hover:bg-slate-50/80 align-top">
-                              <td className="py-2.5 px-3">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{ backgroundColor: m.colorCode }}
-                                  />
-                                  <span className="font-black text-slate-900">{m.shortCode}</span>
-                                  <span className="text-[11px] font-bold text-slate-600">{m.pumpName}</span>
-                                  {m.liveCount > 0 && (
-                                    <span className="px-1.5 py-0 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                                      LIVE
+                          report.tankMeters.map((tm) => (
+                            <React.Fragment key={tm.key}>
+                              <tr className="bg-blue-50/75 border-t border-blue-200/80">
+                                <td className="py-2.5 px-3">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: tm.colorCode }}
+                                    />
+                                    <span className="font-black text-slate-950">{tm.tankShortCode}</span>
+                                    <span className="text-[11px] font-bold text-slate-700">{tm.tankName}</span>
+                                    <span className="px-1.5 py-0 rounded-full bg-blue-100 text-blue-800 text-[9.5px] font-extrabold">
+                                      {tm.pumpCount} {tm.pumpCount === 1 ? "Pump" : "Pumps"}
                                     </span>
-                                  )}
-                                </div>
-                                <div className="mt-1 space-y-0.5 pl-3.5 text-[10px] font-mono text-slate-600">
-                                  {m.nozzles.map((nz) => (
-                                    <div key={nz.nozzleLetter} className="flex items-center justify-between gap-2">
-                                      <span>
-                                        Nozzle {nz.nozzleLetter}: {fmtQty(nz.openMeter, 0, 3)} &rarr;{" "}
-                                        {fmtQty(nz.closeMeter, 0, 3)}
+                                    {tm.liveCount > 0 && (
+                                      <span className="px-1.5 py-0 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                        LIVE ({tm.liveCount})
                                       </span>
-                                      <span className="font-bold text-slate-900">{fmtQty(nz.soldLiters, 2, 3)} L</span>
-                                    </div>
-                                  ))}
-                                  {m.attendants.length > 0 && (
-                                    <div className="font-sans text-[10px] text-slate-400 truncate">
-                                      Attendants: {m.attendants.join(", ")}
+                                    )}
+                                  </div>
+                                  {tm.physicalDipLiters > 0 && (
+                                    <div className="text-[10px] text-slate-500 pl-4 mt-0.5">
+                                      Tank Dip: <strong className="text-slate-700">{fmtQty(tm.physicalDipLiters, 0, 2)} L</strong> ({tm.fillPct.toFixed(0)}%)
                                     </div>
                                   )}
-                                </div>
-                              </td>
-                              <td className="py-2.5 px-2 text-right font-black text-slate-900">
-                                {fmtQty(m.meterSoldLiters, 2, 3)}
-                                <div className="text-[10px] font-normal text-slate-400">
-                                  @{formatExactPrice(m.pricePerLiter)}
-                                </div>
-                              </td>
-                              <td className="py-2.5 px-2 text-right font-bold text-slate-600">
-                                {fmtQty(m.posSoldLiters, 2, 3)}
-                                {Math.abs(m.meterVsPosGapLiters) > 0.5 && (
-                                  <div className="text-[10px] font-bold text-amber-600">
-                                    Gap {fmtQty(m.meterVsPosGapLiters, 2, 2)}L
+                                </td>
+                                <td className="py-2.5 px-2 text-right font-black text-slate-950">
+                                  {fmtQty(tm.meterSoldLiters, 2, 3)}
+                                  <div className="text-[10px] font-normal text-slate-500">
+                                    @{formatExactPrice(tm.pricePerLiter)}
                                   </div>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-2 text-right font-extrabold text-slate-900">
-                                {formatCurrency(m.salesValueKes)}
-                              </td>
-                              <td className="py-2.5 px-2 text-right font-bold text-slate-600">
-                                {formatCurrency(m.costValueKes)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700">
-                                {formatCurrency(m.profitKes)}
-                              </td>
-                            </tr>
+                                </td>
+                                <td className="py-2.5 px-2 text-right font-extrabold text-slate-700">
+                                  {fmtQty(tm.posSoldLiters, 2, 3)}
+                                  {Math.abs(tm.meterVsPosGapLiters) > 0.5 && (
+                                    <div className="text-[10px] font-bold text-amber-600">
+                                      Gap {fmtQty(tm.meterVsPosGapLiters, 2, 2)}L
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-right font-black text-slate-950">
+                                  {formatCurrency(tm.salesValueKes)}
+                                </td>
+                                <td className="py-2.5 px-2 text-right font-bold text-slate-700">
+                                  {formatCurrency(tm.costValueKes)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-black text-emerald-700">
+                                  {formatCurrency(tm.profitKes)}
+                                </td>
+                              </tr>
+                              {tm.pumps.map((m) => (
+                                <tr key={m.key} className="hover:bg-slate-50/80 align-top">
+                                  <td className="py-2 pl-6 pr-3">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-slate-400 font-bold">↳</span>
+                                      <span className="font-bold text-slate-800">{m.shortCode}</span>
+                                      <span className="text-[11px] font-semibold text-slate-600">{m.pumpName}</span>
+                                      {m.liveCount > 0 && (
+                                        <span className="px-1.5 py-0 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                          LIVE
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="mt-1 space-y-0.5 pl-4 text-[10px] font-mono text-slate-600">
+                                      {m.nozzles.map((nz) => (
+                                        <div key={nz.nozzleLetter} className="flex items-center justify-between gap-2">
+                                          <span>
+                                            Nozzle {nz.nozzleLetter}: {fmtQty(nz.openMeter, 0, 3)} &rarr;{" "}
+                                            {fmtQty(nz.closeMeter, 0, 3)}
+                                          </span>
+                                          <span className="font-bold text-slate-900">{fmtQty(nz.soldLiters, 2, 3)} L</span>
+                                        </div>
+                                      ))}
+                                      {m.attendants.length > 0 && (
+                                        <div className="font-sans text-[10px] text-slate-400 truncate">
+                                          Attendants: {m.attendants.join(", ")}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-2 text-right font-bold text-slate-800">
+                                    {fmtQty(m.meterSoldLiters, 2, 3)}
+                                    <div className="text-[10px] font-normal text-slate-400">
+                                      @{formatExactPrice(m.pricePerLiter)}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-2 text-right font-semibold text-slate-600">
+                                    {fmtQty(m.posSoldLiters, 2, 3)}
+                                    {Math.abs(m.meterVsPosGapLiters) > 0.5 && (
+                                      <div className="text-[10px] font-bold text-amber-600">
+                                        Gap {fmtQty(m.meterVsPosGapLiters, 2, 2)}L
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2 text-right font-bold text-slate-800">
+                                    {formatCurrency(m.salesValueKes)}
+                                  </td>
+                                  <td className="py-2 px-2 text-right font-semibold text-slate-600">
+                                    {formatCurrency(m.costValueKes)}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-bold text-emerald-700">
+                                    {formatCurrency(m.profitKes)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </React.Fragment>
                           ))
                         )}
                       </tbody>
@@ -1428,7 +1606,27 @@ export function DirectorsReportModal({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200">
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="text-xs font-extrabold text-slate-700">Roll:</span>
+                <div className="inline-flex rounded-full bg-slate-100 p-0.5 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setThermalScope("full")}
+                    className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                      thermalScope === "full" ? "bg-blue-600 text-white" : "text-slate-600"
+                    }`}
+                  >
+                    Full Brief
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThermalScope("dips")}
+                    className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                      thermalScope === "dips" ? "bg-blue-600 text-white" : "text-slate-600"
+                    }`}
+                  >
+                    Dips Only Roll
+                  </button>
+                </div>
+
                 <div className="inline-flex rounded-full bg-slate-100 p-0.5 border border-slate-200">
                   <button
                     type="button"
@@ -1437,7 +1635,7 @@ export function DirectorsReportModal({
                       thermalWidthMm === 80 ? "bg-slate-900 text-white" : "text-slate-600"
                     }`}
                   >
-                    80mm Detailed Roll
+                    80mm
                   </button>
                   <button
                     type="button"
@@ -1446,55 +1644,83 @@ export function DirectorsReportModal({
                       thermalWidthMm === 58 ? "bg-slate-900 text-white" : "text-slate-600"
                     }`}
                   >
-                    58mm Compact Roll
+                    58mm
                   </button>
                 </div>
 
-                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeDatewise}
-                    onChange={(e) => setIncludeDatewise(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  Datewise
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeShiftwise}
-                    onChange={(e) => setIncludeShiftwise(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  Shiftwise
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeNozzleDetails}
-                    onChange={(e) => setIncludeNozzleDetails(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  Nozzle A/B
-                </label>
+                {thermalScope === "full" && (
+                  <>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeDatewise}
+                        onChange={(e) => setIncludeDatewise(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Datewise
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeShiftwise}
+                        onChange={(e) => setIncludeShiftwise(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Shiftwise
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeNozzleDetails}
+                        onChange={(e) => setIncludeNozzleDetails(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Nozzle A/B
+                    </label>
+                  </>
+                )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => handlePrintThermal(thermalWidthMm, false)}
+                  onClick={() => handleDownloadDipsPdf(thermalWidthMm)}
+                  className="rounded-full text-xs font-bold border-blue-300 text-blue-800 hover:bg-blue-50"
+                >
+                  <Download className="w-3.5 h-3.5" /> Save Dips PDF
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleShareDipsWhatsApp}
+                  className="rounded-full text-xs font-bold border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                >
+                  <Share2 className="w-3.5 h-3.5" /> WhatsApp Dips
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    thermalScope === "dips"
+                      ? handlePrintDipsThermal(thermalWidthMm, false)
+                      : handlePrintThermal(thermalWidthMm, false)
+                  }
                   className="rounded-full text-xs font-bold"
                 >
-                  Open Thermal Window
+                  Open Window
                 </Button>
                 <Button
                   variant="aurora"
                   size="sm"
-                  onClick={() => handlePrintThermal(thermalWidthMm, true)}
+                  onClick={() =>
+                    thermalScope === "dips"
+                      ? handlePrintDipsThermal(thermalWidthMm, true)
+                      : handlePrintThermal(thermalWidthMm, true)
+                  }
                   className="rounded-full text-xs font-bold"
                 >
-                  <Printer className="w-3.5 h-3.5" /> Print {thermalWidthMm}mm Now
+                  <Printer className="w-3.5 h-3.5" /> Print {thermalScope === "dips" ? "Dips" : ""} {thermalWidthMm}mm
                 </Button>
               </div>
             </div>
@@ -1510,13 +1736,15 @@ export function DirectorsReportModal({
                   {report.kraPin && <div className="text-[10px]">KRA PIN: {report.kraPin}</div>}
                   {report.stationPhone && <div className="text-[10px]">TEL: {report.stationPhone}</div>}
                   <div className="mt-1.5 py-1 bg-slate-950 text-white font-black tracking-wide text-[10px]">
-                    DIRECTORS DAILY BRIEF &amp; AUDIT
+                    {thermalScope === "dips" ? "UNDERGROUND TANK DIPS ROLL" : "DIRECTORS DAILY BRIEF & AUDIT"}
                   </div>
                   <div className="mt-1 font-bold">
                     {report.stationShortName} · {report.dateDisplay} ({report.shiftWindow.toUpperCase()})
                   </div>
                   <div className="text-[9.5px] text-slate-600">
-                    {report.dateRows.length} Day(s) · {report.shiftRows.length} Shift(s)
+                    {thermalScope === "dips"
+                      ? `${report.tanks.length} Active Underground Tanks`
+                      : `${report.dateRows.length} Day(s) · ${report.shiftRows.length} Shift(s)`}
                   </div>
                 </div>
 
@@ -1555,26 +1783,40 @@ export function DirectorsReportModal({
                   </div>
                 </div>
 
-                {/* Section 2: Meter Sales */}
+                {thermalScope === "full" && (
+                  <>
+                {/* Section 2: Meter Sales (Grouped by Underground Tank) */}
                 <div className="border-b border-dashed border-slate-800 pb-2 mb-2">
-                  <div className="font-black uppercase bg-slate-100 px-1 py-0.5 mb-1">2. METER SALES</div>
-                  {report.meters.map((m) => (
-                    <div key={m.key} className="mb-1.5">
+                  <div className="font-black uppercase bg-slate-100 px-1 py-0.5 mb-1">
+                    2. METER SALES (BY TANK)
+                  </div>
+                  {report.tankMeters.map((tm) => (
+                    <div key={tm.key} className="mb-1.5">
                       <div className="flex justify-between font-black">
                         <span>
-                          {m.shortCode}-{fmtQty(m.meterSoldLiters, 2, 3)} L
+                          {tm.tankShortCode}-{fmtQty(tm.meterSoldLiters, 2, 3)} L ({tm.pumpCount}P)
                         </span>
-                        <span>{formatCurrency(m.salesValueKes)}</span>
+                        <span>{formatCurrency(tm.salesValueKes)}</span>
                       </div>
-                      {includeNozzleDetails &&
-                        m.nozzles.map((nz) => (
-                          <div key={nz.nozzleLetter} className="flex justify-between text-[10px] text-slate-700 pl-1">
-                            <span>
-                              Nz{nz.nozzleLetter}: {fmtQty(nz.openMeter, 0, 2)}&rarr;{fmtQty(nz.closeMeter, 0, 2)}
-                            </span>
-                            <span>{fmtQty(nz.soldLiters, 2, 3)}L</span>
+                      {tm.pumps.map((m) => (
+                        <div key={m.key} className="pl-1.5 text-[10px] text-slate-700">
+                          <div className="flex justify-between font-bold">
+                            <span>↳ {m.pumpName}</span>
+                            <span>{fmtQty(m.meterSoldLiters, 2, 3)}L</span>
                           </div>
-                        ))}
+                          {includeNozzleDetails &&
+                            m.nozzles
+                              .filter((nz) => nz.soldLiters > 0 || nz.openMeter > 0)
+                              .map((nz) => (
+                                <div key={nz.nozzleLetter} className="flex justify-between text-[9.5px] text-slate-600 pl-2">
+                                  <span>
+                                    Nz{nz.nozzleLetter}: {fmtQty(nz.openMeter, 0, 2)}&rarr;{fmtQty(nz.closeMeter, 0, 2)}
+                                  </span>
+                                  <span>{fmtQty(nz.soldLiters, 2, 3)}L</span>
+                                </div>
+                              ))}
+                        </div>
+                      ))}
                     </div>
                   ))}
                   <div className="border-t border-slate-900 pt-1 mt-1 font-black">
@@ -1725,6 +1967,8 @@ export function DirectorsReportModal({
                     <span>{formatCurrency(report.netCashExpectedKes)}</span>
                   </div>
                 </div>
+                  </>
+                )}
 
                 <div className="text-center text-[10px] text-slate-600 pt-1">
                   <div>Mgr Sign: ______________________</div>
@@ -1738,7 +1982,7 @@ export function DirectorsReportModal({
           /* WhatsApp Directors Format Preview */
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-2xl border border-slate-200">
-              <div className="inline-flex rounded-full bg-slate-100 p-0.5 border border-slate-200">
+              <div className="inline-flex flex-wrap rounded-full bg-slate-100 p-0.5 border border-slate-200">
                 <button
                   type="button"
                   onClick={() => setWhatsAppMode("compact")}
@@ -1750,16 +1994,33 @@ export function DirectorsReportModal({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setWhatsAppMode("dips")}
+                  className={`px-3 py-1 rounded-full text-xs font-bold transition ${
+                    whatsAppMode === "dips" ? "bg-blue-700 text-white" : "text-slate-600"
+                  }`}
+                >
+                  Tank Dips Only
+                </button>
+                <button
+                  type="button"
                   onClick={() => setWhatsAppMode("detailed")}
                   className={`px-3 py-1 rounded-full text-xs font-bold transition ${
                     whatsAppMode === "detailed" ? "bg-slate-900 text-white" : "text-slate-600"
                   }`}
                 >
-                  Detailed Directors Financial Brief
+                  Detailed Directors Brief
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleShareDipsPdfNative(thermalWidthMm)}
+                  className="rounded-full text-xs font-bold border-blue-300 text-blue-800 hover:bg-blue-50"
+                >
+                  <Download className="w-3.5 h-3.5" /> Dips Thermal PDF
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"

@@ -162,6 +162,9 @@ export interface DirectorsMeterLine {
   fuelTypeId: number | null
   fuelName: string
   colorCode: string
+  tankId: number | null
+  tankShortCode: string
+  tankName: string
   pricePerLiter: number
   costPerLiter: number
   openMeter: number
@@ -176,6 +179,33 @@ export interface DirectorsMeterLine {
   liveCount: number
   attendants: string[]
   nozzles: DirectorsNozzleDetail[]
+}
+
+export interface DirectorsTankMeterGroup {
+  key: string
+  tankId: number | null
+  tankShortCode: string
+  tankName: string
+  stationId: number
+  stationName: string
+  fuelTypeId: number | null
+  fuelName: string
+  colorCode: string
+  pricePerLiter: number
+  costPerLiter: number
+  physicalDipLiters: number
+  fillPct: number
+  meterSoldLiters: number
+  posSoldLiters: number
+  meterVsPosGapLiters: number
+  salesValueKes: number
+  costValueKes: number
+  profitKes: number
+  pumpCount: number
+  nozzleCount: number
+  liveCount: number
+  attendants: string[]
+  pumps: DirectorsMeterLine[]
 }
 
 export interface DirectorsRetailProductLine {
@@ -332,6 +362,7 @@ export interface DirectorsDailyReport {
 
   // Section 2: Fuel Meter Sales
   meters: DirectorsMeterLine[]
+  tankMeters: DirectorsTankMeterGroup[]
   nozzleRows: DirectorsNozzleSummaryLine[]
   totalMeterSalesLiters: number
   totalPosSalesLiters: number
@@ -861,11 +892,30 @@ export function buildDirectorsDailyReport(params: {
     return isInDateRange(dk, effectiveDateFrom, effectiveDateTo)
   })
 
-  // 3. Build Per-Pump Meter Lines (with Dual-Nozzle A & B)
+  // 3. Build Per-Pump Meter Lines (with Dual-Nozzle A & B) & Resolve Underground Tanks
   const scopedPumps = stationId ? inputs.pumps.filter((p) => p.station_id === stationId) : inputs.pumps
   const scopedTanks = inputs.undergroundTanks.filter(
     (t) => t.isActive && (!stationId || t.stationId === stationId)
   )
+  const effectiveTanks: UndergroundTank[] =
+    scopedTanks.length > 0
+      ? scopedTanks
+      : inputs.fuelTypes.map((ft, idx) => ({
+          tankId: -(idx + 1),
+          stationId: primaryStation?.station_id || 1,
+          tankCode: `${deriveShortGradePrefix(ft.fuel_name)}${idx + 1}`,
+          tankName: `${ft.fuel_name} Tank`,
+          fuelTypeId: ft.fuel_type_id,
+          fuelName: ft.fuel_name,
+          capacityLiters: 20000,
+          linkedPumpIds: scopedPumps.filter((p) => p.fuel_type_id === ft.fuel_type_id).map((p) => p.pump_id),
+          isActive: true,
+        }))
+
+  const tankShortCodeById = new Map<number, string>()
+  effectiveTanks.forEach((tank, idx) => {
+    tankShortCodeById.set(tank.tankId, deriveShortTankCode(tank, idx))
+  })
 
   const meters: DirectorsMeterLine[] = scopedPumps.map((p, idx) => {
     const fuelMeta = p.fuel_type_id ? fuelMap.get(p.fuel_type_id) : undefined
@@ -879,7 +929,10 @@ export function buildDirectorsDailyReport(params: {
       refills: inputs.refills,
       costOverrides,
     })
-    const linkedTank = resolveTankForPump(scopedTanks, p.pump_id, p.station_id, p.fuel_type_id)
+    const linkedTank = resolveTankForPump(effectiveTanks, p.pump_id, p.station_id, p.fuel_type_id)
+    const tankShortCode = linkedTank
+      ? tankShortCodeById.get(linkedTank.tankId) || deriveShortTankCode(linkedTank, idx)
+      : deriveShortGradePrefix(fuelName)
     const shortCode = deriveShortPumpCode(p, fuelName, linkedTank, idx)
 
     const pumpShiftsInRange = relevantShifts.filter((sh) => sh.pump_id === p.pump_id)
@@ -1056,6 +1109,9 @@ export function buildDirectorsDailyReport(params: {
       fuelTypeId: p.fuel_type_id,
       fuelName,
       colorCode: fuelColor,
+      tankId: linkedTank ? linkedTank.tankId : null,
+      tankShortCode,
+      tankName: linkedTank ? linkedTank.tankName : `${fuelName} Tank`,
       pricePerLiter: unitRate,
       costPerLiter: costInfo.costPerLiter,
       openMeter: Number((nozzleAOpen + nozzleBOpen).toFixed(3)),
@@ -1074,21 +1130,6 @@ export function buildDirectorsDailyReport(params: {
   })
 
   // 4. Build Tank Dips & Stock Assets Section
-  const effectiveTanks: UndergroundTank[] =
-    scopedTanks.length > 0
-      ? scopedTanks
-      : inputs.fuelTypes.map((ft, idx) => ({
-          tankId: -(idx + 1),
-          stationId: primaryStation?.station_id || 1,
-          tankCode: `${deriveShortGradePrefix(ft.fuel_name)}${idx + 1}`,
-          tankName: `${ft.fuel_name} Tank`,
-          fuelTypeId: ft.fuel_type_id,
-          fuelName: ft.fuel_name,
-          capacityLiters: 20000,
-          linkedPumpIds: scopedPumps.filter((p) => p.fuel_type_id === ft.fuel_type_id).map((p) => p.pump_id),
-          isActive: true,
-        }))
-
   const asOfEndIso = `${effectiveDateTo}T23:59:59+03:00`
   const asOfEndMs = new Date(asOfEndIso).getTime()
 
@@ -1202,6 +1243,106 @@ export function buildDirectorsDailyReport(params: {
         .filter(Boolean) as string[],
     }
   })
+
+  // 4B. Combine Pumps / Dispenser Meters Grouped by Underground Tank
+  const tankLineById = new Map(tanks.map((t) => [t.tankId, t]))
+  const tankMeterGroupMap = new Map<string, DirectorsTankMeterGroup>()
+
+  for (const tLine of tanks) {
+    const tMeters = meters.filter((m) => m.tankId === tLine.tankId)
+    if (tMeters.length === 0) continue
+    const sold = Number(tMeters.reduce((s, m) => s + m.meterSoldLiters, 0).toFixed(3))
+    const pos = Number(tMeters.reduce((s, m) => s + m.posSoldLiters, 0).toFixed(3))
+    const salesK = Number(tMeters.reduce((s, m) => s + m.salesValueKes, 0).toFixed(2))
+    const costK = Number(tMeters.reduce((s, m) => s + m.costValueKes, 0).toFixed(2))
+    const profitK = costK > 0 ? Number((salesK - costK).toFixed(2)) : 0
+    const attSet = new Set<string>()
+    tMeters.forEach((m) => m.attendants.forEach((a) => attSet.add(a)))
+    const liveCnt = tMeters.reduce((s, m) => s + (m.liveCount > 0 ? 1 : 0), 0)
+    const nzCnt = tMeters.reduce((s, m) => s + m.nozzles.filter((n) => n.soldLiters > 0 || n.openMeter > 0).length, 0)
+
+    tankMeterGroupMap.set(`tank_${tLine.tankId}`, {
+      key: `tank_${tLine.tankId}`,
+      tankId: tLine.tankId,
+      tankShortCode: tLine.shortCode,
+      tankName: tLine.tankName,
+      stationId: tLine.stationId,
+      stationName: tLine.stationName,
+      fuelTypeId: tLine.fuelTypeId,
+      fuelName: tLine.fuelName,
+      colorCode: tLine.colorCode,
+      pricePerLiter: tLine.pricePerLiter || (sold > 0 ? Number((salesK / sold).toFixed(2)) : tMeters[0].pricePerLiter),
+      costPerLiter: tLine.costPerLiter || tMeters[0].costPerLiter,
+      physicalDipLiters: tLine.physicalDipLiters,
+      fillPct: tLine.fillPct,
+      meterSoldLiters: sold,
+      posSoldLiters: pos,
+      meterVsPosGapLiters: Number((sold - pos).toFixed(3)),
+      salesValueKes: salesK,
+      costValueKes: costK,
+      profitKes: profitK,
+      pumpCount: tMeters.length,
+      nozzleCount: nzCnt || tMeters.length * 2,
+      liveCount: liveCnt,
+      attendants: Array.from(attSet),
+      pumps: tMeters,
+    })
+  }
+
+  for (const m of meters) {
+    if (m.tankId != null && tankMeterGroupMap.has(`tank_${m.tankId}`)) continue
+    const fallbackKey =
+      m.tankId != null ? `tank_${m.tankId}` : `fuel_${m.stationId}_${m.fuelTypeId ?? m.tankShortCode}`
+    let grp = tankMeterGroupMap.get(fallbackKey)
+    const matchedTank = m.tankId != null ? tankLineById.get(m.tankId) : undefined
+    if (!grp) {
+      grp = {
+        key: fallbackKey,
+        tankId: m.tankId,
+        tankShortCode: m.tankShortCode,
+        tankName: m.tankName,
+        stationId: m.stationId,
+        stationName: m.stationName,
+        fuelTypeId: m.fuelTypeId,
+        fuelName: m.fuelName,
+        colorCode: m.colorCode,
+        pricePerLiter: m.pricePerLiter,
+        costPerLiter: m.costPerLiter,
+        physicalDipLiters: matchedTank?.physicalDipLiters ?? 0,
+        fillPct: matchedTank?.fillPct ?? 0,
+        meterSoldLiters: 0,
+        posSoldLiters: 0,
+        meterVsPosGapLiters: 0,
+        salesValueKes: 0,
+        costValueKes: 0,
+        profitKes: 0,
+        pumpCount: 0,
+        nozzleCount: 0,
+        liveCount: 0,
+        attendants: [],
+        pumps: [],
+      }
+      tankMeterGroupMap.set(fallbackKey, grp)
+    }
+    grp.pumps.push(m)
+    grp.pumpCount = grp.pumps.length
+    grp.nozzleCount = grp.pumps.reduce(
+      (s, pm) => s + (pm.nozzles.filter((n) => n.soldLiters > 0 || n.openMeter > 0).length || 2),
+      0
+    )
+    grp.meterSoldLiters = Number((grp.meterSoldLiters + m.meterSoldLiters).toFixed(3))
+    grp.posSoldLiters = Number((grp.posSoldLiters + m.posSoldLiters).toFixed(3))
+    grp.meterVsPosGapLiters = Number((grp.meterSoldLiters - grp.posSoldLiters).toFixed(3))
+    grp.salesValueKes = Number((grp.salesValueKes + m.salesValueKes).toFixed(2))
+    grp.costValueKes = Number((grp.costValueKes + m.costValueKes).toFixed(2))
+    grp.profitKes = grp.costValueKes > 0 ? Number((grp.salesValueKes - grp.costValueKes).toFixed(2)) : 0
+    if (m.liveCount > 0) grp.liveCount += 1
+    for (const att of m.attendants) {
+      if (!grp.attendants.includes(att)) grp.attendants.push(att)
+    }
+  }
+
+  const tankMeters: DirectorsTankMeterGroup[] = Array.from(tankMeterGroupMap.values())
 
   // 5. LPG Gases (KG & Value)
   const gasMap = new Map(inputs.gases.map((g) => [g.gas_id, g]))
@@ -1966,6 +2107,7 @@ export function buildDirectorsDailyReport(params: {
     totalDipSalesValueKes,
     totalDipMarginKes,
     meters,
+    tankMeters,
     nozzleRows,
     totalMeterSalesLiters,
     totalPosSalesLiters,
@@ -2036,14 +2178,31 @@ export function buildDirectorsWhatsAppText(
   }
 
   lines.push("")
-  lines.push(`*Meter sales*`)
-  for (const m of report.meters) {
+  lines.push(`*Meter sales (By Tank)*`)
+  const waTankGroups =
+    report.tankMeters && report.tankMeters.length > 0
+      ? report.tankMeters
+      : report.meters.map((m) => ({
+          tankShortCode: m.tankShortCode || m.shortCode,
+          tankName: m.pumpName,
+          meterSoldLiters: m.meterSoldLiters,
+          salesValueKes: m.salesValueKes,
+          pumpCount: 1,
+          pumps: [m],
+        }))
+
+  for (const tm of waTankGroups) {
     if (mode === "compact") {
-      lines.push(`${m.shortCode}-${fmtNum(m.meterSoldLiters, 0, 3)}`)
+      lines.push(`${tm.tankShortCode}-${fmtNum(tm.meterSoldLiters, 0, 3)}`)
     } else {
       lines.push(
-        `${m.shortCode}-${fmtNum(m.meterSoldLiters, 0, 3)} L (${formatCurrency(m.salesValueKes)})`
+        `${tm.tankShortCode}-${fmtNum(tm.meterSoldLiters, 0, 3)} L (${formatCurrency(tm.salesValueKes)})`
       )
+      if (tm.pumps.length > 1) {
+        for (const p of tm.pumps) {
+          lines.push(`  • ${p.pumpName}: ${fmtNum(p.meterSoldLiters, 0, 3)} L (${formatCurrency(p.salesValueKes)})`)
+        }
+      }
     }
   }
   lines.push(`  *TOTAL SALES*`)
@@ -2379,44 +2538,48 @@ export function printDirectorsThermalReport(
       }
     </div>
 
-    <!-- 2. METER SALES -->
+    <!-- 2. METER SALES (GROUPED BY TANK) -->
     <div class="sec-hdr">
-      <span>2. METER SALES</span>
-      <span>${report.meters.length} PUMPS</span>
+      <span>2. METER SALES (BY TANK)</span>
+      <span>${report.tankMeters.length} TANKS · ${report.meters.length} PUMPS</span>
     </div>
     <table class="tbl mono">
       <thead>
         <tr>
-          <th>PUMP</th>
+          <th>TANK / PUMPS</th>
           <th class="r">LITERS</th>
           <th class="r">RATE</th>
           <th class="r">AMOUNT KES</th>
         </tr>
       </thead>
       <tbody>
-        ${report.meters
+        ${report.tankMeters
           .map(
-            (m) => `
+            (tm) => `
           <tr>
             <td>
-              <strong>${escapeHtml(m.shortCode)}</strong> <span style="font-size:8.3px;">(${escapeHtml(m.pumpName)})</span>
+              <strong>${escapeHtml(tm.tankShortCode)}</strong> <span style="font-size:8.3px;">(${escapeHtml(tm.tankName)} · ${tm.pumpCount}P)</span>
               <div class="nz-sub sec-nozzles-inline">
-                ${m.nozzles
-                  .filter((n) => n.soldLiters > 0 || n.openMeter > 0)
+                ${tm.pumps
                   .map(
-                    (n) =>
-                      `<div>N${n.nozzleLetter}: ${fmtNum(n.openMeter, 0, 2)}->${fmtNum(
-                        n.closeMeter,
-                        0,
-                        2
-                      )} (${fmtNum(n.soldLiters, 0, 3)}L)</div>`
+                    (p) =>
+                      `<div><strong>${escapeHtml(p.pumpName)}</strong>: ${fmtNum(p.meterSoldLiters, 0, 3)}L` +
+                      (p.nozzles.some((n) => n.soldLiters > 0 || n.openMeter > 0)
+                        ? ` [` +
+                          p.nozzles
+                            .filter((n) => n.soldLiters > 0 || n.openMeter > 0)
+                            .map((n) => `N${n.nozzleLetter}:${fmtNum(n.openMeter, 0, 1)}->${fmtNum(n.closeMeter, 0, 1)} (${fmtNum(n.soldLiters, 0, 2)}L)`)
+                            .join(" | ") +
+                          `]`
+                        : "") +
+                      `</div>`
                   )
                   .join("")}
               </div>
             </td>
-            <td class="r"><strong>${fmtNum(m.meterSoldLiters, 0, 3)}</strong></td>
-            <td class="r">${m.pricePerLiter > 0 ? m.pricePerLiter.toFixed(1) : "—"}</td>
-            <td class="r"><strong>${fmtNum(m.salesValueKes, 0, 0)}</strong></td>
+            <td class="r"><strong>${fmtNum(tm.meterSoldLiters, 0, 3)}</strong></td>
+            <td class="r">${tm.pricePerLiter > 0 ? tm.pricePerLiter.toFixed(1) : "—"}</td>
+            <td class="r"><strong>${fmtNum(tm.salesValueKes, 0, 0)}</strong></td>
           </tr>
         `
           )
@@ -2917,11 +3080,11 @@ export function printDirectorsBoardA4Report(report: DirectorsDailyReport): boole
       </div>
 
       <div>
-        <div class="sec-title"><span>3. Meter Sales &amp; Dual-Nozzle Summary</span><span>Total: ${fmtNum(report.totalMeterSalesLiters, 0, 3)} L</span></div>
+        <div class="sec-title"><span>3. Meter Sales &amp; Dual-Nozzle Summary (Combined by Underground Tank)</span><span>${report.tankMeters.length} Tanks · Total: ${fmtNum(report.totalMeterSalesLiters, 0, 3)} L</span></div>
         <table>
           <thead>
             <tr>
-              <th>Code / Pump</th>
+              <th>Underground Tank / Pumps</th>
               <th>Nozzle A &amp; B Meters</th>
               <th class="r">Sold (L)</th>
               <th class="r">POS (L)</th>
@@ -2931,23 +3094,37 @@ export function printDirectorsBoardA4Report(report: DirectorsDailyReport): boole
             </tr>
           </thead>
           <tbody>
-            ${report.meters
-              .map((m) => {
-                const nzStr = m.nozzles
-                  .filter((n) => n.soldLiters > 0 || n.openMeter > 0)
-                  .map((n) => `${n.nozzleLetter}: ${fmtNum(n.openMeter, 0, 2)}→${fmtNum(n.closeMeter, 0, 2)} (${fmtNum(n.soldLiters, 0, 3)}L)`)
-                  .join(" | ")
-                return `
+            ${report.tankMeters
+              .map((tm) => {
+                const tankHdr = `
+                <tr style="background:#eff6ff;border-top:1.5px solid #93c5fd;">
+                  <td><strong>${escapeHtml(tm.tankShortCode)}</strong> · ${escapeHtml(tm.tankName)}</td>
+                  <td style="font-size:9px;color:#1e40af;font-weight:700;">${tm.pumpCount} Linked Pump(s) (${escapeHtml(tm.fuelName)})</td>
+                  <td class="r"><strong>${fmtNum(tm.meterSoldLiters, 0, 3)} L</strong></td>
+                  <td class="r"><strong>${fmtNum(tm.posSoldLiters, 0, 2)} L</strong></td>
+                  <td class="r"><strong>${tm.costValueKes > 0 ? formatCurrency(tm.costValueKes) : "—"}</strong></td>
+                  <td class="r">${formatExactPrice(tm.pricePerLiter)}</td>
+                  <td class="r"><strong>${formatCurrency(tm.salesValueKes)}</strong></td>
+                </tr>`
+                const pumpSubRows = tm.pumps
+                  .map((m) => {
+                    const nzStr = m.nozzles
+                      .filter((n) => n.soldLiters > 0 || n.openMeter > 0)
+                      .map((n) => `${n.nozzleLetter}: ${fmtNum(n.openMeter, 0, 2)}→${fmtNum(n.closeMeter, 0, 2)} (${fmtNum(n.soldLiters, 0, 3)}L)`)
+                      .join(" | ")
+                    return `
                 <tr>
-                  <td><strong>${escapeHtml(m.shortCode)}</strong> · ${escapeHtml(m.pumpName)}</td>
-                  <td style="font-size:9.5px;color:#475569;">${escapeHtml(nzStr || "—")}</td>
-                  <td class="r"><strong>${fmtNum(m.meterSoldLiters, 0, 3)} L</strong></td>
+                  <td style="padding-left:16px;color:#334155;">↳ <strong>${escapeHtml(m.shortCode)}</strong> · ${escapeHtml(m.pumpName)}</td>
+                  <td style="font-size:9px;color:#64748b;">${escapeHtml(nzStr || "—")}</td>
+                  <td class="r">${fmtNum(m.meterSoldLiters, 0, 3)} L</td>
                   <td class="r">${fmtNum(m.posSoldLiters, 0, 2)} L</td>
                   <td class="r">${m.costValueKes > 0 ? formatCurrency(m.costValueKes) : "—"}</td>
                   <td class="r">${formatExactPrice(m.pricePerLiter)}</td>
-                  <td class="r"><strong>${formatCurrency(m.salesValueKes)}</strong></td>
-                </tr>
-              `
+                  <td class="r">${formatCurrency(m.salesValueKes)}</td>
+                </tr>`
+                  })
+                  .join("")
+                return tankHdr + pumpSubRows
               })
               .join("")}
           </tbody>
@@ -3077,13 +3254,13 @@ export async function exportDirectorsReportExcel(report: DirectorsDailyReport): 
             salesVal: t.stockValueSalesKes,
             profitVal: t.estMarginKes,
           })),
-          ...report.meters.map((m) => ({
-            category: "2. METER SALE",
-            item: `${m.shortCode} · ${m.pumpName}`,
-            volume: `${fmtNum(m.meterSoldLiters, 0, 3)} L`,
-            costVal: m.costValueKes,
-            salesVal: m.salesValueKes,
-            profitVal: m.profitKes,
+          ...report.tankMeters.map((tm) => ({
+            category: "2. TANK METER SALE",
+            item: `${tm.tankShortCode} · ${tm.tankName} (${tm.pumpCount} Pumps)`,
+            volume: `${fmtNum(tm.meterSoldLiters, 0, 3)} L`,
+            costVal: tm.costValueKes,
+            salesVal: tm.salesValueKes,
+            profitVal: tm.profitKes,
           })),
           {
             category: "3. LPG GAS",
@@ -3352,3 +3529,510 @@ export async function exportDirectorsReportExcel(report: DirectorsDailyReport): 
     ],
   })
 }
+
+// ==================== 5. DEDICATED TANK DIPS EXPORTS (WHATSAPP, THERMAL, REAL PDF) ====================
+
+export function buildDirectorsDipsWhatsAppText(
+  report: DirectorsDailyReport,
+  mode: "compact" | "detailed" = "detailed"
+): string {
+  const lines: string[] = []
+  lines.push(`*DIPS FOR ${report.stationShortName} ${report.dateDisplay}*`)
+  if (report.shiftWindow !== "all") {
+    lines.push(`Shift: *${report.shiftWindow.toUpperCase()} SHIFT*`)
+  }
+  lines.push("")
+  for (const t of report.tanks) {
+    if (mode === "compact") {
+      lines.push(`${t.shortCode}-${fmtNum(t.physicalDipLiters, 0, 2)} L`)
+    } else {
+      const tankLabel = t.tankName && t.tankName !== t.shortCode ? ` (${t.tankName})` : ""
+      lines.push(
+        `*${t.shortCode}*${tankLabel}: *${fmtNum(t.physicalDipLiters, 0, 2)} L* (${t.fillPct.toFixed(0)}%)`
+      )
+      const valParts: string[] = []
+      if (t.stockValueCostKes > 0) valParts.push(`Cost: ${formatCurrency(t.stockValueCostKes)}`)
+      valParts.push(`Sales: ${formatCurrency(t.stockValueSalesKes)}`)
+      if (t.bookDipLiters > 0 && Math.abs(t.dipDeltaLiters) >= 1) {
+        valParts.push(`Var vs Book: ${t.dipDeltaLiters > 0 ? "+" : ""}${fmtNum(t.dipDeltaLiters, 0, 1)} L`)
+      }
+      lines.push(`  ${valParts.join(" | ")}`)
+    }
+  }
+  lines.push("")
+  lines.push(`*TOTAL DIPS: ${fmtNum(report.totalDipLiters, 0, 2)} L*`)
+  const overallFill =
+    report.totalDipCapacityLiters > 0
+      ? Math.round((report.totalDipLiters / report.totalDipCapacityLiters) * 100)
+      : 0
+  if (overallFill > 0) {
+    lines.push(`Tank Capacity Fill: ${overallFill}% (${fmtNum(report.totalDipCapacityLiters, 0, 0)} L Cap)`)
+  }
+  if (report.totalDipCostValueKes > 0) {
+    lines.push(`Stock @ Buying Cost: ${formatCurrency(report.totalDipCostValueKes)}`)
+  }
+  lines.push(`Stock @ Sales Price: *${formatCurrency(report.totalDipSalesValueKes)}*`)
+  if (mode === "detailed") {
+    if (report.totalDipMarginKes > 0) {
+      lines.push(`Unrealized Stock Margin: ${formatCurrency(report.totalDipMarginKes)}`)
+    }
+    if (report.refillDeliveriesLiters > 0) {
+      lines.push(`Refills Received: +${fmtNum(report.refillDeliveriesLiters, 0, 2)} L`)
+    }
+    lines.push(`_Generated ${report.generatedAtDisplay} (EAT)_`)
+  }
+  return lines.join("\n")
+}
+
+function pdfAsciiSafe(input: string): string {
+  return String(input || "")
+    .replace(/[·•]/g, "-")
+    .replace(/[→➔➜]/g, "->")
+    .replace(/[—–]/g, "-")
+    .replace(/[^\x20-\x7E]/g, " ")
+}
+
+function escapePdfLiteral(input: string): string {
+  return pdfAsciiSafe(input)
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)")
+}
+
+function buildThermalDipsPdfUint8Array(
+  report: DirectorsDailyReport,
+  widthMm: 80 | 58 = 80
+): Uint8Array {
+  const pageWidthPt = widthMm === 58 ? 164.41 : 226.77
+  const marginX = widthMm === 58 ? 8 : 10
+  const maxCols = widthMm === 58 ? 34 : 44
+  const fontSize = widthMm === 58 ? 6.6 : 7.6
+  const lineH = widthMm === 58 ? 9.4 : 10.8
+
+  const padLR = (leftRaw: string, rightRaw: string): string => {
+    const left = pdfAsciiSafe(leftRaw)
+    const right = pdfAsciiSafe(rightRaw)
+    const gap = Math.max(1, maxCols - left.length - right.length)
+    if (left.length + 1 + right.length > maxCols) {
+      const keepLeft = Math.max(4, maxCols - right.length - 2)
+      return `${left.slice(0, keepLeft)}.. ${right}`.slice(0, maxCols)
+    }
+    return `${left}${" ".repeat(gap)}${right}`
+  }
+
+  const centerText = (raw: string): string => {
+    const s = pdfAsciiSafe(raw).slice(0, maxCols)
+    const leftPad = Math.max(0, Math.floor((maxCols - s.length) / 2))
+    return `${" ".repeat(leftPad)}${s}`
+  }
+
+  const dashRule = "-".repeat(maxCols)
+  const dblRule = "=".repeat(maxCols)
+
+  type PdfRow = { text: string; bold?: boolean; banner?: boolean; spaceBefore?: number }
+  const rows: PdfRow[] = []
+
+  rows.push({ text: centerText(report.companyName.toUpperCase()), bold: true })
+  if (report.kraPin) rows.push({ text: centerText(`KRA PIN: ${report.kraPin}`) })
+  rows.push({ text: centerText(report.stationLabel) })
+  rows.push({
+    text: centerText(`THERMAL DIPS · ${report.stationShortName}`),
+    bold: true,
+    banner: true,
+    spaceBefore: 3,
+  })
+  rows.push({
+    text: centerText(`${report.dateDisplay} (${report.shiftWindow.toUpperCase()})`),
+    bold: true,
+  })
+  rows.push({ text: padLR("Printed:", report.generatedAtDisplay.slice(0, 22)) })
+  rows.push({ text: dashRule })
+  rows.push({ text: padLR("TANK / GRADE", "DIP (L) | FILL"), bold: true })
+  rows.push({ text: dashRule })
+
+  for (const t of report.tanks) {
+    const srcTag = t.dipSource === "manual_override" ? "EDIT" : t.dipSource === "physical_dip" ? "DIP" : "BOOK"
+    rows.push({
+      text: padLR(`${t.shortCode} [${srcTag}]`, `${fmtNum(t.physicalDipLiters, 0, 2)} L (${t.fillPct.toFixed(0)}%)`),
+      bold: true,
+    })
+    rows.push({
+      text: padLR(`  ${t.fuelName}`, `Cap ${fmtNum(t.capacityLiters, 0, 0)}L`),
+    })
+    if (t.costPerLiter > 0 || t.stockValueCostKes > 0) {
+      rows.push({
+        text: padLR(`  Buy @${t.costPerLiter.toFixed(2)}`, `Cost ${formatCurrency(t.stockValueCostKes)}`),
+      })
+    }
+    rows.push({
+      text: padLR(`  Sell @${t.pricePerLiter.toFixed(2)}`, `Sale ${formatCurrency(t.stockValueSalesKes)}`),
+    })
+    if (t.bookDipLiters > 0 && Math.abs(t.dipDeltaLiters) >= 1) {
+      rows.push({
+        text: padLR(
+          `  Book ${fmtNum(t.bookDipLiters, 0, 1)}L`,
+          `Var ${t.dipDeltaLiters > 0 ? "+" : ""}${fmtNum(t.dipDeltaLiters, 0, 1)}L`
+        ),
+      })
+    }
+    rows.push({ text: dashRule })
+  }
+
+  rows.push({ text: padLR("TOTAL TANK DIPS:", `${fmtNum(report.totalDipLiters, 0, 2)} L`), bold: true, spaceBefore: 2 })
+  const overallFill =
+    report.totalDipCapacityLiters > 0
+      ? Math.round((report.totalDipLiters / report.totalDipCapacityLiters) * 100)
+      : 0
+  rows.push({ text: padLR("TOTAL CAPACITY / FILL:", `${fmtNum(report.totalDipCapacityLiters, 0, 0)} L (${overallFill}%)`) })
+  if (report.totalDipCostValueKes > 0) {
+    rows.push({ text: padLR("STOCK @ BUY COST:", formatCurrency(report.totalDipCostValueKes)), bold: true })
+  }
+  rows.push({ text: padLR("STOCK @ SALES PRICE:", formatCurrency(report.totalDipSalesValueKes)), bold: true })
+  if (report.totalDipMarginKes > 0) {
+    rows.push({ text: padLR("EST STOCK MARGIN:", formatCurrency(report.totalDipMarginKes)) })
+  }
+  if (report.refillDeliveriesLiters > 0) {
+    rows.push({ text: padLR("REFILLS IN PERIOD:", `+${fmtNum(report.refillDeliveriesLiters, 0, 2)} L`) })
+  }
+  rows.push({ text: dblRule, spaceBefore: 3 })
+  rows.push({ text: centerText(`Mgr Sign: ____________________`), spaceBefore: 6 })
+  rows.push({ text: centerText(`Dir Audit: ___________________`), spaceBefore: 4 })
+  rows.push({ text: centerText("AlphaPlus ERP - Thermal Dips Roll"), spaceBefore: 3 })
+
+  const totalExtraGap = rows.reduce((s, r) => s + (r.spaceBefore || 0), 0)
+  const pageHeightPt = Math.max(220, Math.ceil(28 + rows.length * lineH + totalExtraGap + 18))
+
+  const streamOps: string[] = []
+  let y = pageHeightPt - 18
+
+  for (const r of rows) {
+    y -= r.spaceBefore || 0
+    if (r.banner) {
+      const boxH = lineH + 4
+      streamOps.push(`0.05 0.05 0.06 rg`)
+      streamOps.push(`${marginX.toFixed(2)} ${(y - 2.5).toFixed(2)} ${(pageWidthPt - marginX * 2).toFixed(2)} ${boxH.toFixed(2)} re f`)
+      streamOps.push(`1 1 1 rg`)
+      streamOps.push(`BT /F2 ${fontSize.toFixed(2)} Tf ${marginX.toFixed(2)} ${(y + 1).toFixed(2)} Td (${escapePdfLiteral(r.text)}) Tj ET`)
+      streamOps.push(`0 0 0 rg`)
+    } else {
+      const fontAlias = r.bold ? "/F2" : "/F1"
+      streamOps.push(`0.04 0.04 0.05 rg`)
+      streamOps.push(`BT ${fontAlias} ${fontSize.toFixed(2)} Tf ${marginX.toFixed(2)} ${y.toFixed(2)} Td (${escapePdfLiteral(r.text)}) Tj ET`)
+    }
+    y -= lineH
+  }
+
+  const streamStr = streamOps.join("\n") + "\n"
+  const enc = new TextEncoder()
+  const streamBytes = enc.encode(streamStr)
+
+  const parts: Uint8Array[] = []
+  const offsets: number[] = []
+  let bytePos = 0
+
+  const pushStr = (s: string) => {
+    const b = enc.encode(s)
+    parts.push(b)
+    bytePos += b.length
+  }
+
+  const addObj = (id: number, body: string) => {
+    offsets[id] = bytePos
+    pushStr(`${id} 0 obj\n${body}\nendobj\n`)
+  }
+
+  pushStr("%PDF-1.4\n")
+  addObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+  addObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+  addObj(
+    3,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidthPt.toFixed(2)} ${pageHeightPt.toFixed(
+      2
+    )}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`
+  )
+  addObj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>")
+  addObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>")
+
+  offsets[6] = bytePos
+  pushStr(`6 0 obj\n<< /Length ${streamBytes.length} >>\nstream\n`)
+  parts.push(streamBytes)
+  bytePos += streamBytes.length
+  pushStr("endstream\nendobj\n")
+
+  const xrefPos = bytePos
+  pushStr(`xref\n0 7\n0000000000 65535 f \n`)
+  for (let i = 1; i <= 6; i++) {
+    const offStr = String(offsets[i]).padStart(10, "0")
+    pushStr(`${offStr} 00000 n \n`)
+  }
+  pushStr(`trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`)
+
+  const totalLen = parts.reduce((s, p) => s + p.length, 0)
+  const output = new Uint8Array(totalLen)
+  let cursor = 0
+  for (const p of parts) {
+    output.set(p, cursor)
+    cursor += p.length
+  }
+  return output
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = ""
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+export function createDirectorsDipsThermalPdfFile(
+  report: DirectorsDailyReport,
+  widthMm: 80 | 58 = 80
+): { fileName: string; blob: Blob; file: File; dataUri: string } {
+  const bytes = buildThermalDipsPdfUint8Array(report, widthMm)
+  const arrayCopy = new Uint8Array(bytes.length)
+  arrayCopy.set(bytes)
+  const slug = report.stationShortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "station"
+  const fileName = `thermal-dips-${widthMm}mm-${slug}-${report.dateFrom}.pdf`
+  const blob = new Blob([arrayCopy], { type: "application/pdf" })
+  const file = new File([blob], fileName, { type: "application/pdf" })
+  const dataUri = `data:application/pdf;base64,${uint8ToBase64(bytes)}`
+  return { fileName, blob, file, dataUri }
+}
+
+export function downloadDirectorsDipsThermalPdf(
+  report: DirectorsDailyReport,
+  widthMm: 80 | 58 = 80
+): { fileName: string; blob: Blob; file: File } {
+  const { fileName, blob, file } = createDirectorsDipsThermalPdfFile(report, widthMm)
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+  return { fileName, blob, file }
+}
+
+export function printDirectorsDipsThermalReport(
+  report: DirectorsDailyReport,
+  options?: { widthMm?: 80 | 58; autoPrint?: boolean }
+): boolean {
+  const win = window.open("", "_blank", "width=520,height=840")
+  if (!win) return false
+
+  const widthMm = options?.widthMm || 80
+  const autoPrint = options?.autoPrint ?? false
+  const pdf80 = createDirectorsDipsThermalPdfFile(report, 80)
+  const pdf58 = createDirectorsDipsThermalPdfFile(report, 58)
+  const waText = buildDirectorsDipsWhatsAppText(report, "detailed")
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(waText)}`
+  const overallFill =
+    report.totalDipCapacityLiters > 0
+      ? Math.round((report.totalDipLiters / report.totalDipCapacityLiters) * 100)
+      : 0
+
+  win.document.open()
+  win.document.write(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>THERMAL DIPS · ${escapeHtml(report.stationShortName)} · ${escapeHtml(report.dateDisplay)}</title>
+  <style id="page-size-style">
+    @page { size: ${widthMm}mm auto; margin: 2mm; }
+  </style>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #e2e8f0;
+      font-family: 'Courier New', Courier, 'Lucida Console', monospace;
+      color: #09090b;
+      padding: 14px 10px 30px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      width: 100%;
+      max-width: 520px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 12px;
+      border-radius: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 14px;
+      font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    }
+    .tb-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .tb-btn {
+      border: 1px solid rgba(255,255,255,0.22);
+      background: rgba(255,255,255,0.1);
+      color: #fff;
+      padding: 5px 9px;
+      border-radius: 9px;
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .tb-btn.active { background: #1d4ed8; border-color: #60a5fa; }
+    .tb-wa { background: #16a34a; border-color: #4ade80; }
+    .tb-print {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border: none;
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 9px;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .ticket {
+      background: #ffffff;
+      width: ${widthMm}mm;
+      padding: 4.5mm 3.5mm 6mm;
+      box-shadow: 0 16px 42px rgba(15, 23, 42, 0.2);
+      border-top: 4px solid #09090b;
+      font-size: 10.5px;
+    }
+    .ticket.w58 { width: 58mm; padding: 3mm 2.2mm 5mm; font-size: 9.2px; }
+    .center { text-align: center; }
+    .mono { font-variant-numeric: tabular-nums; }
+    .co-name { font-size: 12.5px; font-weight: 900; text-transform: uppercase; }
+    .sub-meta { font-size: 9px; color: #27272a; margin-top: 2px; line-height: 1.35; }
+    .banner { background: #09090b; color: #fff; text-align: center; padding: 6px 4px; margin: 7px 0 6px; }
+    .banner .t1 { font-size: 11.5px; font-weight: 900; letter-spacing: 0.06em; }
+    .banner .t2 { font-size: 9px; font-weight: 700; margin-top: 2px; }
+    .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; padding: 1.5px 0; }
+    .kv.bold { font-weight: 900; }
+    .sec-hdr {
+      background: #f4f4f5;
+      border-top: 1.5px solid #09090b;
+      border-bottom: 1.5px solid #09090b;
+      padding: 3.5px 4px;
+      margin: 7px 0 4px;
+      font-size: 9.8px;
+      font-weight: 900;
+      display: flex;
+      justify-content: space-between;
+    }
+    table.tbl { width: 100%; border-collapse: collapse; margin: 2px 0; }
+    table.tbl th { font-size: 8.4px; font-weight: 900; border-bottom: 1px solid #09090b; padding: 2.5px 1px; text-align: left; }
+    table.tbl td { padding: 3.5px 1px; border-bottom: 1px dashed #d4d4d8; vertical-align: top; }
+    table.tbl th.r, table.tbl td.r { text-align: right; }
+    .tot-box { border: 1.5px solid #09090b; padding: 4.5px 5px; margin: 6px 0; background: #fafafa; }
+    .tot-box .kv.grand { font-size: 11.2px; font-weight: 900; border-top: 1.5px solid #09090b; margin-top: 3px; padding-top: 3px; }
+    .sig-line { border-top: 1px dashed #09090b; margin-top: 14px; padding-top: 2px; font-size: 8.8px; text-align: center; }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .toolbar { display: none !important; }
+      .ticket { box-shadow: none; border-top: none; margin: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="tb-group">
+      <button type="button" id="btn80" class="tb-btn ${widthMm === 80 ? "active" : ""}" onclick="setWidth(80)">80mm</button>
+      <button type="button" id="btn58" class="tb-btn ${widthMm === 58 ? "active" : ""}" onclick="setWidth(58)">58mm</button>
+      <a id="dlPdf" class="tb-btn" href="${widthMm === 58 ? pdf58.dataUri : pdf80.dataUri}" download="${escapeHtml(widthMm === 58 ? pdf58.fileName : pdf80.fileName)}">Save PDF</a>
+      <a class="tb-btn tb-wa" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+    </div>
+    <div class="tb-group">
+      <button type="button" class="tb-print" onclick="window.print()">Print Thermal Dips</button>
+      <button type="button" class="tb-btn" onclick="window.close()">Close</button>
+    </div>
+  </div>
+
+  <div id="ticket" class="ticket ${widthMm === 58 ? "w58" : ""}">
+    <div class="center">
+      <div class="co-name">${escapeHtml(report.companyName)}</div>
+      <div class="sub-meta">
+        ${escapeHtml(report.stationLabel)}
+        ${report.kraPin ? `<br/>PIN: <strong>${escapeHtml(report.kraPin)}</strong>` : ""}
+      </div>
+    </div>
+    <div class="banner">
+      <div class="t1">UNDERGROUND TANK DIPS</div>
+      <div class="t2">${escapeHtml(report.stationShortName)} · ${escapeHtml(report.dateDisplay)}</div>
+    </div>
+    <div class="kv"><span>Printed:</span><span class="mono">${escapeHtml(report.generatedAtDisplay)}</span></div>
+    <div class="sec-hdr">
+      <span>TANK DIPS &amp; VALUATION</span>
+      <span>${report.tanks.length} TANKS</span>
+    </div>
+    <table class="tbl mono">
+      <thead>
+        <tr>
+          <th>TANK</th>
+          <th class="r">DIP (L)</th>
+          <th class="r">COST KES</th>
+          <th class="r">SALE KES</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${report.tanks
+          .map(
+            (t) => `
+          <tr>
+            <td>
+              <strong>${escapeHtml(t.shortCode)}</strong> <span style="font-size:8.2px;">[${t.dipSource === "manual_override" ? "EDIT" : t.dipSource === "physical_dip" ? "DIP" : "BOOK"}]</span><br/>
+              <span style="font-size:8.2px;color:#3f3f46;">${escapeHtml(t.fuelName)} · ${t.fillPct}%</span>
+            </td>
+            <td class="r"><strong>${fmtNum(t.physicalDipLiters, 0, 2)}</strong></td>
+            <td class="r">${t.stockValueCostKes > 0 ? fmtNum(t.stockValueCostKes, 0, 0) : "—"}</td>
+            <td class="r"><strong>${fmtNum(t.stockValueSalesKes, 0, 0)}</strong></td>
+          </tr>`
+          )
+          .join("")}
+      </tbody>
+    </table>
+    <div class="tot-box mono">
+      <div class="kv grand"><span>TOTAL DIPS:</span><span>${fmtNum(report.totalDipLiters, 0, 2)} L</span></div>
+      <div class="kv"><span>Capacity / Fill:</span><span>${fmtNum(report.totalDipCapacityLiters, 0, 0)} L (${overallFill}%)</span></div>
+      ${report.totalDipCostValueKes > 0 ? `<div class="kv"><span>Stock @ Buying Cost:</span><span>${formatCurrency(report.totalDipCostValueKes)}</span></div>` : ""}
+      <div class="kv bold"><span>Stock @ Sales Price:</span><span>${formatCurrency(report.totalDipSalesValueKes)}</span></div>
+      ${report.totalDipMarginKes > 0 ? `<div class="kv"><span>Est. Stock Margin:</span><span>${formatCurrency(report.totalDipMarginKes)}</span></div>` : ""}
+      ${report.refillDeliveriesLiters > 0 ? `<div class="kv"><span>Refills Received:</span><span>+${fmtNum(report.refillDeliveriesLiters, 0, 2)} L</span></div>` : ""}
+    </div>
+    <div class="sig-line">Manager Sign / Stamp</div>
+    <div class="sig-line">Director Audit Verify</div>
+  </div>
+  <script>
+    var pdf80Uri = ${JSON.stringify(pdf80.dataUri)};
+    var pdf80Name = ${JSON.stringify(pdf80.fileName)};
+    var pdf58Uri = ${JSON.stringify(pdf58.dataUri)};
+    var pdf58Name = ${JSON.stringify(pdf58.fileName)};
+    function setWidth(w) {
+      var ticket = document.getElementById('ticket');
+      var ps = document.getElementById('page-size-style');
+      var dl = document.getElementById('dlPdf');
+      document.getElementById('btn80').classList.toggle('active', w === 80);
+      document.getElementById('btn58').classList.toggle('active', w === 58);
+      if (w === 58) {
+        ticket.classList.add('w58');
+        if (ps) ps.textContent = '@page { size: 58mm auto; margin: 2mm; }';
+        if (dl) { dl.href = pdf58Uri; dl.download = pdf58Name; }
+      } else {
+        ticket.classList.remove('w58');
+        if (ps) ps.textContent = '@page { size: 80mm auto; margin: 2mm; }';
+        if (dl) { dl.href = pdf80Uri; dl.download = pdf80Name; }
+      }
+    }
+    ${autoPrint ? "window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 350); });" : ""}
+  </script>
+</body>
+</html>`)
+  win.document.close()
+  return true
+}
+
