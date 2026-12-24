@@ -23,6 +23,7 @@ import {
   Calendar,
   Clock,
   Download,
+  Image as ImageIcon,
 } from "lucide-react"
 import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { Button } from "@/components/ui/button"
@@ -38,6 +39,10 @@ import {
   printDirectorsDipsThermalReport,
   downloadDirectorsDipsThermalPdf,
   createDirectorsDipsThermalPdfFile,
+  downloadDirectorsDipsThermalPng,
+  shareDirectorsDipsThermalPngWhatsApp,
+  downloadDirectorsThermalPng,
+  shareDirectorsThermalPngWhatsApp,
   printDirectorsBoardA4Report,
   exportDirectorsReportExcel,
   toNairobiDateKey,
@@ -308,12 +313,6 @@ export function DirectorsReportModal({
     }
   }
 
-  const handleShareDipsWhatsApp = () => {
-    if (!dipsWhatsAppText) return
-    const url = `https://wa.me/?text=${encodeURIComponent(dipsWhatsAppText)}`
-    window.open(url, "_blank", "noopener,noreferrer")
-  }
-
   const handleShareDipsPdfNative = async (widthMm: 80 | 58) => {
     if (!report) return
     try {
@@ -334,6 +333,74 @@ export function DirectorsReportModal({
       // Ignore user cancellation on native share sheet
       if (err instanceof Error && err.name === "AbortError") return
       handleDownloadDipsPdf(widthMm)
+    }
+  }
+
+  const handleDownloadDipsPng = (widthMm: 80 | 58) => {
+    if (!report) return
+    try {
+      const { fileName } = downloadDirectorsDipsThermalPng(report, widthMm)
+      toast.success("Thermal Dips PNG Saved", `Downloaded ${fileName} (${widthMm}mm crisp image).`)
+    } catch (err) {
+      toast.error("PNG Export Failed", getErrorMessage(err))
+    }
+  }
+
+  const handleShareDipsPngWhatsApp = async (widthMm: 80 | 58) => {
+    if (!report) return
+    try {
+      const res = await shareDirectorsDipsThermalPngWhatsApp(report, widthMm)
+      if (res.status === "clipboard") {
+        toast.success(
+          "Thermal Dips PNG Copied!",
+          "Open WhatsApp and press Ctrl+V (or Cmd+V) in any chat to send the image."
+        )
+      } else if (res.status === "shared") {
+        toast.success("Shared Thermal Dips PNG", "Sent via share sheet.")
+      } else {
+        toast.success("Thermal Dips PNG Saved", `Downloaded ${res.fileName} — attach it in WhatsApp.`)
+      }
+    } catch (err) {
+      toast.error("WhatsApp PNG Failed", getErrorMessage(err))
+    }
+  }
+
+  const handleDownloadFullThermalPng = (widthMm: 80 | 58) => {
+    if (!report) return
+    try {
+      const { fileName } = downloadDirectorsThermalPng(report, {
+        widthMm,
+        includeNozzleDetails,
+        includeDatewise,
+        includeShiftwise,
+      })
+      toast.success("Thermal Report PNG Saved", `Downloaded ${fileName}.`)
+    } catch (err) {
+      toast.error("PNG Export Failed", getErrorMessage(err))
+    }
+  }
+
+  const handleShareFullThermalPngWhatsApp = async (widthMm: 80 | 58) => {
+    if (!report) return
+    try {
+      const res = await shareDirectorsThermalPngWhatsApp(report, {
+        widthMm,
+        includeNozzleDetails,
+        includeDatewise,
+        includeShiftwise,
+      })
+      if (res.status === "clipboard") {
+        toast.success(
+          "Thermal Report PNG Copied!",
+          "Open WhatsApp and press Ctrl+V (or Cmd+V) in any chat to send the crisp thermal image."
+        )
+      } else if (res.status === "shared") {
+        toast.success("Shared Thermal PNG", "Sent via share sheet.")
+      } else {
+        toast.success("Thermal Report PNG Saved", `Downloaded ${res.fileName} — attach it in WhatsApp.`)
+      }
+    } catch (err) {
+      toast.error("WhatsApp PNG Failed", getErrorMessage(err))
     }
   }
 
@@ -407,11 +474,20 @@ export function DirectorsReportModal({
               variant="outline"
               size="sm"
               disabled={!report}
+              onClick={() => handleShareFullThermalPngWhatsApp(thermalWidthMm)}
+              className="rounded-full text-xs font-bold border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+            >
+              <ImageIcon className="w-3.5 h-3.5" /> WhatsApp PNG
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!report}
               onClick={handleCopyWhatsApp}
               className="rounded-full text-xs font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? "Copied" : "Copy WhatsApp"}
+              {copied ? "Copied" : "Copy Text"}
             </Button>
             <Button
               variant="outline"
@@ -867,27 +943,35 @@ export function DirectorsReportModal({
                       </button>
                       <button
                         type="button"
+                        onClick={() => handleDownloadDipsPng(thermalWidthMm)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold hover:bg-indigo-700 transition"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        Dips PNG
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleDownloadDipsPdf(thermalWidthMm)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-600 text-white text-[10px] font-bold hover:bg-blue-700 transition"
                       >
                         <Download className="w-3 h-3" />
-                        Thermal Dips PDF
+                        Dips PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleShareDipsPngWhatsApp(thermalWidthMm)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 transition shadow-xs"
+                      >
+                        <Share2 className="w-3 h-3" />
+                        WhatsApp PNG
                       </button>
                       <button
                         type="button"
                         onClick={handleCopyDipsWhatsApp}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-emerald-300 text-emerald-800 text-[10px] font-bold hover:bg-emerald-50 transition"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-slate-700 text-[10px] font-bold hover:bg-slate-100 transition"
                       >
                         <Copy className="w-3 h-3" />
-                        Copy Dips
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleShareDipsWhatsApp}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 transition"
-                      >
-                        <Share2 className="w-3 h-3" />
-                        WhatsApp Dips
+                        Copy Text
                       </button>
                     </div>
                   </div>
@@ -1685,6 +1769,18 @@ export function DirectorsReportModal({
                 <Button
                   variant="outline"
                   size="sm"
+                  onClick={() =>
+                    thermalScope === "dips"
+                      ? handleDownloadDipsPng(thermalWidthMm)
+                      : handleDownloadFullThermalPng(thermalWidthMm)
+                  }
+                  className="rounded-full text-xs font-bold border-indigo-300 text-indigo-800 hover:bg-indigo-50"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" /> Save PNG
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => handleDownloadDipsPdf(thermalWidthMm)}
                   className="rounded-full text-xs font-bold border-blue-300 text-blue-800 hover:bg-blue-50"
                 >
@@ -1693,10 +1789,14 @@ export function DirectorsReportModal({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={handleShareDipsWhatsApp}
-                  className="rounded-full text-xs font-bold border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                  onClick={() =>
+                    thermalScope === "dips"
+                      ? handleShareDipsPngWhatsApp(thermalWidthMm)
+                      : handleShareFullThermalPngWhatsApp(thermalWidthMm)
+                  }
+                  className="rounded-full text-xs font-bold border-emerald-400 bg-emerald-600 text-white hover:bg-emerald-700"
                 >
-                  <Share2 className="w-3.5 h-3.5" /> WhatsApp Dips
+                  <Share2 className="w-3.5 h-3.5" /> WhatsApp PNG
                 </Button>
                 <Button
                   variant="outline"
@@ -2031,12 +2131,36 @@ export function DirectorsReportModal({
 
               <div className="flex flex-wrap items-center gap-2">
                 <Button
+                  variant="aurora"
+                  size="sm"
+                  onClick={() =>
+                    whatsAppMode === "dips"
+                      ? handleShareDipsPngWhatsApp(thermalWidthMm)
+                      : handleShareFullThermalPngWhatsApp(thermalWidthMm)
+                  }
+                  className="rounded-full text-xs font-bold"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" /> WhatsApp Thermal PNG
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    whatsAppMode === "dips"
+                      ? handleDownloadDipsPng(thermalWidthMm)
+                      : handleDownloadFullThermalPng(thermalWidthMm)
+                  }
+                  className="rounded-full text-xs font-bold border-indigo-300 text-indigo-800 hover:bg-indigo-50"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" /> Save PNG
+                </Button>
+                <Button
                   variant="outline"
                   size="sm"
                   onClick={() => handleShareDipsPdfNative(thermalWidthMm)}
                   className="rounded-full text-xs font-bold border-blue-300 text-blue-800 hover:bg-blue-50"
                 >
-                  <Download className="w-3.5 h-3.5" /> Dips Thermal PDF
+                  <Download className="w-3.5 h-3.5" /> Dips PDF
                 </Button>
                 <Button
                   variant="outline"
@@ -2048,12 +2172,12 @@ export function DirectorsReportModal({
                   {copied ? "Copied!" : "Copy Text"}
                 </Button>
                 <Button
-                  variant="aurora"
+                  variant="outline"
                   size="sm"
                   onClick={handleOpenWhatsApp}
-                  className="rounded-full text-xs font-bold"
+                  className="rounded-full text-xs font-bold border-slate-300 text-slate-700 hover:bg-slate-100"
                 >
-                  <Share2 className="w-3.5 h-3.5" /> Send via WhatsApp
+                  <Share2 className="w-3.5 h-3.5" /> Text to WhatsApp
                 </Button>
               </div>
             </div>

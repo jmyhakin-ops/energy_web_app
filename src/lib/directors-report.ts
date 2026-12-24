@@ -2269,6 +2269,19 @@ export function printDirectorsThermalReport(
   const includeDatewise = options?.includeDatewise ?? true
   const includeShiftwise = options?.includeShiftwise ?? true
 
+  const png80 = renderDirectorsThermalPngDataUrl(report, {
+    widthMm: 80,
+    includeNozzleDetails,
+    includeDatewise,
+    includeShiftwise,
+  })
+  const png58 = renderDirectorsThermalPngDataUrl(report, {
+    widthMm: 58,
+    includeNozzleDetails,
+    includeDatewise,
+    includeShiftwise,
+  })
+
   win.document.open()
   win.document.write(`<!DOCTYPE html>
 <html lang="en">
@@ -2319,6 +2332,24 @@ export function printDirectorsThermalReport(
       cursor: pointer;
     }
     .tb-btn.active { background: #1d4ed8; border-color: #60a5fa; }
+    .tb-wa { background: #16a34a; border-color: #4ade80; }
+    .tb-toast {
+      width: 100%;
+      max-width: 540px;
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: #065f46;
+      color: #ecfdf5;
+      font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+      font-size: 11.5px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .tb-toast.show { display: flex; }
     .tb-print {
       background: linear-gradient(135deg, #10b981, #059669);
       border: none;
@@ -2458,7 +2489,7 @@ export function printDirectorsThermalReport(
     .foot { text-align: center; font-size: 8.5px; line-height: 1.4; margin-top: 4px; color: #27272a; }
     @media print {
       body { background: #ffffff; padding: 0; }
-      .toolbar { display: none !important; }
+      .toolbar, .tb-toast { display: none !important; }
       .ticket { box-shadow: none; border-top: none; margin: 0; }
     }
   </style>
@@ -2471,11 +2502,17 @@ export function printDirectorsThermalReport(
       <button type="button" id="btnDatewise" class="tb-btn ${includeDatewise ? "active" : ""}" onclick="toggleSec('sec-datewise','btnDatewise')">Datewise</button>
       <button type="button" id="btnShiftwise" class="tb-btn ${includeShiftwise ? "active" : ""}" onclick="toggleSec('sec-shiftwise','btnShiftwise')">Shiftwise</button>
       <button type="button" id="btnNozzles" class="tb-btn ${includeNozzleDetails ? "active" : ""}" onclick="toggleSec('sec-nozzles','btnNozzles')">Nozzles</button>
+      <a id="dlPng" class="tb-btn" href="${escapeHtml(widthMm === 58 ? png58.dataUrl : png80.dataUrl)}" download="${escapeHtml(widthMm === 58 ? png58.fileName : png80.fileName)}">Save PNG</a>
+      <button type="button" class="tb-btn tb-wa" onclick="shareWhatsAppPng()">WhatsApp PNG</button>
     </div>
     <div class="tb-group">
       <button type="button" class="tb-print" onclick="window.print()">Print Thermal Brief</button>
       <button type="button" class="tb-btn" onclick="window.close()">Close</button>
     </div>
+  </div>
+  <div id="waToast" class="tb-toast">
+    <span id="waToastMsg">Thermal PNG image copied!</span>
+    <a class="tb-btn" href="whatsapp://" style="background:#059669;border-color:#6ee7b7;text-decoration:none;">Open WhatsApp App</a>
   </div>
 
   <div id="ticket" class="ticket ${widthMm === 58 ? "w58" : ""}">
@@ -2802,21 +2839,68 @@ export function printDirectorsThermalReport(
   </div>
 
   <script>
+    var curWidth = ${widthMm};
+    var png80Uri = ${JSON.stringify(png80.dataUrl)};
+    var png80Name = ${JSON.stringify(png80.fileName)};
+    var png58Uri = ${JSON.stringify(png58.dataUrl)};
+    var png58Name = ${JSON.stringify(png58.fileName)};
     function setWidth(mm) {
+      curWidth = mm;
       var ticket = document.getElementById('ticket');
       var btn80 = document.getElementById('btn80');
       var btn58 = document.getElementById('btn58');
       var ps = document.getElementById('page-size-style');
+      var dlPng = document.getElementById('dlPng');
       if (mm === 58) {
         ticket.classList.add('w58');
         btn58.classList.add('active');
         btn80.classList.remove('active');
         if (ps) ps.textContent = '@page { size: 58mm auto; margin: 2mm; }';
+        if (dlPng && png58Uri) { dlPng.href = png58Uri; dlPng.download = png58Name; }
       } else {
         ticket.classList.remove('w58');
         btn80.classList.add('active');
         btn58.classList.remove('active');
         if (ps) ps.textContent = '@page { size: 80mm auto; margin: 2mm; }';
+        if (dlPng && png80Uri) { dlPng.href = png80Uri; dlPng.download = png80Name; }
+      }
+    }
+    function dataUriToBlob(uri) {
+      var parts = uri.split(',');
+      var bin = atob(parts[1] || '');
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return new Blob([u8], { type: 'image/png' });
+    }
+    function showToast(msg) {
+      var box = document.getElementById('waToast');
+      var txt = document.getElementById('waToastMsg');
+      if (txt) txt.textContent = msg;
+      if (box) box.classList.add('show');
+    }
+    function shareWhatsAppPng() {
+      var uri = curWidth === 58 ? png58Uri : png80Uri;
+      var fname = curWidth === 58 ? png58Name : png80Name;
+      if (!uri) return;
+      var blob = dataUriToBlob(uri);
+      var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      var file = new File([blob], fname, { type: 'image/png' });
+      if (isMobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: fname }).catch(function(){});
+        return;
+      }
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(function() {
+          showToast('Thermal PNG Image copied! Switch to WhatsApp & press Ctrl+V to send.');
+        }).catch(function() {
+          var a = document.getElementById('dlPng');
+          if (a) a.click();
+          showToast('PNG downloaded (' + fname + ') — drag/attach it in WhatsApp!');
+        });
+      } else {
+        var a = document.getElementById('dlPng');
+        if (a) a.click();
+        showToast('PNG downloaded (' + fname + ') — attach it directly in WhatsApp!');
       }
     }
     function toggleSec(secId, btnId) {
@@ -3915,15 +3999,15 @@ export function printDirectorsDipsThermalReport(
   report: DirectorsDailyReport,
   options?: { widthMm?: 80 | 58; autoPrint?: boolean }
 ): boolean {
-  const win = window.open("", "_blank", "width=520,height=840")
+  const win = window.open("", "_blank", "width=560,height=860")
   if (!win) return false
 
   const widthMm = options?.widthMm || 80
   const autoPrint = options?.autoPrint ?? false
   const pdf80 = createDirectorsDipsThermalPdfFile(report, 80)
   const pdf58 = createDirectorsDipsThermalPdfFile(report, 58)
-  const waText = buildDirectorsDipsWhatsAppText(report, "detailed")
-  const waUrl = `https://wa.me/?text=${encodeURIComponent(waText)}`
+  const png80 = renderDirectorsDipsThermalPngDataUrl(report, 80)
+  const png58 = renderDirectorsDipsThermalPngDataUrl(report, 58)
   const overallFill =
     report.totalDipCapacityLiters > 0
       ? Math.round((report.totalDipLiters / report.totalDipCapacityLiters) * 100)
@@ -3953,7 +4037,7 @@ export function printDirectorsDipsThermalReport(
     }
     .toolbar {
       width: 100%;
-      max-width: 520px;
+      max-width: 560px;
       background: #0f172a;
       color: #fff;
       padding: 10px 12px;
@@ -3963,7 +4047,7 @@ export function printDirectorsDipsThermalReport(
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      margin-bottom: 14px;
+      margin-bottom: 10px;
       font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
     }
     .tb-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -3980,6 +4064,23 @@ export function printDirectorsDipsThermalReport(
     }
     .tb-btn.active { background: #1d4ed8; border-color: #60a5fa; }
     .tb-wa { background: #16a34a; border-color: #4ade80; }
+    .tb-toast {
+      width: 100%;
+      max-width: 560px;
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: #065f46;
+      color: #ecfdf5;
+      font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+      font-size: 11.5px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .tb-toast.show { display: flex; }
     .tb-print {
       background: linear-gradient(135deg, #10b981, #059669);
       border: none;
@@ -4034,7 +4135,7 @@ export function printDirectorsDipsThermalReport(
     .sig-line { border-top: 1px dashed #09090b; margin-top: 14px; padding-top: 2px; font-size: 8.8px; text-align: center; }
     @media print {
       body { background: #fff; padding: 0; }
-      .toolbar { display: none !important; }
+      .toolbar, .tb-toast { display: none !important; }
       .ticket { box-shadow: none; border-top: none; margin: 0; }
     }
   </style>
@@ -4044,13 +4145,18 @@ export function printDirectorsDipsThermalReport(
     <div class="tb-group">
       <button type="button" id="btn80" class="tb-btn ${widthMm === 80 ? "active" : ""}" onclick="setWidth(80)">80mm</button>
       <button type="button" id="btn58" class="tb-btn ${widthMm === 58 ? "active" : ""}" onclick="setWidth(58)">58mm</button>
+      <a id="dlPng" class="tb-btn" href="${escapeHtml(widthMm === 58 ? png58.dataUrl : png80.dataUrl)}" download="${escapeHtml(widthMm === 58 ? png58.fileName : png80.fileName)}">Save PNG</a>
       <a id="dlPdf" class="tb-btn" href="${widthMm === 58 ? pdf58.dataUri : pdf80.dataUri}" download="${escapeHtml(widthMm === 58 ? pdf58.fileName : pdf80.fileName)}">Save PDF</a>
-      <a class="tb-btn tb-wa" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+      <button type="button" class="tb-btn tb-wa" onclick="shareWhatsAppPng()">WhatsApp PNG</button>
     </div>
     <div class="tb-group">
       <button type="button" class="tb-print" onclick="window.print()">Print Thermal Dips</button>
       <button type="button" class="tb-btn" onclick="window.close()">Close</button>
     </div>
+  </div>
+  <div id="waToast" class="tb-toast">
+    <span id="waToastMsg">Thermal Dips PNG image copied!</span>
+    <a class="tb-btn" href="whatsapp://" style="background:#059669;border-color:#6ee7b7;text-decoration:none;">Open WhatsApp App</a>
   </div>
 
   <div id="ticket" class="ticket ${widthMm === 58 ? "w58" : ""}">
@@ -4108,24 +4214,71 @@ export function printDirectorsDipsThermalReport(
     <div class="sig-line">Director Audit Verify</div>
   </div>
   <script>
+    var curWidth = ${widthMm};
     var pdf80Uri = ${JSON.stringify(pdf80.dataUri)};
     var pdf80Name = ${JSON.stringify(pdf80.fileName)};
     var pdf58Uri = ${JSON.stringify(pdf58.dataUri)};
     var pdf58Name = ${JSON.stringify(pdf58.fileName)};
+    var png80Uri = ${JSON.stringify(png80.dataUrl)};
+    var png80Name = ${JSON.stringify(png80.fileName)};
+    var png58Uri = ${JSON.stringify(png58.dataUrl)};
+    var png58Name = ${JSON.stringify(png58.fileName)};
     function setWidth(w) {
+      curWidth = w;
       var ticket = document.getElementById('ticket');
       var ps = document.getElementById('page-size-style');
       var dl = document.getElementById('dlPdf');
+      var dlPng = document.getElementById('dlPng');
       document.getElementById('btn80').classList.toggle('active', w === 80);
       document.getElementById('btn58').classList.toggle('active', w === 58);
       if (w === 58) {
         ticket.classList.add('w58');
         if (ps) ps.textContent = '@page { size: 58mm auto; margin: 2mm; }';
         if (dl) { dl.href = pdf58Uri; dl.download = pdf58Name; }
+        if (dlPng && png58Uri) { dlPng.href = png58Uri; dlPng.download = png58Name; }
       } else {
         ticket.classList.remove('w58');
         if (ps) ps.textContent = '@page { size: 80mm auto; margin: 2mm; }';
         if (dl) { dl.href = pdf80Uri; dl.download = pdf80Name; }
+        if (dlPng && png80Uri) { dlPng.href = png80Uri; dlPng.download = png80Name; }
+      }
+    }
+    function dataUriToBlob(uri) {
+      var parts = uri.split(',');
+      var bin = atob(parts[1] || '');
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return new Blob([u8], { type: 'image/png' });
+    }
+    function showToast(msg) {
+      var box = document.getElementById('waToast');
+      var txt = document.getElementById('waToastMsg');
+      if (txt) txt.textContent = msg;
+      if (box) box.classList.add('show');
+    }
+    function shareWhatsAppPng() {
+      var uri = curWidth === 58 ? png58Uri : png80Uri;
+      var fname = curWidth === 58 ? png58Name : png80Name;
+      if (!uri) return;
+      var blob = dataUriToBlob(uri);
+      var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      var file = new File([blob], fname, { type: 'image/png' });
+      if (isMobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: fname }).catch(function(){});
+        return;
+      }
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(function() {
+          showToast('Thermal Dips PNG copied! Switch to WhatsApp & press Ctrl+V to send the image.');
+        }).catch(function() {
+          var a = document.getElementById('dlPng');
+          if (a) a.click();
+          showToast('PNG downloaded (' + fname + ') — drag/attach it in WhatsApp!');
+        });
+      } else {
+        var a = document.getElementById('dlPng');
+        if (a) a.click();
+        showToast('PNG downloaded (' + fname + ') — attach it directly in WhatsApp!');
       }
     }
     ${autoPrint ? "window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 350); });" : ""}
@@ -4135,4 +4288,636 @@ export function printDirectorsDipsThermalReport(
   win.document.close()
   return true
 }
+
+// ==================== 6. HIGH-DPI THERMAL PNG IMAGE RENDERER & WHATSAPP IMAGE SHARING ====================
+
+interface ThermalPngResult {
+  fileName: string
+  dataUrl: string
+  widthPx: number
+  heightPx: number
+}
+
+function buildThermalPngEngine(widthMm: 80 | 58) {
+  const is58 = widthMm === 58
+  const outerPad = 14
+  const ticketW = is58 ? 276 : 368
+  const padX = is58 ? 11 : 14
+  const left = outerPad + padX
+  const right = outerPad + ticketW - padX
+  const innerW = ticketW - padX * 2
+  const fontMono = `'Courier New', Consolas, 'Liberation Mono', monospace`
+  const cmds: Array<(ctx: CanvasRenderingContext2D) => void> = []
+  let y = outerPad + 16
+
+  const measureText = (ctx: CanvasRenderingContext2D, text: string, font: string) => {
+    ctx.font = font
+    return ctx.measureText(text).width
+  }
+
+  const addCenterText = (text: string, size: number, bold = false, color = "#09090b", lineH?: number) => {
+    const lh = lineH ?? size + 4.5
+    const drawY = y
+    cmds.push((ctx) => {
+      ctx.font = `${bold ? "700" : "400"} ${size}px ${fontMono}`
+      ctx.fillStyle = color
+      ctx.textAlign = "center"
+      ctx.textBaseline = "top"
+      ctx.fillText(text, outerPad + ticketW / 2, drawY, innerW)
+    })
+    y += lh
+  }
+
+  const addBanner = (t1: string, t2: string) => {
+    y += 5
+    const boxY = y
+    const boxH = is58 ? 34 : 38
+    cmds.push((ctx) => {
+      ctx.fillStyle = "#09090b"
+      ctx.fillRect(left, boxY, innerW, boxH)
+      ctx.fillStyle = "#ffffff"
+      ctx.textAlign = "center"
+      ctx.textBaseline = "top"
+      ctx.font = `700 ${is58 ? 11.5 : 13.5}px ${fontMono}`
+      ctx.fillText(t1, outerPad + ticketW / 2, boxY + 6, innerW - 10)
+      ctx.font = `700 ${is58 ? 8.8 : 9.8}px ${fontMono}`
+      ctx.fillStyle = "#e4e4e7"
+      ctx.fillText(t2, outerPad + ticketW / 2, boxY + (is58 ? 20 : 22), innerW - 10)
+    })
+    y += boxH + 6
+  }
+
+  const addKV = (k: string, v: string, size?: number, bold = false, color = "#09090b", padLeft = 0) => {
+    const fz = size ?? (is58 ? 9.4 : 10.6)
+    const lh = fz + 4.8
+    const drawY = y
+    cmds.push((ctx) => {
+      const font = `${bold ? "700" : "400"} ${fz}px ${fontMono}`
+      ctx.font = font
+      ctx.fillStyle = color
+      ctx.textBaseline = "top"
+      const maxVw = Math.max(40, innerW - padLeft - 6)
+      ctx.textAlign = "right"
+      ctx.fillText(v, right, drawY, maxVw)
+      const vw = Math.min(maxVw, measureText(ctx, v, font))
+      ctx.textAlign = "left"
+      ctx.fillText(k, left + padLeft, drawY, Math.max(30, innerW - padLeft - vw - 6))
+    })
+    y += lh
+  }
+
+  const addSubText = (text: string, size?: number, color = "#3f3f46", padLeft = 6) => {
+    const fz = size ?? (is58 ? 8.2 : 9.1)
+    const lh = fz + 3.5
+    const drawY = y
+    cmds.push((ctx) => {
+      ctx.font = `400 ${fz}px ${fontMono}`
+      ctx.fillStyle = color
+      ctx.textAlign = "left"
+      ctx.textBaseline = "top"
+      ctx.fillText(text, left + padLeft, drawY, innerW - padLeft)
+    })
+    y += lh
+  }
+
+  const addDashedRule = (gap = 4) => {
+    y += gap
+    const ly = y
+    cmds.push((ctx) => {
+      ctx.save()
+      ctx.strokeStyle = "#71717a"
+      ctx.lineWidth = 0.85
+      ctx.setLineDash([3, 2.5])
+      ctx.beginPath()
+      ctx.moveTo(left, ly)
+      ctx.lineTo(right, ly)
+      ctx.stroke()
+      ctx.restore()
+    })
+    y += gap + 1
+  }
+
+  const addSectionHeader = (title: string, badge: string) => {
+    y += 5
+    const sy = y
+    const sh = is58 ? 19 : 21
+    cmds.push((ctx) => {
+      ctx.fillStyle = "#f4f4f5"
+      ctx.fillRect(left, sy, innerW, sh)
+      ctx.strokeStyle = "#09090b"
+      ctx.lineWidth = 1.4
+      ctx.beginPath()
+      ctx.moveTo(left, sy)
+      ctx.lineTo(right, sy)
+      ctx.moveTo(left, sy + sh)
+      ctx.lineTo(right, sy + sh)
+      ctx.stroke()
+      ctx.fillStyle = "#09090b"
+      ctx.font = `700 ${is58 ? 9.2 : 10.2}px ${fontMono}`
+      ctx.textBaseline = "middle"
+      ctx.textAlign = "left"
+      ctx.fillText(title, left + 5, sy + sh / 2)
+      ctx.textAlign = "right"
+      ctx.fillText(badge, right - 5, sy + sh / 2)
+    })
+    y += sh + 5
+  }
+
+  const addDipsTableWithVerticalRules = (report: DirectorsDailyReport) => {
+    const tTop = y
+    const hdrH = is58 ? 18 : 20
+    const rowH = is58 ? 29 : 33
+    const col1W = Math.round(innerW * 0.31)
+    const col2W = Math.round(innerW * 0.21)
+    const col3W = Math.round(innerW * 0.23)
+    const x1 = left + col1W
+    const x2 = x1 + col2W
+    const x3 = x2 + col3W
+
+    const hdrFz = is58 ? 7.8 : 8.8
+    const rowFz = is58 ? 9.0 : 10.3
+    const subFz = is58 ? 7.5 : 8.4
+
+    cmds.push((ctx) => {
+      ctx.fillStyle = "#f4f4f5"
+      ctx.fillRect(left, tTop, innerW, hdrH)
+      ctx.strokeStyle = "#09090b"
+      ctx.lineWidth = 1.1
+      ctx.beginPath()
+      ctx.moveTo(left, tTop)
+      ctx.lineTo(right, tTop)
+      ctx.moveTo(left, tTop + hdrH)
+      ctx.lineTo(right, tTop + hdrH)
+      ctx.stroke()
+
+      ctx.fillStyle = "#09090b"
+      ctx.font = `700 ${hdrFz}px ${fontMono}`
+      ctx.textBaseline = "middle"
+      const hy = tTop + hdrH / 2
+      ctx.textAlign = "left"
+      ctx.fillText("TANK", left + 3, hy)
+      ctx.textAlign = "right"
+      ctx.fillText("DIP (L)", x2 - 4, hy, col2W - 6)
+      ctx.fillText("COST KES", x3 - 4, hy, col3W - 6)
+      ctx.fillText("SALE KES", right - 3, hy, right - x3 - 6)
+    })
+
+    y = tTop + hdrH
+    report.tanks.forEach((t, idx) => {
+      const ry = y
+      const srcTag = t.dipSource === "manual_override" ? "[EDIT]" : t.dipSource === "physical_dip" ? "[DIP]" : "[BOOK]"
+      cmds.push((ctx) => {
+        ctx.textBaseline = "top"
+        ctx.fillStyle = "#09090b"
+        ctx.textAlign = "left"
+        ctx.font = `700 ${rowFz}px ${fontMono}`
+        ctx.fillText(t.shortCode, left + 3, ry + 4, col1W - 8)
+        const codeW = measureText(ctx, t.shortCode, `700 ${rowFz}px ${fontMono}`)
+        ctx.font = `400 ${subFz - 0.5}px ${fontMono}`
+        ctx.fillText(srcTag, left + 6 + Math.min(codeW, col1W - 28), ry + 5, Math.max(12, col1W - codeW - 10))
+        ctx.fillStyle = "#3f3f46"
+        ctx.font = `400 ${subFz}px ${fontMono}`
+        ctx.fillText(`${t.fuelName} · ${t.fillPct.toFixed(0)}%`, left + 3, ry + (is58 ? 17 : 19), col1W - 6)
+
+        ctx.fillStyle = "#09090b"
+        ctx.textAlign = "right"
+        ctx.font = `700 ${rowFz}px ${fontMono}`
+        ctx.fillText(fmtNum(t.physicalDipLiters, 0, 2), x2 - 4, ry + 6, col2W - 7)
+        ctx.font = `400 ${rowFz}px ${fontMono}`
+        ctx.fillText(t.stockValueCostKes > 0 ? fmtNum(t.stockValueCostKes, 0, 0) : "—", x3 - 4, ry + 6, col3W - 7)
+        ctx.font = `700 ${rowFz}px ${fontMono}`
+        ctx.fillText(fmtNum(t.stockValueSalesKes, 0, 0), right - 3, ry + 6, right - x3 - 7)
+
+        if (idx < report.tanks.length - 1) {
+          ctx.save()
+          ctx.strokeStyle = "#d4d4d8"
+          ctx.lineWidth = 0.8
+          ctx.setLineDash([2.5, 2.5])
+          ctx.beginPath()
+          ctx.moveTo(left, ry + rowH)
+          ctx.lineTo(right, ry + rowH)
+          ctx.stroke()
+          ctx.restore()
+        }
+      })
+      y += rowH
+    })
+
+    const tBottom = y
+    cmds.push((ctx) => {
+      // Crisp thin vertical divider lines separating Tank | DIP (L) | COST KES | SALE KES
+      ctx.strokeStyle = "#71717a"
+      ctx.lineWidth = 0.85
+      ctx.beginPath()
+      ctx.moveTo(x1, tTop)
+      ctx.lineTo(x1, tBottom)
+      ctx.moveTo(x2, tTop)
+      ctx.lineTo(x2, tBottom)
+      ctx.moveTo(x3, tTop)
+      ctx.lineTo(x3, tBottom)
+      ctx.stroke()
+
+      // Solid table bottom border
+      ctx.strokeStyle = "#09090b"
+      ctx.lineWidth = 1.0
+      ctx.beginPath()
+      ctx.moveTo(left, tBottom)
+      ctx.lineTo(right, tBottom)
+      ctx.stroke()
+    })
+    y += 7
+  }
+
+  const addBoxedLines = (lines: Array<{ k: string; v: string; bold?: boolean; dividerAfter?: boolean; large?: boolean }>) => {
+    const boxY = y
+    const fzDefault = is58 ? 9.2 : 10.3
+    const rowH = is58 ? 14 : 16
+    const boxH = lines.length * rowH + 10
+    cmds.push((ctx) => {
+      ctx.fillStyle = "#fafafa"
+      ctx.fillRect(left, boxY, innerW, boxH)
+      ctx.strokeStyle = "#09090b"
+      ctx.lineWidth = 1.4
+      ctx.strokeRect(left, boxY, innerW, boxH)
+
+      let ly = boxY + 6
+      for (const ln of lines) {
+        const fz = ln.large ? fzDefault + 1.0 : fzDefault
+        const font = `${ln.bold ? "700" : "400"} ${fz}px ${fontMono}`
+        ctx.font = font
+        ctx.fillStyle = "#09090b"
+        ctx.textBaseline = "top"
+        ctx.textAlign = "right"
+        ctx.fillText(ln.v, right - 6, ly, innerW * 0.56)
+        ctx.textAlign = "left"
+        ctx.fillText(ln.k, left + 6, ly, innerW * 0.55)
+        if (ln.dividerAfter) {
+          ctx.strokeStyle = "#09090b"
+          ctx.lineWidth = 1.1
+          ctx.beginPath()
+          ctx.moveTo(left + 5, ly + rowH - 2)
+          ctx.lineTo(right - 5, ly + rowH - 2)
+          ctx.stroke()
+        }
+        ly += rowH
+      }
+    })
+    y += boxH + 7
+  }
+
+  const addSignatures = (firstLabel: string, secondLabel: string, footerNote: string) => {
+    y += 8
+    const drawSig = (label: string) => {
+      const sy = y
+      cmds.push((ctx) => {
+        ctx.save()
+        ctx.strokeStyle = "#09090b"
+        ctx.lineWidth = 0.9
+        ctx.setLineDash([3, 2])
+        ctx.beginPath()
+        ctx.moveTo(left, sy)
+        ctx.lineTo(right, sy)
+        ctx.stroke()
+        ctx.restore()
+        ctx.fillStyle = "#09090b"
+        ctx.font = `400 ${is58 ? 8.3 : 9.2}px ${fontMono}`
+        ctx.textAlign = "center"
+        ctx.textBaseline = "top"
+        ctx.fillText(label, outerPad + ticketW / 2, sy + 4, innerW)
+      })
+      y += 28
+    }
+    drawSig(firstLabel)
+    drawSig(secondLabel)
+    addCenterText(footerNote, is58 ? 8.0 : 8.8, false, "#3f3f46")
+  }
+
+  const finalize = (fileName: string): ThermalPngResult => {
+    if (typeof document === "undefined") {
+      return { fileName, dataUrl: "", widthPx: 0, heightPx: 0 }
+    }
+    const ticketH = Math.ceil(y - outerPad + 12)
+    const totalW = ticketW + outerPad * 2
+    const totalH = ticketH + outerPad * 2
+    const scale = 3
+    const canvas = document.createElement("canvas")
+    canvas.width = totalW * scale
+    canvas.height = totalH * scale
+    const ctx = canvas.getContext("2d")
+    if (!ctx) {
+      return { fileName, dataUrl: "", widthPx: 0, heightPx: 0 }
+    }
+    ctx.scale(scale, scale)
+
+    // Crisp outer backdrop so white thermal paper contrasts nicely on WhatsApp Dark Mode
+    ctx.fillStyle = "#e2e8f0"
+    ctx.fillRect(0, 0, totalW, totalH)
+
+    // Soft receipt shadow + crisp white thermal roll + 4px solid black top edge
+    ctx.save()
+    ctx.shadowColor = "rgba(15, 23, 42, 0.18)"
+    ctx.shadowBlur = 12
+    ctx.shadowOffsetY = 4
+    ctx.fillStyle = "#ffffff"
+    ctx.fillRect(outerPad, outerPad, ticketW, ticketH)
+    ctx.restore()
+
+    ctx.fillStyle = "#09090b"
+    ctx.fillRect(outerPad, outerPad, ticketW, 4)
+
+    for (const cmd of cmds) cmd(ctx)
+
+    return {
+      fileName,
+      dataUrl: canvas.toDataURL("image/png"),
+      widthPx: canvas.width,
+      heightPx: canvas.height,
+    }
+  }
+
+  return {
+    is58,
+    addCenterText,
+    addBanner,
+    addKV,
+    addSubText,
+    addDashedRule,
+    addSectionHeader,
+    addDipsTableWithVerticalRules,
+    addBoxedLines,
+    addSignatures,
+    finalize,
+  }
+}
+
+export function renderDirectorsDipsThermalPngDataUrl(
+  report: DirectorsDailyReport,
+  widthMm: 80 | 58 = 80
+): ThermalPngResult {
+  const e = buildThermalPngEngine(widthMm)
+  const slug = report.stationShortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "station"
+  const fileName = `thermal-dips-${widthMm}mm-${slug}-${report.dateFrom}.png`
+  const overallFill =
+    report.totalDipCapacityLiters > 0
+      ? Math.round((report.totalDipLiters / report.totalDipCapacityLiters) * 100)
+      : 0
+
+  e.addCenterText(report.companyName.toUpperCase(), e.is58 ? 11.5 : 13.5, true)
+  e.addCenterText(report.stationLabel, e.is58 ? 8.6 : 9.6, false, "#27272a")
+  if (report.kraPin) e.addCenterText(`PIN: ${report.kraPin}`, e.is58 ? 8.4 : 9.3, true, "#27272a")
+  e.addBanner("UNDERGROUND TANK DIPS", `${report.stationShortName} · ${report.dateDisplay}`)
+  e.addKV("Printed:", report.generatedAtDisplay, e.is58 ? 8.8 : 9.8)
+  e.addSectionHeader("TANK DIPS & VALUATION", `${report.tanks.length} TANKS`)
+  e.addDipsTableWithVerticalRules(report)
+
+  const totLines: Array<{ k: string; v: string; bold?: boolean; dividerAfter?: boolean; large?: boolean }> = [
+    { k: "TOTAL DIPS:", v: `${fmtNum(report.totalDipLiters, 0, 2)} L`, bold: true, dividerAfter: true, large: true },
+    { k: "Capacity / Fill:", v: `${fmtNum(report.totalDipCapacityLiters, 0, 0)} L (${overallFill}%)` },
+  ]
+  if (report.totalDipCostValueKes > 0) {
+    totLines.push({ k: "Stock @ Buying Cost:", v: formatCurrency(report.totalDipCostValueKes) })
+  }
+  totLines.push({ k: "Stock @ Sales Price:", v: formatCurrency(report.totalDipSalesValueKes), bold: true })
+  if (report.totalDipMarginKes > 0) {
+    totLines.push({ k: "Est. Stock Margin:", v: formatCurrency(report.totalDipMarginKes) })
+  }
+  if (report.refillDeliveriesLiters > 0) {
+    totLines.push({ k: "Refills Received:", v: `+${fmtNum(report.refillDeliveriesLiters, 0, 2)} L` })
+  }
+  e.addBoxedLines(totLines)
+  e.addSignatures("Manager Sign / Stamp", "Director Audit Verify", `AlphaPlus ERP · ${report.dateDisplay}`)
+  return e.finalize(fileName)
+}
+
+export function renderDirectorsThermalPngDataUrl(
+  report: DirectorsDailyReport,
+  options?: {
+    widthMm?: 80 | 58
+    includeNozzleDetails?: boolean
+    includeDatewise?: boolean
+    includeShiftwise?: boolean
+  }
+): ThermalPngResult {
+  const widthMm = options?.widthMm || 80
+  const includeNozzles = options?.includeNozzleDetails ?? true
+  const includeDatewise = options?.includeDatewise ?? true
+  const includeShiftwise = options?.includeShiftwise ?? true
+  const e = buildThermalPngEngine(widthMm)
+  const slug = report.stationShortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "station"
+  const fileName = `directors-thermal-${widthMm}mm-${slug}-${report.dateFrom}.png`
+
+  e.addCenterText("DIRECTORS EXECUTIVE AUDIT", e.is58 ? 8.2 : 9.2, true, "#09090b")
+  e.addCenterText(report.companyName.toUpperCase(), e.is58 ? 11.5 : 13.5, true)
+  e.addCenterText(report.stationLabel, e.is58 ? 8.6 : 9.6, false, "#27272a")
+  if (report.kraPin) e.addCenterText(`PIN: ${report.kraPin}`, e.is58 ? 8.4 : 9.3, true, "#27272a")
+  e.addBanner(
+    `DIPS & SALES · ${report.stationShortName}`,
+    `DATE: ${report.dateDisplay} · ${report.shiftWindow.toUpperCase()} SHIFT`
+  )
+  e.addKV("Printed:", report.generatedAtDisplay, e.is58 ? 8.6 : 9.6)
+  e.addKV("Scope:", `${report.dateRows.length} Day(s) · ${report.shiftRows.length} Shift(s)`, e.is58 ? 8.6 : 9.6)
+
+  // 1. Dips Table with Vertical Thin Lines
+  e.addSectionHeader(`1. DIPS FOR ${report.stationShortName}`, `${report.tanks.length} TANKS`)
+  e.addDipsTableWithVerticalRules(report)
+  const dipTotals: Array<{ k: string; v: string; bold?: boolean }> = [
+    { k: "TOTAL TANK DIPS:", v: `${fmtNum(report.totalDipLiters, 0, 2)} L`, bold: true },
+  ]
+  if (report.totalDipCostValueKes > 0) {
+    dipTotals.push({ k: "Stock @ Buying Cost:", v: formatCurrency(report.totalDipCostValueKes) })
+  }
+  dipTotals.push({ k: "Stock @ Sales Price:", v: formatCurrency(report.totalDipSalesValueKes), bold: true })
+  e.addBoxedLines(dipTotals)
+
+  // 2. Meter Sales (Grouped by Tank)
+  e.addSectionHeader("2. METER SALES (BY TANK)", `${report.tankMeters.length} TANKS`)
+  for (const tm of report.tankMeters) {
+    e.addKV(
+      `${tm.tankShortCode} (${tm.pumpCount}P)`,
+      `${fmtNum(tm.meterSoldLiters, 0, 3)}L · ${formatCurrency(tm.salesValueKes)}`,
+      e.is58 ? 9.0 : 10.1,
+      true
+    )
+    for (const p of tm.pumps) {
+      e.addKV(
+        `${p.pumpName}`,
+        `${fmtNum(p.meterSoldLiters, 0, 3)} L`,
+        e.is58 ? 8.2 : 9.2,
+        false,
+        "#3f3f46",
+        8
+      )
+      if (includeNozzles) {
+        const nzParts = p.nozzles
+          .filter((n) => n.soldLiters > 0 || n.openMeter > 0)
+          .map((n) => `N${n.nozzleLetter}:${fmtNum(n.openMeter, 0, 1)}->${fmtNum(n.closeMeter, 0, 1)} (${fmtNum(n.soldLiters, 0, 2)}L)`)
+        for (const nzText of nzParts) {
+          e.addSubText(nzText, e.is58 ? 7.6 : 8.4, "#52525b", 12)
+        }
+      }
+    }
+    e.addDashedRule(2)
+  }
+
+  const fuelBox: Array<{ k: string; v: string; bold?: boolean; dividerAfter?: boolean; large?: boolean }> = []
+  if (report.pmsMeterLiters > 0) {
+    fuelBox.push({ k: "PMS Subtotal:", v: `${fmtNum(report.pmsMeterLiters, 0, 3)} L` })
+  }
+  if (report.agoMeterLiters > 0) {
+    fuelBox.push({ k: "AGO Subtotal:", v: `${fmtNum(report.agoMeterLiters, 0, 3)} L` })
+  }
+  fuelBox.push({
+    k: "TOTAL METER SALES:",
+    v: `${fmtNum(report.totalMeterSalesLiters, 0, 3)} L`,
+    bold: true,
+    dividerAfter: true,
+    large: true,
+  })
+  fuelBox.push({ k: "Fuel Revenue (KES):", v: formatCurrency(report.totalFuelSalesKes), bold: true })
+  if (report.totalFuelCostKes > 0) {
+    fuelBox.push({ k: "Fuel Gross Profit:", v: formatCurrency(report.totalFuelProfitKes), bold: true })
+  }
+  e.addBoxedLines(fuelBox)
+
+  // 3. Datewise Summary
+  if (includeDatewise && report.dateRows.length > 0) {
+    e.addSectionHeader("3. DATEWISE BREAKDOWN", `${report.dateRows.length} DAY(S)`)
+    for (const dr of report.dateRows.slice(0, 10)) {
+      e.addKV(`${dr.dateDisplay} (${dr.dayShiftCount}D/${dr.nightShiftCount}N)`, `${fmtNum(dr.meterLiters, 0, 2)} L`, e.is58 ? 8.8 : 9.8, true)
+      e.addKV("Rev / GP:", `${formatCurrency(dr.totalRevenueKes)}`, e.is58 ? 8.0 : 9.0, false, "#3f3f46", 6)
+    }
+  }
+
+  // 4. Shiftwise Summary
+  if (includeShiftwise && report.shiftRows.length > 0) {
+    e.addSectionHeader("4. SHIFTWISE LOG", `${report.shiftRows.length} SHIFTS`)
+    for (const w of report.shiftWindowSubtotals) {
+      if (w.shiftCount === 0 && report.shiftWindowSubtotals.length > 1) continue
+      e.addKV(
+        `${w.shiftType.toUpperCase()} (${w.shiftCount}sh):`,
+        `${fmtNum(w.meterLiters, 0, 2)}L · ${formatCurrency(w.totalRevenueKes)}`,
+        e.is58 ? 8.6 : 9.6,
+        true
+      )
+    }
+  }
+
+  // 5. LPG & Lubes + Grand Final Financials
+  e.addSectionHeader("5. LPG & LUBRICANTS", "NON-FUEL")
+  e.addKV(`LPG Gas (${report.lpgTotalUnits} cyl):`, `${fmtNum(report.lpgTotalKg, 0, 2)} KG · ${formatCurrency(report.lpgSalesKes)}`, undefined, true)
+  e.addKV(`Lubricants (${report.lubesTotalUnits} pcs):`, `${fmtNum(report.lubesTotalLiters, 0, 2)} L · ${formatCurrency(report.lubesSalesKes)}`, undefined, true)
+
+  e.addSectionHeader("6. GRAND FINAL TOTALS", "KES")
+  const finBox: Array<{ k: string; v: string; bold?: boolean; dividerAfter?: boolean; large?: boolean }> = [
+    { k: "Fuel Sales:", v: formatCurrency(report.totalFuelSalesKes) },
+    { k: "LPG + Lubes:", v: formatCurrency(report.lpgSalesKes + report.lubesSalesKes) },
+    { k: "GRAND TOTAL REVENUE:", v: formatCurrency(report.grandTotalRevenueKes), bold: true, dividerAfter: true, large: true },
+  ]
+  if (report.grandTotalCostKes > 0) {
+    finBox.push({ k: "Cost of Goods:", v: formatCurrency(report.grandTotalCostKes) })
+    finBox.push({ k: `GROSS PROFIT (${report.grossMarginPct}%):`, v: formatCurrency(report.grandTotalGrossProfitKes), bold: true })
+  }
+  e.addBoxedLines(finBox)
+
+  e.addKV("Cash Sales:", formatCurrency(report.cashSalesKes))
+  e.addKV("M-Pesa Till / C2B:", formatCurrency(report.mpesaSalesKes))
+  e.addKV("Credit Invoices:", formatCurrency(report.creditSalesKes))
+  if (report.cardSalesKes > 0) e.addKV("Card / Visa:", formatCurrency(report.cardSalesKes))
+  if (report.expensesKes > 0 || report.cashDropsKes > 0) {
+    e.addKV("OpEx / Office Drops:", `-${formatCurrency(report.expensesKes)} / -${formatCurrency(report.cashDropsKes)}`)
+  }
+  e.addDashedRule(2)
+  e.addKV("NET CASH EXPECTED:", formatCurrency(report.netCashExpectedKes), e.is58 ? 10 : 11, true)
+
+  e.addSignatures("Prepared By (Station Manager)", "Verified By (Managing Director)", `AlphaPlus ERP · ${report.generatedAtDisplay}`)
+  return e.finalize(fileName)
+}
+
+function pngDataUrlToBlob(dataUrl: string): Blob {
+  const parts = dataUrl.split(",")
+  const bin = atob(parts[1] || "")
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new Blob([bytes], { type: "image/png" })
+}
+
+function triggerPngDownload(dataUrl: string, fileName: string) {
+  const a = document.createElement("a")
+  a.href = dataUrl
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+}
+
+export function downloadDirectorsDipsThermalPng(
+  report: DirectorsDailyReport,
+  widthMm: 80 | 58 = 80
+): { fileName: string } {
+  const { dataUrl, fileName } = renderDirectorsDipsThermalPngDataUrl(report, widthMm)
+  if (!dataUrl) throw new Error("Canvas PNG rendering unavailable.")
+  triggerPngDownload(dataUrl, fileName)
+  return { fileName }
+}
+
+export function downloadDirectorsThermalPng(
+  report: DirectorsDailyReport,
+  options?: { widthMm?: 80 | 58; includeNozzleDetails?: boolean; includeDatewise?: boolean; includeShiftwise?: boolean }
+): { fileName: string } {
+  const { dataUrl, fileName } = renderDirectorsThermalPngDataUrl(report, options)
+  if (!dataUrl) throw new Error("Canvas PNG rendering unavailable.")
+  triggerPngDownload(dataUrl, fileName)
+  return { fileName }
+}
+
+async function sharePngForWhatsApp(
+  dataUrl: string,
+  fileName: string
+): Promise<{ status: "shared" | "clipboard" | "downloaded"; fileName: string }> {
+  if (!dataUrl) throw new Error("Unable to generate PNG receipt.")
+  const blob = pngDataUrlToBlob(dataUrl)
+  const file = new File([blob], fileName, { type: "image/png" })
+  const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean }
+
+  if (isMobile && typeof nav.share === "function" && typeof nav.canShare === "function" && nav.canShare({ files: [file] })) {
+    try {
+      await nav.share({ files: [file], title: fileName })
+      return { status: "shared", fileName }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return { status: "shared", fileName }
+      }
+    }
+  }
+
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof ClipboardItem !== "undefined") {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])
+      return { status: "clipboard", fileName }
+    } catch {
+      // Fall through cleanly to PNG download if clipboard permission is blocked
+    }
+  }
+
+  triggerPngDownload(dataUrl, fileName)
+  return { status: "downloaded", fileName }
+}
+
+export async function shareDirectorsDipsThermalPngWhatsApp(
+  report: DirectorsDailyReport,
+  widthMm: 80 | 58 = 80
+): Promise<{ status: "shared" | "clipboard" | "downloaded"; fileName: string }> {
+  const { dataUrl, fileName } = renderDirectorsDipsThermalPngDataUrl(report, widthMm)
+  return sharePngForWhatsApp(dataUrl, fileName)
+}
+
+export async function shareDirectorsThermalPngWhatsApp(
+  report: DirectorsDailyReport,
+  options?: { widthMm?: 80 | 58; includeNozzleDetails?: boolean; includeDatewise?: boolean; includeShiftwise?: boolean }
+): Promise<{ status: "shared" | "clipboard" | "downloaded"; fileName: string }> {
+  const { dataUrl, fileName } = renderDirectorsThermalPngDataUrl(report, options)
+  return sharePngForWhatsApp(dataUrl, fileName)
+}
+
 
