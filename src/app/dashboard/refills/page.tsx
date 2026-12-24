@@ -35,6 +35,9 @@ import {
   CheckCircle2,
   Database,
   GitBranch,
+  HandCoins,
+  CreditCard,
+  Scissors,
 } from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Button } from "@/components/ui/button"
@@ -43,6 +46,26 @@ import { UltraModalShell } from "@/components/ui/ultra-modal-shell"
 import { toast } from "@/components/ui/toast"
 import { formatCurrency, formatExactPrice, formatDateTime, getErrorMessage } from "@/lib/utils"
 import { computeStartShiftBaseline, DipReadingRow, TankSaleRow } from "@/lib/shift-intelligence"
+import {
+  type SupplierRecord,
+  type SupplierInvoiceRecord,
+  type SupplierPaymentRecord,
+  type RefillInputRow,
+  type EnrichedSupplierAccount,
+  type PayableBillItem,
+  type CreateSupplierPaymentInput,
+  fetchSupplierLedgerState,
+  upsertSupplier,
+  splitRefillIntoInvoices,
+  recordSupplierPayments,
+  buildSupplierAccountsLedger,
+} from "@/lib/suppliers-ap"
+import {
+  SupplierFormModal,
+  SplitRefillInvoicesModal,
+  MakeSupplierPaymentModal,
+} from "@/components/suppliers/supplier-modals"
+import { printSupplierPaymentVoucherA4 } from "@/lib/suppliers-ap-export"
 import {
   UndergroundTank,
   loadUndergroundTanks,
@@ -141,6 +164,9 @@ function AddRefillModal({
   pumps,
   fuelTypes,
   tanks,
+  registeredSuppliers = [],
+  supplierAccounts = [],
+  onOpenNewSupplier,
   refillCode,
   getSellingPrice,
   getTankBeforeLiters,
@@ -151,6 +177,9 @@ function AddRefillModal({
   pumps: Pump[]
   fuelTypes: FuelType[]
   tanks: UndergroundTank[]
+  registeredSuppliers?: string[]
+  supplierAccounts?: EnrichedSupplierAccount[]
+  onOpenNewSupplier?: () => void
   refillCode: string
   getSellingPrice: (fuelTypeId: number) => number
   getTankBeforeLiters: (stationId: number, fuelTypeId: number, tank?: UndergroundTank | null) => number
@@ -162,6 +191,7 @@ function AddRefillModal({
   onClose: () => void
 }) {
   const [loading, setLoading] = useState(false)
+  const [manualSupplierMode, setManualSupplierMode] = useState(false)
   const initialStationId = stations[0]?.station_id || 0
   const initialTanks = tanks.filter((t) => t.stationId === initialStationId && t.isActive)
   const [selectedTankId, setSelectedTankId] = useState<number>(initialTanks[0]?.tankId || 0)
@@ -442,14 +472,84 @@ function AddRefillModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Supplier Name</label>
-              <input
-                type="text"
-                value={formData.supplier_name}
-                onChange={(e) => setFormData({ ...formData, supplier_name: e.target.value })}
-                placeholder="e.g., TotalEnergies / Rubis / Vivo"
-                className={inputCls}
-              />
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-600">Supplier Name</label>
+                {onOpenNewSupplier && (
+                  <button
+                    type="button"
+                    onClick={onOpenNewSupplier}
+                    className="text-[11px] font-bold text-blue-600 hover:text-blue-700 hover:underline"
+                  >
+                    + Register Supplier
+                  </button>
+                )}
+              </div>
+              {!manualSupplierMode && registeredSuppliers.length > 0 ? (
+                <div className="space-y-1.5">
+                  <select
+                    value={formData.supplier_name}
+                    onChange={(e) => {
+                      if (e.target.value === "__custom__") {
+                        setManualSupplierMode(true)
+                        setFormData({ ...formData, supplier_name: "" })
+                      } else {
+                        setFormData({ ...formData, supplier_name: e.target.value })
+                      }
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">-- Select Registered Supplier --</option>
+                    {registeredSuppliers.map((supName) => {
+                      const matchedAcc = supplierAccounts.find(
+                        (a) => a.supplier.supplier_name.toLowerCase() === supName.toLowerCase()
+                      )
+                      return (
+                        <option key={supName} value={supName}>
+                          {supName}
+                          {matchedAcc && matchedAcc.outstandingBalance > 0.01
+                            ? ` (Bal: ${formatExactPrice(matchedAcc.outstandingBalance)})`
+                            : ""}
+                        </option>
+                      )
+                    })}
+                    <option value="__custom__">Other / Type New Supplier Name...</option>
+                  </select>
+                  {formData.supplier_name && (() => {
+                    const matched = supplierAccounts.find(
+                      (a) => a.supplier.supplier_name.toLowerCase() === formData.supplier_name.toLowerCase()
+                    )
+                    if (!matched) return null
+                    return (
+                      <p className="text-[10.5px] text-slate-500 flex flex-wrap items-center gap-2">
+                        {matched.supplier.kra_pin && <span>KRA PIN: {matched.supplier.kra_pin}</span>}
+                        <span>Terms: {matched.supplier.payment_terms_days || 14}d</span>
+                        <span className="font-semibold text-blue-700">
+                          Current Bal: {formatExactPrice(matched.outstandingBalance)}
+                        </span>
+                      </p>
+                    )
+                  })()}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <input
+                    type="text"
+                    value={formData.supplier_name}
+                    onChange={(e) => setFormData({ ...formData, supplier_name: e.target.value })}
+                    placeholder="e.g., TotalEnergies / Rubis / Vivo"
+                    className={inputCls}
+                  />
+                  {registeredSuppliers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setManualSupplierMode(false)}
+                      className="text-[10.5px] font-bold text-slate-500 hover:text-blue-600"
+                    >
+                      Back to Suppliers Dropdown ({registeredSuppliers.length})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
@@ -583,10 +683,14 @@ function AddRefillModal({
 
 function ViewRefillModal({
   refill,
+  onPay,
+  onSplit,
   onDelete,
   onClose,
 }: {
   refill: EnrichedRefill
+  onPay?: () => void
+  onSplit?: () => void
   onDelete: () => void
   onClose: () => void
 }) {
@@ -611,6 +715,16 @@ function ViewRefillModal({
           <Button variant="outline" size="sm" onClick={onDelete} className="text-rose-600 border-rose-200 hover:bg-rose-50">
             <Trash2 className="w-3.5 h-3.5" /> Delete Refill
           </Button>
+          {onSplit && (
+            <Button variant="outline" size="sm" onClick={onSplit} className="text-blue-700 border-blue-200 hover:bg-blue-50">
+              <Scissors className="w-3.5 h-3.5 mr-1" /> Split Invoices
+            </Button>
+          )}
+          {onPay && (
+            <Button variant="outline" size="sm" onClick={onPay} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
+              <CreditCard className="w-3.5 h-3.5 mr-1" /> Pay / Cheque
+            </Button>
+          )}
           <div className="ml-auto">
             <Button variant="aurora" size="sm" onClick={onClose}>
               Done
@@ -724,10 +838,14 @@ function ViewRefillModal({
 function UltraRefillCard({
   refill,
   onView,
+  onPay,
+  onSplit,
   onDelete,
 }: {
   refill: EnrichedRefill
   onView: () => void
+  onPay?: () => void
+  onSplit?: () => void
   onDelete: () => void
 }) {
   const fc = refill.fuel_type?.color_code || "#3B82F6"
@@ -822,6 +940,26 @@ function UltraRefillCard({
           </span>
 
           <div className="flex items-center gap-1.5">
+            {onSplit && (
+              <button
+                type="button"
+                onClick={onSplit}
+                className="p-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 transition"
+                title="Split into Invoices"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onPay && (
+              <button
+                type="button"
+                onClick={onPay}
+                className="p-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                title="Pay Supplier / Cheque / WHT"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onView}
@@ -858,6 +996,28 @@ export default function RefillsPage() {
   const [tanks, setTanks] = useState<UndergroundTank[]>([])
   const [salesByFuelStation, setSalesByFuelStation] = useState<Record<string, number>>({})
   const [salesByTank, setSalesByTank] = useState<Record<string, number>>({})
+  const [suppliersList, setSuppliersList] = useState<SupplierRecord[]>([])
+  const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoiceRecord[]>([])
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPaymentRecord[]>([])
+  const [quickSupplierModalOpen, setQuickSupplierModalOpen] = useState(false)
+  const [splitTargetRefill, setSplitTargetRefill] = useState<RefillInputRow | null>(null)
+  const [payModalOpen, setPayModalOpen] = useState(false)
+  const [payInitialSupplier, setPayInitialSupplier] = useState<string | null>(null)
+  const [payInitialBill, setPayInitialBill] = useState<PayableBillItem | null>(null)
+  const [currentUserName, setCurrentUserName] = useState("Finance Manager")
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        const name = parsed?.fullName || parsed?.full_name || parsed?.username
+        if (name) setCurrentUserName(String(name))
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -940,6 +1100,15 @@ export default function RefillsPage() {
       })
       setTanks(loadedTanks.tanks)
 
+      try {
+        const supLedgerState = await fetchSupplierLedgerState()
+        setSuppliersList(supLedgerState.suppliers)
+        setSupplierInvoices(supLedgerState.invoices)
+        setSupplierPayments(supLedgerState.payments)
+      } catch {
+        // non-blocking supplier ledger fallback
+      }
+
       const soldMap: Record<string, number> = {}
       const tankSoldMap: Record<string, number> = {}
       for (const s of salesRes.data || []) {
@@ -1013,6 +1182,78 @@ export default function RefillsPage() {
     } catch (error: unknown) {
       toast.error("Error", getErrorMessage(error, "Failed to delete refill"))
     }
+  }
+
+  const supplierLedger = useMemo(() => {
+    return buildSupplierAccountsLedger({
+      suppliers: suppliersList,
+      invoices: supplierInvoices,
+      payments: supplierPayments,
+      refills: refills as RefillInputRow[],
+      stations: stations.map((s) => ({
+        station_id: s.station_id,
+        station_name: s.station_name,
+        station_code: s.station_code,
+      })),
+    })
+  }, [suppliersList, supplierInvoices, supplierPayments, refills, stations])
+
+  const handleOpenSplitForRefill = (r: Refill) => {
+    setSplitTargetRefill(r as RefillInputRow)
+  }
+
+  const handleOpenPayForRefill = (r: Refill) => {
+    const matchedBill =
+      supplierLedger.allBills.find((b) => b.refillId === r.refill_id && b.remainingBalance > 0.01) ||
+      supplierLedger.allBills.find((b) => b.refillId === r.refill_id) ||
+      null
+    setPayInitialSupplier(r.supplier_name || matchedBill?.supplierName || null)
+    setPayInitialBill(matchedBill)
+    setPayModalOpen(true)
+  }
+
+  const handleSaveQuickSupplier = async (
+    data: Omit<SupplierRecord, "supplier_id" | "created_at" | "supplier_code"> & {
+      supplier_id?: number
+      supplier_code?: string
+    }
+  ) => {
+    await upsertSupplier(data)
+    toast.success("Supplier Registered", `${data.supplier_name} is now available in your Suppliers dropdown.`)
+    setQuickSupplierModalOpen(false)
+    await fetchData(true)
+  }
+
+  const handleSaveSplitInvoices = async (params: {
+    refill: RefillInputRow
+    supplierId: number | null
+    supplierName: string
+    invoiceDate: string
+    lines: Parameters<typeof splitRefillIntoInvoices>[0]["lines"]
+    replaceExistingForRefill: boolean
+  }) => {
+    const res = await splitRefillIntoInvoices(params)
+    toast.success(
+      "Refill Split into Invoices",
+      `${res.created.length} invoice tranche(s) created for ${params.refill.refill_code}.`
+    )
+    setSplitTargetRefill(null)
+    await fetchData(true)
+  }
+
+  const handleSaveSupplierPayments = async (inputs: CreateSupplierPaymentInput[], printVoucher: boolean) => {
+    const res = await recordSupplierPayments(inputs)
+    toast.success(
+      `${res.created.length} Payment Tranche(s) Recorded`,
+      `Settled ${formatExactPrice(res.created.reduce((s, p) => s + p.gross_settled, 0))} for ${inputs[0]?.supplierName}.`
+    )
+    setPayModalOpen(false)
+    setPayInitialBill(null)
+    if (printVoucher && res.created[0]) {
+      printSupplierPaymentVoucherA4(res.created[0])
+    }
+    await fetchData(true)
+    return res.created
   }
 
   const getSellingPrice = useCallback(
@@ -1306,6 +1547,18 @@ export default function RefillsPage() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="hidden lg:flex items-center gap-1.5 mr-1">
                 <Link
+                  href="/dashboard/suppliers"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/90 text-xs font-semibold transition"
+                >
+                  <Building2 className="w-3.5 h-3.5" /> Suppliers
+                </Link>
+                <Link
+                  href="/dashboard/supplier-payments"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/90 text-xs font-semibold transition"
+                >
+                  <HandCoins className="w-3.5 h-3.5" /> Pay Suppliers
+                </Link>
+                <Link
                   href="/dashboard/tanks"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/90 text-xs font-semibold transition"
                 >
@@ -1550,6 +1803,8 @@ export default function RefillsPage() {
                     key={r.refill_id}
                     refill={r}
                     onView={() => setInspectRefill(r)}
+                    onSplit={() => handleOpenSplitForRefill(r)}
+                    onPay={() => handleOpenPayForRefill(r)}
                     onDelete={() => handleDeleteRefill(r)}
                   />
                 ))}
@@ -1731,6 +1986,22 @@ export default function RefillsPage() {
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
+                                onClick={() => handleOpenSplitForRefill(r)}
+                                className="p-1.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 transition"
+                                title="Split into Invoices"
+                              >
+                                <Scissors className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPayForRefill(r)}
+                                className="p-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                                title="Pay Supplier / Cheque / WHT"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setInspectRefill(r)}
                                 className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
                                 title="Inspect"
@@ -1811,6 +2082,9 @@ export default function RefillsPage() {
           pumps={pumps}
           fuelTypes={fuelTypes}
           tanks={tanks}
+          registeredSuppliers={supplierLedger.dropdownSupplierNames}
+          supplierAccounts={supplierLedger.accounts}
+          onOpenNewSupplier={() => setQuickSupplierModalOpen(true)}
           refillCode={nextRefillCode}
           getSellingPrice={getSellingPrice}
           getTankBeforeLiters={getTankBeforeLiters}
@@ -1823,10 +2097,55 @@ export default function RefillsPage() {
       {inspectRefill && (
         <ViewRefillModal
           refill={inspectRefill}
+          onSplit={() => {
+            const rf = inspectRefill
+            setInspectRefill(null)
+            handleOpenSplitForRefill(rf)
+          }}
+          onPay={() => {
+            const rf = inspectRefill
+            setInspectRefill(null)
+            handleOpenPayForRefill(rf)
+          }}
           onDelete={() => handleDeleteRefill(inspectRefill)}
           onClose={() => setInspectRefill(null)}
         />
       )}
+
+      {/* Quick Register Supplier Modal */}
+      <SupplierFormModal
+        open={quickSupplierModalOpen}
+        onSave={handleSaveQuickSupplier}
+        onClose={() => setQuickSupplierModalOpen(false)}
+      />
+
+      {/* Split Large Refill into Multiple Invoices Modal */}
+      <SplitRefillInvoicesModal
+        open={Boolean(splitTargetRefill)}
+        refill={splitTargetRefill}
+        existingSplitCount={
+          splitTargetRefill
+            ? supplierInvoices.filter((i) => i.refill_id === splitTargetRefill.refill_id && i.status !== "void").length
+            : 0
+        }
+        onSave={handleSaveSplitInvoices}
+        onClose={() => setSplitTargetRefill(null)}
+      />
+
+      {/* Pay Supplier / Cheque / KRA WHT Modal */}
+      <MakeSupplierPaymentModal
+        open={payModalOpen}
+        accounts={supplierLedger.accounts}
+        allBills={supplierLedger.allBills}
+        initialSupplierName={payInitialSupplier}
+        initialBill={payInitialBill}
+        paidByName={currentUserName}
+        onSavePayments={handleSaveSupplierPayments}
+        onClose={() => {
+          setPayModalOpen(false)
+          setPayInitialBill(null)
+        }}
+      />
     </DashboardLayout>
   )
 }
