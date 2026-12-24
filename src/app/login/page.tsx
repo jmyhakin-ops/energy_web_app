@@ -52,6 +52,15 @@ import {
 const OTP_LENGTH = 6
 const REMEMBER_USERNAME_KEY = "alpha_remember_username"
 
+function getSafeReturnPath(raw: string | null): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith("/dashboard") || trimmed.startsWith("//") || trimmed.includes(":")) {
+    return null
+  }
+  return trimmed
+}
+
 type ModuleId = "fuel" | "lubes" | "gases" | "finance"
 type RoleHintId = "Admin" | "Manager" | "Supervisor"
 
@@ -238,9 +247,14 @@ export default function LoginPage() {
   const [dbSchema, setDbSchema] = useState("public")
   const [showSchemaModal, setShowSchemaModal] = useState(false)
   const [schemaDraft, setSchemaDraft] = useState("public")
+  const [returnToPath, setReturnToPath] = useState<string | null>(null)
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    const safeNext = getSafeReturnPath(params.get("next"))
+    if (safeNext) {
+      setReturnToPath(safeNext)
+    }
     const urlSchema = params.get("db") || params.get("schema")
     if (urlSchema && urlSchema.trim()) {
       const cleanUrlSchema = sanitizeDbSchema(urlSchema)
@@ -449,11 +463,12 @@ export default function LoginPage() {
       setActiveDbSchema(resolvedSchema)
 
       toast.success("Login Successful", `Welcome, ${result.user?.fullName || result.user?.username}`)
+      const targetPath = returnToPath || "/dashboard"
       if (switchedTenant) {
         // Clean full load so Supabase client targets the auto-routed customer schema immediately
-        window.location.href = "/dashboard"
+        window.location.href = targetPath
       } else {
-        router.push("/dashboard")
+        router.push(targetPath)
       }
     } catch {
       const msg = "Unable to connect to server. Please try again."
@@ -471,7 +486,7 @@ export default function LoginPage() {
       const result = await verifyOtp(userPhone, otp)
       if (result.success) {
         toast.success("Login Successful!", "Welcome to AlphaPlus Fuel Station POS")
-        router.push("/dashboard")
+        router.push(returnToPath || "/dashboard")
       } else {
         toast.error(result.error || "Invalid OTP", "Please try again")
         setOtp("")
@@ -887,6 +902,12 @@ export default function LoginPage() {
                     <p className="text-xs text-[#475569] font-medium -mt-1">
                       Sign in to continue to <strong className="text-[#0A224E]">AlphaPlus Fuel Station POS</strong>
                     </p>
+                    {returnToPath && (
+                      <div className="px-3 py-1.5 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-[11px] font-bold text-[#1D4ED8] flex items-center gap-1.5">
+                        <RefreshCw className="w-3 h-3 shrink-0" />
+                        <span className="truncate">Will automatically resume: {returnToPath}</span>
+                      </div>
+                    )}
 
                     {/* Role Workspace Selector Pills */}
                     <div className="grid grid-cols-3 gap-1.5 bg-[#F3F8FF] p-1 rounded-xl border border-[#DBEAFE]">

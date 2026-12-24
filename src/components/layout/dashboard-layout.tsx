@@ -49,10 +49,12 @@ import {
   Landmark,
   Coins,
   UserMinus,
+  Lock,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { canAccessSettings } from "@/lib/permissions"
+import { triggerAppLockScreen } from "@/components/SessionTimeout"
 import { PosBottomTaskbar } from "./pos-bottom-taskbar"
 import { AlphaEnergyBrandIcon } from "@/components/ui/alpha-energy-icon"
 
@@ -154,6 +156,7 @@ const MENU_GROUPS: NavGroup[] = [
     items: [
       { label: "Users", icon: UserCog, href: "/dashboard/users", keywords: "accounts login passwords" },
       { label: "Roles", icon: Shield, href: "/dashboard/roles", keywords: "permissions access control" },
+      { label: "Database Backup", icon: Database, href: "/dashboard/backup", keywords: "backup compress zip gz sql archive restore" },
       { label: "Settings", icon: Settings, href: "/dashboard/settings", keywords: "configuration" },
     ],
   },
@@ -208,6 +211,16 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
   // Hydrate user profile and persisted sidebar preference
   useEffect(() => {
+    const getLoginRedirectUrl = () => {
+      try {
+        const full = `${window.location.pathname}${window.location.search || ""}`
+        if (full.startsWith("/dashboard")) {
+          return `/login?next=${encodeURIComponent(full)}`
+        }
+      } catch {}
+      return "/login"
+    }
+
     const hydrateTimer = setTimeout(() => {
       try {
         if (localStorage.getItem("energy_sidebar_collapsed") === "1") {
@@ -221,11 +234,11 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           }
           setUser(parsed)
         } else {
-          router.replace("/login")
+          router.replace(getLoginRedirectUrl())
         }
       } catch (e) {
         console.error("Failed to load user/sidebar state:", e)
-        router.replace("/login")
+        router.replace(getLoginRedirectUrl())
       }
     }, 0)
 
@@ -237,7 +250,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
             localStorage.removeItem("currentUser")
             localStorage.removeItem("user_session")
           } catch {}
-          router.replace("/login")
+          router.replace(getLoginRedirectUrl())
           return
         }
         if (res.ok) {
@@ -311,7 +324,9 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
             localStorage.removeItem("user_session")
           } catch {}
           toast.error("Access Locked", "Your account was locked by a Manager/Admin.")
-          router.push("/login")
+          const full =
+            typeof window !== "undefined" ? `${window.location.pathname}${window.location.search || ""}` : pathname
+          router.push(full.startsWith("/dashboard") ? `/login?next=${encodeURIComponent(full)}` : "/login")
         }
       } catch {}
     }
@@ -389,6 +404,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     try {
       localStorage.removeItem("currentUser")
       localStorage.removeItem("user_session")
+      localStorage.removeItem("alpha_last_dashboard_path")
     } catch {}
     toast.success("Signed out", "See you next time!")
     router.push("/login")
@@ -797,6 +813,16 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                   </span>
                 </Link>
 
+                {/* Quick Screen Lock (Preserves Open Page & Work) */}
+                <button
+                  type="button"
+                  onClick={() => triggerAppLockScreen()}
+                  className="w-9 h-9 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-600 hover:text-amber-600 flex items-center justify-center shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:scale-105 transition-all"
+                  title="Lock Screen (Keeps Current Page Open)"
+                >
+                  <Lock size={15} strokeWidth={2.2} />
+                </button>
+
                 {/* Settings Button — Developer / Super Admin ONLY */}
                 {canOpenSettings && (
                   <Link
@@ -948,6 +974,13 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                           <Key size={14} /> Users &amp; Passwords
                         </Link>
                         <Link
+                          href="/dashboard/backup"
+                          onClick={() => setShowUserMenu(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-blue-50 hover:text-blue-700 text-xs font-semibold"
+                        >
+                          <Database size={14} /> Database Backup (.ZIP)
+                        </Link>
+                        <Link
                           href="/dashboard/roles"
                           onClick={() => setShowUserMenu(false)}
                           className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold"
@@ -955,6 +988,16 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
                           <Shield size={14} /> Roles &amp; Permissions
                         </Link>
                         <hr className="my-1 border-slate-100" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUserMenu(false)
+                            triggerAppLockScreen()
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-amber-700 hover:bg-amber-50 text-xs font-bold"
+                        >
+                          <Lock size={14} /> Lock Screen (Keep Page)
+                        </button>
                         <button
                           onClick={handleLogout}
                           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-red-600 hover:bg-red-50 text-xs font-bold"
