@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
-  AlertTriangle,
   Building2,
   CheckCircle2,
   Copy,
@@ -11,7 +10,6 @@ import {
   FileCheck2,
   FileSpreadsheet,
   FileText,
-  HandCoins,
   Landmark,
   Layers,
   Plus,
@@ -20,10 +18,9 @@ import {
   Scissors,
   Search,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Truck,
-  XCircle,
+  X,
 } from "lucide-react"
 import {
   BarChart,
@@ -40,7 +37,7 @@ import { Button } from "@/components/ui/button"
 import { UltraHeroCard } from "@/components/ui/ultra-hero-card"
 import { UltraPagination } from "@/components/ui/ultra-pagination"
 import { toast } from "@/components/ui/toast"
-import { formatExactPrice, formatDate, getErrorMessage } from "@/lib/utils"
+import { formatCurrency, formatExactPrice, formatDate, getErrorMessage } from "@/lib/utils"
 import { supabase, isSupabaseConfigured, getActiveDbSchema } from "@/lib/supabase"
 import {
   type SupplierRecord,
@@ -76,21 +73,28 @@ import {
   RemitWhtModal,
   SupplierStatementModal,
 } from "@/components/suppliers/supplier-modals"
+import {
+  ChequeVault3DIcon,
+  KraTaxShield3DIcon,
+  SplitInvoice3DIcon,
+  SupplierTower3DIcon,
+  AlphaPlusWaveSvg,
+} from "@/components/suppliers/supplier-icons"
 
-const BILL_STATUS_STYLE: Record<PayableBillItem["status"], { label: string; cls: string }> = {
-  paid: { label: "Paid", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  part_paid: { label: "Part Paid", cls: "bg-amber-50 text-amber-700 border-amber-200" },
-  wht_only_left: { label: "WHT Only Left", cls: "bg-purple-50 text-purple-700 border-purple-200" },
-  unpaid: { label: "Unpaid", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+const BILL_STATUS_STYLE: Record<PayableBillItem["status"], { label: string; dot: string; cls: string }> = {
+  paid: { label: "Paid", dot: "bg-emerald-500", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  part_paid: { label: "Part Paid", dot: "bg-amber-500", cls: "bg-amber-50 text-amber-800 border-amber-200" },
+  wht_only_left: { label: "WHT Only Left", dot: "bg-purple-500", cls: "bg-purple-50 text-purple-800 border-purple-200" },
+  unpaid: { label: "Unpaid", dot: "bg-rose-500", cls: "bg-rose-50 text-rose-700 border-rose-200" },
 }
 
-const CHEQUE_STATUS_STYLE: Record<ChequeStatusType, { label: string; cls: string }> = {
-  cleared: { label: "Cleared", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  presented: { label: "Presented", cls: "bg-blue-50 text-blue-700 border-blue-200" },
-  issued: { label: "Issued", cls: "bg-amber-50 text-amber-800 border-amber-200" },
-  pdc: { label: "PDC (Post-Dated)", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
-  bounced: { label: "Bounced", cls: "bg-rose-50 text-rose-700 border-rose-200" },
-  na: { label: "Settled", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+const CHEQUE_STATUS_STYLE: Record<ChequeStatusType, { label: string; dot: string; cls: string }> = {
+  cleared: { label: "Cleared", dot: "bg-emerald-500", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  presented: { label: "Presented", dot: "bg-blue-500", cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  issued: { label: "Issued", dot: "bg-amber-500", cls: "bg-amber-50 text-amber-800 border-amber-200" },
+  pdc: { label: "PDC (Post-Dated)", dot: "bg-indigo-500", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  bounced: { label: "Bounced", dot: "bg-rose-500", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+  na: { label: "Settled", dot: "bg-emerald-500", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
 }
 
 export default function SupplierPaymentsPage() {
@@ -102,6 +106,7 @@ export default function SupplierPaymentsPage() {
   const [refills, setRefills] = useState<RefillInputRow[]>([])
   const [stations, setStations] = useState<Array<{ station_id: number; station_name: string; station_code?: string }>>([])
   const [currentUserName, setCurrentUserName] = useState("Finance Manager")
+  const [activeSchema, setActiveSchema] = useState("public")
 
   // Filters & Tabs
   const [activeTab, setActiveTab] = useState<"bills" | "cheques" | "wht" | "accounts">("bills")
@@ -125,6 +130,7 @@ export default function SupplierPaymentsPage() {
   const [statementAccount, setStatementAccount] = useState<EnrichedSupplierAccount | null>(null)
 
   useEffect(() => {
+    setActiveSchema(getActiveDbSchema() || "public")
     try {
       const raw = localStorage.getItem("currentUser") || localStorage.getItem("user_session")
       if (raw) {
@@ -194,7 +200,6 @@ export default function SupplierPaymentsPage() {
     return m
   }, [ledger.accounts])
 
-  // KPI metrics
   const kpis = useMemo(() => {
     const totalBilled = roundMoney(ledger.allBills.reduce((s, b) => s + b.grossAmount, 0))
     const totalRemaining = roundMoney(ledger.accounts.reduce((s, a) => s + Math.max(0, a.outstandingBalance), 0))
@@ -230,7 +235,6 @@ export default function SupplierPaymentsPage() {
     }
   }, [ledger, payments])
 
-  // Daily payment trend chart (last 10 distinct payment dates)
   const outflowChart = useMemo(() => {
     const byDate = new Map<string, { date: string; Paid: number; WHT: number; PendingCheque: number }>()
     for (const p of payments) {
@@ -250,7 +254,6 @@ export default function SupplierPaymentsPage() {
       .slice(-10)
   }, [payments])
 
-  // Filtered tabs data
   const filteredBills = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return ledger.allBills.filter((b) => {
@@ -389,7 +392,7 @@ export default function SupplierPaymentsPage() {
     const res = await splitRefillIntoInvoices(params)
     toast.success(
       "Purchase Broken Into Separate Invoices",
-      `${res.created.length} invoices saved for ${params.refill.refill_code}. Pay each invoice independently across dates/cheques.`
+      `${res.created.length} invoices saved for ${params.refill.refill_code}.`
     )
     setSplitTargetRefill(null)
     await fetchAll()
@@ -404,7 +407,11 @@ export default function SupplierPaymentsPage() {
 
   const handleChequeTransition = async (payment: SupplierPaymentRecord, nextStatus: ChequeStatusType) => {
     if (nextStatus === "bounced") {
-      if (!confirm(`Mark Cheque #${payment.cheque_number || payment.payment_code} as BOUNCED? This restores ${formatExactPrice(payment.gross_settled)} back to ${payment.supplier_name}'s payable balance.`)) {
+      if (
+        !confirm(
+          `Mark Cheque #${payment.cheque_number || payment.payment_code} as BOUNCED? This restores ${formatExactPrice(payment.gross_settled)} to ${payment.supplier_name}'s payable balance.`
+        )
+      ) {
         return
       }
     }
@@ -417,7 +424,7 @@ export default function SupplierPaymentsPage() {
       toast.success(
         `Cheque Marked ${nextStatus.toUpperCase()}`,
         nextStatus === "bounced"
-          ? `Supplier balance automatically restored by ${formatExactPrice(payment.gross_settled)}.`
+          ? `Supplier balance restored by ${formatExactPrice(payment.gross_settled)}.`
           : `Voucher ${payment.payment_code} updated.`
       )
       await fetchAll()
@@ -443,7 +450,7 @@ export default function SupplierPaymentsPage() {
       toast.error("Cannot delete paid invoice", "Delete its linked payments first before removing this split invoice.")
       return
     }
-    if (!confirm(`Delete invoice ${bill.invoiceNo}? If this was a split from a refill and no splits remain, the original refill bill will reappear.`)) return
+    if (!confirm(`Delete invoice ${bill.invoiceNo}?`)) return
     try {
       await deleteSupplierInvoice(bill.invoiceId)
       toast.success("Invoice Removed", bill.invoiceNo)
@@ -477,152 +484,355 @@ export default function SupplierPaymentsPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-5 pb-10">
-        {/* Executive Pearl Command Header */}
-        <div className="rounded-[24px] border border-white bg-white/95 backdrop-blur-xl shadow-[0_6px_28px_rgba(15,40,90,0.07)] p-5 md:p-6 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#071b45] via-[#1d4ed8] to-[#059669] text-white flex items-center justify-center shadow-lg shrink-0">
-              <HandCoins className="w-6 h-6" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 mb-1">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-black uppercase tracking-wider">
-                  <Sparkles className="w-3 h-3 text-emerald-600" /> Split Purchases, Multi-Cheques &amp; KRA WHT
-                </span>
-                {usingNativeTables ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
-                    <ShieldCheck className="w-3 h-3" /> Native SQL Tables Active
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleCopySql}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold transition"
-                  >
-                    <Copy className="w-3 h-3" /> Cloud Synced · Copy SQL Setup
-                  </button>
-                )}
+      <div
+        className="min-h-screen -m-4 sm:-m-6 p-4 sm:p-6 pb-12"
+        style={{
+          background: "linear-gradient(180deg, #FFFFFF 0%, #F3F8FF 52%, #EAF3FE 100%)",
+        }}
+      >
+      <div className="space-y-4 sm:space-y-5">
+        {/* 1. EXACT ALPHAPLUS CANOPY HERO CARD MATCHING SETTINGS PAGE */}
+        <div className="relative rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_14px_36px_rgba(10,61,145,0.10)] overflow-hidden no-print">
+          <div className="relative z-10 px-4 sm:px-6 pt-4 pb-3 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="relative w-14 h-14 shrink-0 rounded-full border-[3px] border-[#2563EB] bg-white shadow-md flex items-center justify-center p-1.5">
+                <img
+                  src="/images/ic-nozzle-gold.png"
+                  alt="AlphaPlus Fuel Nozzle"
+                  className="w-full h-full object-contain"
+                />
               </div>
-              <h1 className="text-xl md:text-2xl font-black text-slate-900 tracking-tight truncate">
-                Supplier Payments, Cheque Register &amp; Withholding Tax
-              </h1>
-              <p className="text-xs md:text-sm text-slate-600 mt-0.5">
-                Break huge fuel loads (e.g. KES 5,269,933.30) into separate invoices, issue single or split PDC cheques across dates &amp; track KRA 2%/3%/5% WHT/WH-VAT.
-              </p>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-lg sm:text-xl font-black italic tracking-tight text-[#0A224E]">
+                    Alpha<span className="text-[#2563EB]">Plus</span> Supplier Payments
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[#86EFAC] bg-[#ECFDF5] text-[10.5px] font-extrabold text-[#15803D]">
+                    <span className="w-2 h-2 rounded-full bg-[#22C55E] animate-pulse" />
+                    ONLINE • SCHEMA: {activeSchema.toUpperCase()}
+                  </span>
+                  {usingNativeTables ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-[#93C5FD] bg-[#EFF6FF] text-[10.5px] font-extrabold text-[#1D4ED8]">
+                      <ShieldCheck className="w-3 h-3" /> NATIVE SQL
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleCopySql}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10.5px] font-extrabold transition"
+                    >
+                      <Copy className="w-3 h-3" /> Copy SQL
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 font-medium">
+                  Break large fuel purchases into split invoices, pay via multi-PDC cheques, and track KRA WHT / WH-VAT settlements.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDirectInvoiceOpen(true)}
+                className="px-3.5 py-2 rounded-full bg-[#F8FBFF] hover:bg-[#EFF6FF] text-[#0A224E] border border-[#BFDBFE] text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#1D4ED8]" /> Add Bill
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenPayModal()}
+                className="px-4 py-2 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md hover:opacity-95"
+              >
+                <CreditCard className="w-3.5 h-3.5 text-emerald-300" /> + Pay / Cheque / WHT
+              </button>
+              <img
+                src="/images/alphaplus-canopy.png"
+                alt="AlphaPlus Station Canopy"
+                className="hidden sm:block h-20 w-auto object-contain rounded-xl drop-shadow-sm"
+              />
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Link
-              href="/dashboard/suppliers"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold transition"
-            >
-              <Building2 className="w-4 h-4" /> Suppliers Master
-            </Link>
-            <Link
-              href="/dashboard/refills"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold transition"
-            >
-              <Truck className="w-4 h-4" /> Refills
-            </Link>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => exportChequesAndPaymentsCsv(filteredPayments)}
-              className="rounded-xl text-xs font-bold"
-            >
-              <FileSpreadsheet className="w-4 h-4 mr-1.5 text-emerald-600" /> Cheques CSV
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={fetchAll}
-              disabled={loading}
-              className="rounded-xl text-xs font-bold"
-            >
-              <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDirectInvoiceOpen(true)}
-              className="rounded-xl text-xs font-bold border-blue-200 text-blue-700 hover:bg-blue-50"
-            >
-              <Plus className="w-4 h-4 mr-1" /> Add Bill
-            </Button>
-            <Button
-              type="button"
-              onClick={() => handleOpenPayModal()}
-              className="rounded-xl text-xs font-black bg-gradient-to-r from-[#071b45] via-[#1d4ed8] to-[#059669] hover:opacity-95 text-white shadow-md"
-            >
-              <CreditCard className="w-4 h-4 mr-1.5" /> + Pay / Cheque / WHT
-            </Button>
+          {/* AlphaPlus Executive Tab Deck inside Hero */}
+          <div className="relative z-10 px-4 sm:px-6 pb-3">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              {[
+                {
+                  id: "bills" as const,
+                  label: `Bills & Split Invoices (${filteredBills.length})`,
+                  sub: `${ledger.allBills.filter((b) => b.remainingBalance > 0.01).length} Open · Break loads`,
+                  icon: <FileText className="w-4 h-4" />,
+                },
+                {
+                  id: "cheques" as const,
+                  label: `Cheques & Vouchers (${filteredPayments.length})`,
+                  sub: `${kpis.pendingChequesCount} PDC/Pending clearing`,
+                  icon: <Landmark className="w-4 h-4" />,
+                },
+                {
+                  id: "wht" as const,
+                  label: `KRA Withholding Tax (${filteredWhtRows.length})`,
+                  sub: `Pending iTax: ${formatCurrency(kpis.whtPending)}`,
+                  icon: <FileCheck2 className="w-4 h-4" />,
+                },
+                {
+                  id: "accounts" as const,
+                  label: `Supplier Balances (${filteredAccounts.length})`,
+                  sub: `Total Due: ${formatCurrency(kpis.totalRemaining)}`,
+                  icon: <Building2 className="w-4 h-4" />,
+                },
+              ].map((t) => {
+                const active = activeTab === t.id
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setActiveTab(t.id)}
+                    className={`relative px-3 py-2.5 rounded-2xl border text-left transition flex items-center gap-2.5 overflow-hidden ${
+                      active
+                        ? "bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#1D4ED8] text-white border-[#1D4ED8] shadow-md"
+                        : "bg-[#F8FBFF] text-[#0A224E] border-[#BFDBFE] hover:border-[#2563EB]"
+                    }`}
+                  >
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        active ? "bg-white/15 text-emerald-300" : "bg-[#DBEAFE] text-[#1D4ED8]"
+                      }`}
+                    >
+                      {t.icon}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black truncate">{t.label}</p>
+                      <p className={`text-[10px] truncate ${active ? "text-sky-200" : "text-slate-500"}`}>{t.sub}</p>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Quick Links, Exports & Filters Strip */}
+          <div className="relative z-10 px-4 sm:px-6 pb-5 pt-2.5 border-t border-blue-50 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Link
+                href="/dashboard/suppliers"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] border border-[#BFDBFE] text-xs font-extrabold transition"
+              >
+                <Building2 className="w-3.5 h-3.5" /> Suppliers Master
+              </Link>
+              <Link
+                href="/dashboard/refills"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F8FBFF] hover:bg-[#EFF6FF] text-[#0A224E] border border-[#BFDBFE] text-xs font-extrabold transition"
+              >
+                <Truck className="w-3.5 h-3.5 text-[#1D4ED8]" /> Tanker Refills
+              </Link>
+              <button
+                type="button"
+                onClick={() => exportChequesAndPaymentsCsv(filteredPayments)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#ECFDF5] hover:bg-emerald-100 text-[#15803D] border border-[#86EFAC] text-xs font-extrabold transition"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Cheques CSV
+              </button>
+              <button
+                type="button"
+                onClick={fetchAll}
+                disabled={loading}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#F8FBFF] hover:bg-[#EFF6FF] text-[#0A224E] border border-[#BFDBFE] text-xs font-bold transition"
+                title="Refresh"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#2563EB] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search invoice, cheque #, PRN..."
+                  className="pl-8 pr-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-semibold text-[#0A224E] placeholder-slate-400 focus:bg-white focus:border-[#2563EB] outline-none w-52 sm:w-56"
+                />
+              </div>
+
+              <select
+                value={supplierFilter}
+                onChange={(e) => setSupplierFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E] outline-none max-w-[175px]"
+              >
+                <option value="all">All Suppliers</option>
+                {ledger.dropdownSupplierNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
+              {activeTab === "bills" && (
+                <>
+                  <select
+                    value={stationFilter}
+                    onChange={(e) => setStationFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
+                    className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E] outline-none"
+                  >
+                    <option value="all">All Stations</option>
+                    {stations.map((st) => (
+                      <option key={st.station_id} value={st.station_id}>
+                        {st.station_name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={billStatusFilter}
+                    onChange={(e) => setBillStatusFilter(e.target.value as typeof billStatusFilter)}
+                    className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E] outline-none"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="unpaid">Unpaid</option>
+                    <option value="part_paid">Part Paid</option>
+                    <option value="wht_only_left">WHT Only Left</option>
+                    <option value="paid">Paid</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => exportPayableBillsCsv(filteredBills)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#ECFDF5] hover:bg-emerald-100 text-[#15803D] border border-[#86EFAC] text-xs font-bold"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" /> Bills CSV
+                  </button>
+                </>
+              )}
+
+              {activeTab === "cheques" && (
+                <>
+                  <select
+                    value={methodFilter}
+                    onChange={(e) => setMethodFilter(e.target.value as typeof methodFilter)}
+                    className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E] outline-none"
+                  >
+                    <option value="all">All Methods</option>
+                    <option value="cheque">Cheque</option>
+                    <option value="eft">Bank / EFT</option>
+                    <option value="mpesa">M-Pesa Paybill</option>
+                    <option value="cash">Cash</option>
+                    <option value="wht_only">WHT Cert Only</option>
+                  </select>
+                  <select
+                    value={chequeStatusFilter}
+                    onChange={(e) => setChequeStatusFilter(e.target.value as typeof chequeStatusFilter)}
+                    className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E] outline-none"
+                  >
+                    <option value="all">All Cheque Statuses</option>
+                    <option value="pdc">PDC (Post-Dated)</option>
+                    <option value="issued">Issued</option>
+                    <option value="presented">Presented</option>
+                    <option value="cleared">Cleared</option>
+                    <option value="bounced">Bounced</option>
+                  </select>
+                </>
+              )}
+
+              {activeTab === "wht" && (
+                <select
+                  value={whtStatusFilter}
+                  onChange={(e) => setWhtStatusFilter(e.target.value as typeof whtStatusFilter)}
+                  className="px-3 py-1.5 rounded-full border border-[#BFDBFE] bg-[#F8FBFF] text-xs font-bold text-[#0A224E] outline-none"
+                >
+                  <option value="all">All WHT Entries</option>
+                  <option value="withheld">Withheld (Pending iTax)</option>
+                  <option value="remitted_kra">Remitted to KRA</option>
+                </select>
+              )}
+
+              {(searchQuery || supplierFilter !== "all" || billStatusFilter !== "all") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("")
+                    setSupplierFilter("all")
+                    setBillStatusFilter("all")
+                    setMethodFilter("all")
+                    setChequeStatusFilter("all")
+                    setWhtStatusFilter("all")
+                  }}
+                  className="px-2.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1"
+                >
+                  <X className="w-3 h-3" /> Reset
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="absolute inset-x-0 bottom-0">
+            <AlphaPlusWaveSvg heightClass="h-3.5" gradId="paymentsHeroWave" />
           </div>
         </div>
 
-        {/* 4 UltraHero KPI Cards */}
+        {/* 2. 4x ULTRA HERO KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
           <UltraHeroCard
             variant="blue"
-            icon={<Layers className="w-4 h-4" />}
+            icon={<SplitInvoice3DIcon className="w-5 h-5" />}
             label="Payables Billed vs Open Balance"
-            value={formatExactPrice(kpis.totalRemaining)}
-            badge={`${ledger.allBills.filter((b) => b.remainingBalance > 0.01).length} Unpaid`}
-            sublabel={`Total Billed: ${formatExactPrice(kpis.totalBilled)}`}
+            value={formatCurrency(kpis.totalRemaining)}
+            badge={`${ledger.allBills.filter((b) => b.remainingBalance > 0.01).length} UNPAID`}
+            sublabel={`Total Billed: ${formatCurrency(kpis.totalBilled)}`}
             trendSeries={outflowChart.map((d) => d.Paid + d.PendingCheque)}
             onClick={() => setActiveTab("bills")}
           />
           <UltraHeroCard
             variant="emerald"
-            icon={<CheckCircle2 className="w-4 h-4" />}
+            icon={<CheckCircle2 className="w-5 h-5" />}
             label="Cleared Cash, EFT & Settlements"
-            value={formatExactPrice(kpis.totalClearedCash)}
-            badge={`${payments.length} Vouchers`}
-            sublabel={`Total Gross Settled: ${formatExactPrice(kpis.totalSettledGross)}`}
+            value={formatCurrency(kpis.totalClearedCash)}
+            badge={`${payments.length} VOUCHERS`}
+            sublabel={`Gross Settled: ${formatCurrency(kpis.totalSettledGross)}`}
             trendSeries={outflowChart.map((d) => d.Paid)}
             onClick={() => setActiveTab("cheques")}
           />
           <UltraHeroCard
             variant={kpis.bouncedCount > 0 ? "rose" : "amber"}
-            icon={<Landmark className="w-4 h-4" />}
+            icon={<ChequeVault3DIcon className="w-5 h-5" />}
             label="Pending / PDC Cheques Out"
-            value={formatExactPrice(kpis.pendingChequesAmount)}
-            badge={`${kpis.pendingChequesCount} Uncleared`}
-            sublabel={kpis.bouncedCount > 0 ? `ALERT: ${kpis.bouncedCount} bounced cheque(s)!` : "Click to manage cheque clearing"}
+            value={formatCurrency(kpis.pendingChequesAmount)}
+            badge={`${kpis.pendingChequesCount} UNCLEARED`}
+            sublabel={kpis.bouncedCount > 0 ? `ALERT: ${kpis.bouncedCount} bounced cheque(s)!` : "Click to clear or mark presented"}
             trendSeries={outflowChart.map((d) => d.PendingCheque)}
             onClick={() => setActiveTab("cheques")}
           />
           <UltraHeroCard
             variant="purple"
-            icon={<FileCheck2 className="w-4 h-4" />}
+            icon={<KraTaxShield3DIcon className="w-5 h-5" />}
             label="KRA WHT Held Pending iTax"
-            value={formatExactPrice(kpis.whtPending)}
-            badge={`${kpis.whtRowsCount} WHT Entries`}
-            sublabel={`Remitted: ${formatExactPrice(kpis.whtRemitted)} · Total: ${formatExactPrice(kpis.whtTotal)}`}
+            value={formatCurrency(kpis.whtPending)}
+            badge={`${kpis.whtRowsCount} WHT`}
+            sublabel={`Remitted: ${formatCurrency(kpis.whtRemitted)} · Total: ${formatCurrency(kpis.whtTotal)}`}
             trendSeries={outflowChart.map((d) => d.WHT)}
             onClick={() => setActiveTab("wht")}
           />
         </div>
 
-        {/* Analytics + Split-Invoice Guide Strip */}
+        {/* 3. OUTFLOW ANALYTICS + LARGE PURCHASE SPLIT WORKFLOW */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <div className="xl:col-span-7 rounded-[24px] border border-white bg-white/95 backdrop-blur-xl shadow-[0_6px_28px_rgba(15,40,90,0.06)] p-5">
+          <div className="xl:col-span-7 bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_8px_30px_rgba(15,40,90,0.06)] p-5">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div>
-                <h2 className="text-sm font-black text-slate-900">Supplier Cash Outflows · Paid vs Pending Cheques vs KRA WHT</h2>
-                <p className="text-[11px] text-slate-500">Recent 10 payment dates (bounced cheques automatically excluded)</p>
+                <h2 className="text-sm font-black text-slate-900">Supplier Cash Outflows · Cleared vs PDC vs KRA WHT</h2>
+                <p className="text-[11px] text-slate-500">Latest 10 settlement dates (bounced cheques automatically excluded)</p>
               </div>
-              <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                Real-Time Outflow
+              <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-black">
+                LIVE LEDGER
               </span>
             </div>
             {outflowChart.length === 0 ? (
-              <div className="h-[210px] flex items-center justify-center text-xs text-slate-400">
-                Record a cheque, EFT, or WHT payment to visualize settlement history.
+              <div className="h-[205px] flex items-center justify-center text-xs text-slate-400">
+                Record a cheque, EFT, or WHT tranche to visualize settlement velocity.
               </div>
             ) : (
               <div className="h-[210px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <BarChart data={outflowChart} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#475569" }} />
@@ -643,232 +853,90 @@ export default function SupplierPaymentsPage() {
             )}
           </div>
 
-          <div className="xl:col-span-5 rounded-[24px] border border-white bg-white/95 backdrop-blur-xl shadow-[0_6px_28px_rgba(15,40,90,0.06)] p-5 flex flex-col justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
-                <Scissors className="w-4 h-4 text-blue-600" /> How Large Purchases &amp; Withholding Tax Work
-              </h2>
-              <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
-                Suppose a fuel refill is <span className="font-black text-slate-900">KES 5,269,933.30</span> and cannot all be paid in one shot because of withholding tax or staggered cheques:
-              </p>
-              <ol className="text-[11px] text-slate-600 mt-2 space-y-1.5 list-decimal pl-4">
-                <li>
-                  Click <strong className="text-blue-700">Split Invoices</strong> on any refill to break it into separate invoices (e.g. Principal Tranche 1, Principal Tranche 2, Tax/WHT Holdback). Parent refill balance stays deduplicated.
-                </li>
-                <li>
-                  Click <strong className="text-emerald-700">Pay</strong> to issue a Cheque (or <strong>Multi-Cheque Split / PDC</strong>), withhold 2% WH-VAT or 3%/5% WHT, or pay Principal first.
-                </li>
-                <li>
-                  Return on a later date to pay remaining WHT via <strong>WHT Cert Only</strong> or clear PDC cheques in the <strong>Cheque Register</strong>.
-                </li>
-              </ol>
+          <div className="xl:col-span-5 bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_8px_30px_rgba(15,40,90,0.06)] p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-black text-slate-900">Splitting Large Loads &amp; Staggered WHT</h2>
+                <p className="text-[11px] text-slate-600 mt-1">
+                  For example a refill of <span className="font-black text-slate-900">KES 5,269,933.30</span> paid in parts across dates:
+                </p>
+              </div>
+              <div
+                className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 shadow-md"
+                style={{ background: "linear-gradient(135deg, #071b45 0%, #2563eb 100%)" }}
+              >
+                <SupplierTower3DIcon className="w-5 h-5" />
+              </div>
             </div>
+
+            <div className="space-y-2 text-[11px] text-slate-600">
+              <div className="p-2.5 rounded-2xl bg-[#f4f8ff] border border-blue-200/70">
+                <strong className="text-blue-800">1. Break into Invoices:</strong> Click <em>Split Invoices</em> on any refill to create Principal &amp; VAT/WHT invoices with zero double-counting.
+              </div>
+              <div className="p-2.5 rounded-2xl bg-[#ecfdf5] border border-emerald-200/70">
+                <strong className="text-emerald-800">2. Multi-Cheque / PDC + WHT:</strong> Issue split cheques across due dates, withhold 2%/3%/5% WHT, or pay remaining tax slivers later via <em>WHT Cert Only</em>.
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={() => {
                   setActiveTab("bills")
                   setBillStatusFilter("unpaid")
                 }}
-                className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold"
+                className="text-rose-700 border-rose-200"
               >
-                Unpaid Bills ({ledger.allBills.filter((b) => b.status === "unpaid").length})
-              </button>
-              <button
-                type="button"
+                Unpaid ({ledger.allBills.filter((b) => b.status === "unpaid").length})
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={() => {
                   setActiveTab("cheques")
                   setChequeStatusFilter("pdc")
                 }}
-                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold"
+                className="text-amber-800 border-amber-200"
               >
                 PDC Cheques ({payments.filter((p) => p.cheque_status === "pdc").length})
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={() => {
                   setActiveTab("wht")
                   setWhtStatusFilter("withheld")
                 }}
-                className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[11px] font-bold"
+                className="text-purple-800 border-purple-200"
               >
-                WHT Due to KRA ({payments.filter((p) => p.wht_amount > 0 && p.wht_status === "withheld" && p.cheque_status !== "bounced").length})
-              </button>
+                WHT Due ({payments.filter((p) => p.wht_amount > 0 && p.wht_status === "withheld" && p.cheque_status !== "bounced").length})
+              </Button>
             </div>
           </div>
         </div>
 
-        {/* Main Workspace Tabs & Filters */}
-        <div className="rounded-[24px] border border-white bg-white/95 backdrop-blur-xl shadow-[0_6px_28px_rgba(15,40,90,0.06)] p-4 space-y-3.5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab("bills")}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
-                  activeTab === "bills"
-                    ? "bg-gradient-to-r from-[#071b45] to-[#1d4ed8] text-white shadow-sm"
-                    : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" /> Bills &amp; Split Invoices ({filteredBills.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("cheques")}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
-                  activeTab === "cheques"
-                    ? "bg-gradient-to-r from-[#071b45] to-[#1d4ed8] text-white shadow-sm"
-                    : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                }`}
-              >
-                <Landmark className="w-3.5 h-3.5" /> Cheques &amp; Vouchers ({filteredPayments.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("wht")}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
-                  activeTab === "wht"
-                    ? "bg-gradient-to-r from-[#071b45] to-[#1d4ed8] text-white shadow-sm"
-                    : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                }`}
-              >
-                <FileCheck2 className="w-3.5 h-3.5" /> KRA Withholding Tax ({filteredWhtRows.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("accounts")}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
-                  activeTab === "accounts"
-                    ? "bg-gradient-to-r from-[#071b45] to-[#1d4ed8] text-white shadow-sm"
-                    : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5" /> Supplier Balances ({filteredAccounts.length})
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search invoice, cheque #, supplier, PRN..."
-                  className="pl-8 pr-3 py-2 w-60 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:border-blue-500 outline-none"
-                />
-              </div>
-
-              <select
-                value={supplierFilter}
-                onChange={(e) => setSupplierFilter(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 max-w-[180px]"
-              >
-                <option value="all">All Suppliers</option>
-                {ledger.dropdownSupplierNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-
-              {activeTab === "bills" && (
-                <>
-                  <select
-                    value={stationFilter}
-                    onChange={(e) => setStationFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                  >
-                    <option value="all">All Stations</option>
-                    {stations.map((st) => (
-                      <option key={st.station_id} value={st.station_id}>
-                        {st.station_name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={billStatusFilter}
-                    onChange={(e) => setBillStatusFilter(e.target.value as typeof billStatusFilter)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                  >
-                    <option value="all">All Statuses</option>
-                    <option value="unpaid">Unpaid</option>
-                    <option value="part_paid">Part Paid</option>
-                    <option value="wht_only_left">WHT Only Left</option>
-                    <option value="paid">Paid</option>
-                  </select>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => exportPayableBillsCsv(filteredBills)}
-                    className="rounded-xl text-xs font-bold"
-                  >
-                    Bills CSV
-                  </Button>
-                </>
-              )}
-
-              {activeTab === "cheques" && (
-                <>
-                  <select
-                    value={methodFilter}
-                    onChange={(e) => setMethodFilter(e.target.value as typeof methodFilter)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                  >
-                    <option value="all">All Methods</option>
-                    <option value="cheque">Cheque</option>
-                    <option value="eft">Bank / EFT</option>
-                    <option value="mpesa">M-Pesa Paybill</option>
-                    <option value="cash">Cash</option>
-                    <option value="wht_only">WHT Cert Only</option>
-                  </select>
-                  <select
-                    value={chequeStatusFilter}
-                    onChange={(e) => setChequeStatusFilter(e.target.value as typeof chequeStatusFilter)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                  >
-                    <option value="all">All Cheque Statuses</option>
-                    <option value="pdc">PDC (Post-Dated)</option>
-                    <option value="issued">Issued</option>
-                    <option value="presented">Presented</option>
-                    <option value="cleared">Cleared</option>
-                    <option value="bounced">Bounced</option>
-                  </select>
-                </>
-              )}
-
-              {activeTab === "wht" && (
-                <select
-                  value={whtStatusFilter}
-                  onChange={(e) => setWhtStatusFilter(e.target.value as typeof whtStatusFilter)}
-                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                >
-                  <option value="all">All WHT Entries</option>
-                  <option value="withheld">Withheld (Pending iTax)</option>
-                  <option value="remitted_kra">Remitted to KRA</option>
-                </select>
-              )}
-            </div>
-          </div>
-
-          {/* TAB 1: PAYABLE BILLS & SPLIT INVOICES */}
+        {/* 4. EXECUTIVE TABLES & LEDGER */}
+        <div className="bg-white/95 backdrop-blur-xl rounded-[24px] border border-white shadow-[0_8px_32px_rgba(15,40,90,0.08)] overflow-hidden">
+          {/* TAB 1: BILLS & SPLIT INVOICES */}
           {activeTab === "bills" && (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-3">Date / Station</th>
-                    <th className="px-3.5 py-3">Supplier &amp; Invoice / Refill</th>
-                    <th className="px-3.5 py-3">Details / Liters</th>
-                    <th className="px-3.5 py-3 text-right">Gross Bill</th>
-                    <th className="px-3.5 py-3 text-right">Paid (Cash/Chq)</th>
-                    <th className="px-3.5 py-3 text-right">WHT Held</th>
-                    <th className="px-3.5 py-3 text-right">Pending Chq</th>
-                    <th className="px-3.5 py-3 text-right">Balance Due</th>
-                    <th className="px-3.5 py-3 text-center">Status</th>
-                    <th className="px-3.5 py-3 text-right">Actions</th>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1060px] text-xs text-left">
+                <thead>
+                  <tr
+                    className="text-white text-[11px] font-bold uppercase tracking-wider"
+                    style={{ background: "linear-gradient(135deg, #071b45 0%, #0d2b6b 55%, #1d4ed8 100%)" }}
+                  >
+                    <th className="px-4 py-3.5">Date / Station</th>
+                    <th className="px-4 py-3.5">Supplier &amp; Invoice / Refill</th>
+                    <th className="px-4 py-3.5">Details / Liters</th>
+                    <th className="px-4 py-3.5 text-right">Gross Bill</th>
+                    <th className="px-4 py-3.5 text-right">Paid Cash/Chq</th>
+                    <th className="px-4 py-3.5 text-right">WHT Held</th>
+                    <th className="px-4 py-3.5 text-right">Pending Chq</th>
+                    <th className="px-4 py-3.5 text-right">Balance Due</th>
+                    <th className="px-4 py-3.5 text-center">Status</th>
+                    <th className="px-4 py-3.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -882,75 +950,67 @@ export default function SupplierPaymentsPage() {
                     pagedBills.map((b) => {
                       const stBadge = BILL_STATUS_STYLE[b.status]
                       return (
-                        <tr key={b.billKey} className="hover:bg-blue-50/30 transition">
-                          <td className="px-3.5 py-3">
+                        <tr key={b.billKey} className="hover:bg-blue-50/40 transition">
+                          <td className="px-4 py-3.5">
                             <div className="font-bold text-slate-900">{formatDate(b.billDate)}</div>
                             <div className="text-[10px] text-slate-500">{b.stationName}</div>
                           </td>
-                          <td className="px-3.5 py-3">
+                          <td className="px-4 py-3.5">
                             <div className="font-black text-slate-900">{b.supplierName}</div>
-                            <div className="text-[10px] font-bold text-blue-700 flex flex-wrap items-center gap-1">
+                            <div className="text-[10px] font-bold text-blue-700 flex flex-wrap items-center gap-1 mt-0.5">
                               <span>{b.invoiceNo}</span>
                               {b.kind === "invoice" && b.refillCode && (
-                                <span className="px-1.5 py-0.2 rounded bg-blue-50 border border-blue-200 text-blue-700">
+                                <span className="px-1.5 py-0.2 rounded-full bg-blue-50 border border-blue-200 text-blue-700">
                                   Split of {b.refillCode}
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="px-3.5 py-3 text-slate-600">
+                          <td className="px-4 py-3.5 text-slate-600">
                             <div className="font-semibold text-slate-800">{b.fuelName || b.description || b.invoiceType}</div>
                             <div className="text-[10px] text-slate-400">
                               {b.liters ? `${b.liters.toLocaleString()} L` : ""}
                               {b.deliveryNoteNo ? ` · D/N: ${b.deliveryNoteNo}` : ""}
                             </div>
                           </td>
-                          <td className="px-3.5 py-3 text-right font-black text-slate-900 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-black text-slate-900 tabular-nums">
                             {formatExactPrice(b.grossAmount)}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-bold text-emerald-700 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
                             {formatExactPrice(b.netCashPaid)}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-bold text-purple-700 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-purple-700 tabular-nums">
                             {b.whtWithheld > 0 ? formatExactPrice(b.whtWithheld) : "—"}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-bold text-amber-700 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-amber-700 tabular-nums">
                             {b.chequesPendingAmount > 0 ? formatExactPrice(b.chequesPendingAmount) : "—"}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-black text-rose-700 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-black text-rose-700 tabular-nums">
                             {formatExactPrice(b.remainingBalance)}
                           </td>
-                          <td className="px-3.5 py-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${stBadge.cls}`}>
+                          <td className="px-4 py-3.5 text-center">
+                            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black border ${stBadge.cls}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${stBadge.dot}`} />
                               {stBadge.label}
                             </span>
                           </td>
-                          <td className="px-3.5 py-3 text-right">
+                          <td className="px-4 py-3.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
                               {b.refillId && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenSplitForRefill(b.refillId)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold"
-                                  title="Split purchase into multiple invoices (e.g. Principal vs WHT / VAT tranches)"
-                                >
+                                <Button variant="outline" size="sm" onClick={() => handleOpenSplitForRefill(b.refillId)}>
                                   <Scissors className="w-3 h-3" /> Split Invoices
-                                </button>
+                                </Button>
                               )}
                               {b.remainingBalance > 0.01 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenPayModal(b.supplierName, b)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
-                                >
+                                <Button variant="aurora" size="sm" onClick={() => handleOpenPayModal(b.supplierName, b)}>
                                   <CreditCard className="w-3 h-3" /> Pay
-                                </button>
+                                </Button>
                               )}
                               {b.kind === "invoice" && b.invoiceId && b.grossSettled === 0 && (
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteSplitInvoice(b)}
-                                  className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 text-rose-600"
+                                  className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
                                   title="Delete unpaid invoice"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -963,24 +1023,50 @@ export default function SupplierPaymentsPage() {
                     })
                   )}
                 </tbody>
+                <tfoot>
+                  <tr className="bg-gradient-to-r from-[#eff6ff] via-[#f0fdf4] to-[#fffbeb] border-t-2 border-blue-200/80 text-xs font-black">
+                    <td colSpan={3} className="px-4 py-3 text-slate-800">
+                      FILTERED BILLS TOTALS ({filteredBills.length} bills)
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-slate-900">
+                      {formatExactPrice(filteredBills.reduce((s, b) => s + b.grossAmount, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-emerald-700">
+                      {formatExactPrice(filteredBills.reduce((s, b) => s + b.netCashPaid, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-purple-700">
+                      {formatExactPrice(filteredBills.reduce((s, b) => s + b.whtWithheld, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-amber-700">
+                      {formatExactPrice(filteredBills.reduce((s, b) => s + b.chequesPendingAmount, 0))}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-rose-700">
+                      {formatExactPrice(filteredBills.reduce((s, b) => s + b.remainingBalance, 0))}
+                    </td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
 
           {/* TAB 2: CHEQUE REGISTER & PAYMENT VOUCHERS */}
           {activeTab === "cheques" && (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-3">Date &amp; Voucher</th>
-                    <th className="px-3.5 py-3">Supplier &amp; Bill</th>
-                    <th className="px-3.5 py-3">Method / Cheque # / Bank / PDC Date</th>
-                    <th className="px-3.5 py-3 text-right">Net Paid</th>
-                    <th className="px-3.5 py-3 text-right">WHT Held</th>
-                    <th className="px-3.5 py-3 text-right">Gross Settled</th>
-                    <th className="px-3.5 py-3 text-center">Cheque Status</th>
-                    <th className="px-3.5 py-3 text-right">Cheque Actions &amp; Voucher</th>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1020px] text-xs text-left">
+                <thead>
+                  <tr
+                    className="text-white text-[11px] font-bold uppercase tracking-wider"
+                    style={{ background: "linear-gradient(135deg, #071b45 0%, #0d2b6b 55%, #1d4ed8 100%)" }}
+                  >
+                    <th className="px-4 py-3.5">Date &amp; Voucher</th>
+                    <th className="px-4 py-3.5">Supplier &amp; Bill</th>
+                    <th className="px-4 py-3.5">Method / Cheque # / Bank / PDC Date</th>
+                    <th className="px-4 py-3.5 text-right">Net Paid</th>
+                    <th className="px-4 py-3.5 text-right">WHT Held</th>
+                    <th className="px-4 py-3.5 text-right">Gross Settled</th>
+                    <th className="px-4 py-3.5 text-center">Cheque Status</th>
+                    <th className="px-4 py-3.5 text-right">Cheque Clearing &amp; Voucher</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -995,22 +1081,20 @@ export default function SupplierPaymentsPage() {
                       const stBadge = CHEQUE_STATUS_STYLE[p.cheque_status]
                       const isCheque = p.payment_method === "cheque"
                       return (
-                        <tr key={p.payment_id} className="hover:bg-blue-50/30 transition">
-                          <td className="px-3.5 py-3">
+                        <tr key={p.payment_id} className="hover:bg-blue-50/40 transition">
+                          <td className="px-4 py-3.5">
                             <div className="font-bold text-slate-900">{formatDate(p.payment_date)}</div>
                             <div className="text-[10px] text-slate-500">{p.payment_code}</div>
                           </td>
-                          <td className="px-3.5 py-3">
+                          <td className="px-4 py-3.5">
                             <div className="font-black text-slate-900">{p.supplier_name}</div>
-                            <div className="text-[10px] text-blue-700 font-semibold">
-                              {p.invoice_no || p.refill_code || "On Account"}
-                            </div>
+                            <div className="text-[10px] text-blue-700 font-semibold">{p.invoice_no || p.refill_code || "On Account"}</div>
                           </td>
-                          <td className="px-3.5 py-3">
+                          <td className="px-4 py-3.5">
                             <div className="font-black uppercase text-slate-800 flex items-center gap-1.5">
                               <span>{p.payment_method.replace("_", " ")}</span>
                               {p.cheque_number && (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-900 text-[10px]">
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-900 text-[10px]">
                                   #{p.cheque_number}
                                 </span>
                               )}
@@ -1021,10 +1105,10 @@ export default function SupplierPaymentsPage() {
                               {p.cheque_date ? ` · Due: ${formatDate(p.cheque_date)}` : ""}
                             </div>
                           </td>
-                          <td className="px-3.5 py-3 text-right font-bold text-emerald-700 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
                             {formatExactPrice(p.net_paid)}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-bold text-purple-700 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-purple-700 tabular-nums">
                             {p.wht_amount > 0 ? (
                               <div>
                                 <div>{formatExactPrice(p.wht_amount)}</div>
@@ -1034,61 +1118,50 @@ export default function SupplierPaymentsPage() {
                               "—"
                             )}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-black text-slate-900 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-black text-slate-900 tabular-nums">
                             {formatExactPrice(p.gross_settled)}
                           </td>
-                          <td className="px-3.5 py-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${stBadge.cls}`}>
+                          <td className="px-4 py-3.5 text-center">
+                            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black border ${stBadge.cls}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${stBadge.dot}`} />
                               {stBadge.label}
                             </span>
                             {p.cheque_cleared_date && p.cheque_status === "cleared" && (
                               <div className="text-[9px] text-slate-400 mt-0.5">{formatDate(p.cheque_cleared_date)}</div>
                             )}
                           </td>
-                          <td className="px-3.5 py-3 text-right">
-                            <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          <td className="px-4 py-3.5 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               {isCheque && ["issued", "pdc"].includes(p.cheque_status) && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleChequeTransition(p, "presented")}
-                                  className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold"
-                                >
+                                <Button size="sm" variant="outline" onClick={() => handleChequeTransition(p, "presented")} className="text-blue-700 border-blue-200">
                                   Presented
-                                </button>
+                                </Button>
                               )}
                               {isCheque && ["issued", "pdc", "presented"].includes(p.cheque_status) && (
                                 <>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleChequeTransition(p, "cleared")}
-                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
-                                  >
+                                  <Button size="sm" variant="success" onClick={() => handleChequeTransition(p, "cleared")}>
                                     Clear
-                                  </button>
-                                  <button
-                                    type="button"
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="destructive"
                                     onClick={() => handleChequeTransition(p, "bounced")}
-                                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold"
                                     title="Mark Bounced & Restore Payable Balance"
                                   >
                                     Bounced
-                                  </button>
+                                  </Button>
                                 </>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => printSupplierPaymentVoucherA4(p)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-[10px] font-bold"
-                              >
+                              <Button size="sm" variant="outline" onClick={() => printSupplierPaymentVoucherA4(p)}>
                                 <Printer className="w-3 h-3" /> Voucher
-                              </button>
+                              </Button>
                               <button
                                 type="button"
                                 onClick={() => handleDeletePayment(p)}
-                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 text-rose-600"
+                                className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
                                 title="Delete / Reverse Payment"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           </td>
@@ -1101,21 +1174,24 @@ export default function SupplierPaymentsPage() {
             </div>
           )}
 
-          {/* TAB 3: KRA WITHHOLDING TAX TRACKER */}
+          {/* TAB 3: KRA WITHHOLDING TAX */}
           {activeTab === "wht" && (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-3">Date / Voucher</th>
-                    <th className="px-3.5 py-3">Supplier &amp; KRA PIN</th>
-                    <th className="px-3.5 py-3">Invoice / Bill</th>
-                    <th className="px-3.5 py-3">WHT Rule &amp; Rate</th>
-                    <th className="px-3.5 py-3 text-right">Gross Settled</th>
-                    <th className="px-3.5 py-3 text-right">WHT Held (KES)</th>
-                    <th className="px-3.5 py-3">iTax Cert / PRN</th>
-                    <th className="px-3.5 py-3 text-center">Status</th>
-                    <th className="px-3.5 py-3 text-right">Action</th>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[960px] text-xs text-left">
+                <thead>
+                  <tr
+                    className="text-white text-[11px] font-bold uppercase tracking-wider"
+                    style={{ background: "linear-gradient(135deg, #4c1d95 0%, #6d28d9 55%, #1d4ed8 100%)" }}
+                  >
+                    <th className="px-4 py-3.5">Date / Voucher</th>
+                    <th className="px-4 py-3.5">Supplier &amp; KRA PIN</th>
+                    <th className="px-4 py-3.5">Invoice / Bill</th>
+                    <th className="px-4 py-3.5">WHT Rule &amp; Rate</th>
+                    <th className="px-4 py-3.5 text-right">Gross Settled</th>
+                    <th className="px-4 py-3.5 text-right">WHT Held (KES)</th>
+                    <th className="px-4 py-3.5">iTax Cert / PRN</th>
+                    <th className="px-4 py-3.5 text-center">Status</th>
+                    <th className="px-4 py-3.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -1130,29 +1206,29 @@ export default function SupplierPaymentsPage() {
                       const kraPin = supplierKraMap.get(p.supplier_name.trim().toLowerCase()) || "No KRA PIN"
                       const isRemitted = p.wht_status === "remitted_kra"
                       return (
-                        <tr key={p.payment_id} className="hover:bg-purple-50/20 transition">
-                          <td className="px-3.5 py-3">
+                        <tr key={p.payment_id} className="hover:bg-purple-50/30 transition">
+                          <td className="px-4 py-3.5">
                             <div className="font-bold text-slate-900">{formatDate(p.payment_date)}</div>
                             <div className="text-[10px] text-slate-500">{p.payment_code}</div>
                           </td>
-                          <td className="px-3.5 py-3">
+                          <td className="px-4 py-3.5">
                             <div className="font-black text-slate-900">{p.supplier_name}</div>
                             <div className="text-[10px] font-bold text-slate-500">{kraPin}</div>
                           </td>
-                          <td className="px-3.5 py-3 font-semibold text-blue-700">
+                          <td className="px-4 py-3.5 font-semibold text-blue-700">
                             {p.invoice_no || p.refill_code || "On Account"}
                           </td>
-                          <td className="px-3.5 py-3">
+                          <td className="px-4 py-3.5">
                             <div className="font-bold text-slate-800 uppercase">{p.wht_basis.replace(/_/g, " ")}</div>
                             <div className="text-[10px] text-purple-700 font-bold">{p.wht_rate}% Effective</div>
                           </td>
-                          <td className="px-3.5 py-3 text-right font-bold text-slate-900 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900 tabular-nums">
                             {formatExactPrice(p.gross_settled)}
                           </td>
-                          <td className="px-3.5 py-3 text-right font-black text-purple-800 tabular-nums">
+                          <td className="px-4 py-3.5 text-right font-mono font-black text-purple-800 tabular-nums">
                             {formatExactPrice(p.wht_amount)}
                           </td>
-                          <td className="px-3.5 py-3">
+                          <td className="px-4 py-3.5">
                             {p.wht_cert_no || p.wht_prn ? (
                               <div>
                                 <div className="font-bold text-slate-800">{p.wht_cert_no || "—"}</div>
@@ -1162,9 +1238,9 @@ export default function SupplierPaymentsPage() {
                               <span className="text-slate-400">Pending iTax Filing</span>
                             )}
                           </td>
-                          <td className="px-3.5 py-3 text-center">
+                          <td className="px-4 py-3.5 text-center">
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
                                 isRemitted
                                   ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                   : "bg-purple-50 text-purple-800 border-purple-200"
@@ -1173,18 +1249,14 @@ export default function SupplierPaymentsPage() {
                               {isRemitted ? "Remitted to KRA" : "Held Pending iTax"}
                             </span>
                           </td>
-                          <td className="px-3.5 py-3 text-right">
-                            <button
-                              type="button"
+                          <td className="px-4 py-3.5 text-right">
+                            <Button
+                              size="sm"
+                              variant={isRemitted ? "outline" : "default"}
                               onClick={() => setRemitTargetPayment(p)}
-                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${
-                                isRemitted
-                                  ? "border border-slate-200 hover:bg-slate-100 text-slate-700"
-                                  : "bg-purple-600 hover:bg-purple-700 text-white"
-                              }`}
                             >
                               {isRemitted ? "Update Cert" : "Remit to KRA"}
-                            </button>
+                            </Button>
                           </td>
                         </tr>
                       )
@@ -1197,64 +1269,59 @@ export default function SupplierPaymentsPage() {
 
           {/* TAB 4: SUPPLIER BALANCE ROLLUPS */}
           {activeTab === "accounts" && (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-3">Supplier &amp; Code</th>
-                    <th className="px-3.5 py-3 text-right">Refills / Liters</th>
-                    <th className="px-3.5 py-3 text-right">Total Billed</th>
-                    <th className="px-3.5 py-3 text-right">Paid (Cash/Chq)</th>
-                    <th className="px-3.5 py-3 text-right">KRA WHT</th>
-                    <th className="px-3.5 py-3 text-right">Pending Cheques</th>
-                    <th className="px-3.5 py-3 text-right">Net Balance Due</th>
-                    <th className="px-3.5 py-3 text-right">Actions</th>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[920px] text-xs text-left">
+                <thead>
+                  <tr
+                    className="text-white text-[11px] font-bold uppercase tracking-wider"
+                    style={{ background: "linear-gradient(135deg, #071b45 0%, #0d2b6b 55%, #1d4ed8 100%)" }}
+                  >
+                    <th className="px-4 py-3.5">Supplier &amp; Code</th>
+                    <th className="px-4 py-3.5 text-right">Refills / Liters</th>
+                    <th className="px-4 py-3.5 text-right">Total Billed</th>
+                    <th className="px-4 py-3.5 text-right">Paid Cash/Chq</th>
+                    <th className="px-4 py-3.5 text-right">KRA WHT</th>
+                    <th className="px-4 py-3.5 text-right">Pending Cheques</th>
+                    <th className="px-4 py-3.5 text-right">Net Balance Due</th>
+                    <th className="px-4 py-3.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {pagedAccounts.map((acc) => (
-                    <tr key={acc.key} className="hover:bg-blue-50/30 transition">
-                      <td className="px-3.5 py-3">
+                    <tr key={acc.key} className="hover:bg-blue-50/40 transition">
+                      <td className="px-4 py-3.5">
                         <div className="font-black text-slate-900">{acc.supplier.supplier_name}</div>
                         <div className="text-[10px] text-slate-500">
                           {acc.supplier.supplier_code}
                           {acc.supplier.kra_pin ? ` · KRA: ${acc.supplier.kra_pin}` : ""}
                         </div>
                       </td>
-                      <td className="px-3.5 py-3 text-right font-bold tabular-nums">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold tabular-nums">
                         {acc.refillCount} ({acc.totalLitersSupplied.toLocaleString()} L)
                       </td>
-                      <td className="px-3.5 py-3 text-right font-bold tabular-nums">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold tabular-nums">
                         {formatExactPrice(acc.totalBilledValue + acc.openingBalance)}
                       </td>
-                      <td className="px-3.5 py-3 text-right font-bold text-emerald-700 tabular-nums">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
                         {formatExactPrice(acc.totalCashChequePaid)}
                       </td>
-                      <td className="px-3.5 py-3 text-right font-bold text-purple-700 tabular-nums">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-purple-700 tabular-nums">
                         {acc.totalWhtWithheld > 0 ? formatExactPrice(acc.totalWhtWithheld) : "—"}
                       </td>
-                      <td className="px-3.5 py-3 text-right font-bold text-amber-700 tabular-nums">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-amber-700 tabular-nums">
                         {acc.totalPendingCheques > 0 ? formatExactPrice(acc.totalPendingCheques) : "—"}
                       </td>
-                      <td className="px-3.5 py-3 text-right font-black text-rose-700 tabular-nums">
+                      <td className="px-4 py-3.5 text-right font-mono font-black text-rose-700 tabular-nums">
                         {formatExactPrice(acc.outstandingBalance)}
                       </td>
-                      <td className="px-3.5 py-3 text-right">
+                      <td className="px-4 py-3.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenPayModal(acc.supplier.supplier_name)}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
-                          >
+                          <Button size="sm" variant="aurora" onClick={() => handleOpenPayModal(acc.supplier.supplier_name)}>
                             Pay / Cheque
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setStatementAccount(acc)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-bold"
-                          >
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setStatementAccount(acc)}>
                             Statement
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -1282,6 +1349,7 @@ export default function SupplierPaymentsPage() {
             }
           />
         </div>
+      </div>
       </div>
 
       {/* Modals */}
