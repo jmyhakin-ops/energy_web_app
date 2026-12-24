@@ -69,6 +69,7 @@ import {
   parseShiftSummaryNotes,
   parseShiftDraftNotes,
   parseTempClosedNotes,
+  parseAttendantCoinsNotes,
   isShiftTempClosed,
   isShiftHandoverLocked,
   parseHandoverLockedNotes,
@@ -2033,9 +2034,24 @@ export function EndShiftModal({
             setExpensesDetailText(attExpDetail)
             setExpensesTotalText(String(Number(attExpTotal.toFixed(2))))
           }
+          const attendantCoinsSubmitted = discoveredSiblings
+            .map((s) => parseAttendantCoinsNotes(s.handover_notes))
+            .filter((c): c is NonNullable<ReturnType<typeof parseAttendantCoinsNotes>> => Boolean(c))
+            .sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime())[0] || null
+
           const totalCashAll = Number((totalCashFuel + lubesCash + gasesCash).toFixed(2))
           const expectedCashSeed = Math.max(0, Number((totalCashAll - attExpTotal).toFixed(2)))
-          if (dropsSum > 0) {
+          if (attendantCoinsSubmitted) {
+            setCashCoinsText(String(attendantCoinsSubmitted.coins))
+            if (dropsSum > 0) {
+              setCashNotesText(String(dropsSum))
+            } else if ((attendantCoinsSubmitted.notesInHand || 0) > 0) {
+              setCashNotesText(String(attendantCoinsSubmitted.notesInHand))
+            } else if (totalCashAll > 0 || forceReseed) {
+              setCashNotesText(String(Math.max(0, Number((expectedCashSeed - attendantCoinsSubmitted.coins).toFixed(2)))))
+            }
+            setHasManualCashCount(true)
+          } else if (dropsSum > 0) {
             const coinDiff = Math.max(0, Number((expectedCashSeed - dropsSum).toFixed(2)))
             setCashNotesText(String(dropsSum))
             setCashCoinsText(String(coinDiff))
@@ -2055,12 +2071,21 @@ export function EndShiftModal({
             toast.success("Synced From DB", "All nozzle meters, Lubes, Gases & Payment channels refreshed from live POS")
           }
         } else if (!telemetrySeeded && restoredFromDraft) {
-          // When reopening a TEMP_CLOSED shift for reconciliation, auto-pull any newly linked C2B/M-Pesa, Invoices, Lubes, Gases or Expenses!
+          // When reopening a TEMP_CLOSED shift for reconciliation, auto-pull any newly linked C2B/M-Pesa, Invoices, Lubes, Gases, Cash Drops, Coins or Expenses!
           if (isTempClosedMode) {
-            const freshMpesa = Number((totalMpesaFuel + lubesMpesa + gasesMpesa).toFixed(2))
+            const freshMpesa = Number(
+              Math.max(
+                totalMpesaFuel + lubesMpesa + gasesMpesa,
+                discoveredSiblings.reduce((s, sh) => s + Number(sh.mpesa_sales || 0), 0)
+              ).toFixed(2)
+            )
             const freshInvoices = totalCreditAll
             const freshVisa = Number((totalVisaFuel + lubesVisa + gasesVisa).toFixed(2))
             const freshExp = Number(attExpTotal.toFixed(2))
+            const latestAttendantCoins = discoveredSiblings
+              .map((s) => parseAttendantCoinsNotes(s.handover_notes))
+              .filter((c): c is NonNullable<ReturnType<typeof parseAttendantCoinsNotes>> => Boolean(c))
+              .sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime())[0] || null
             const updates: string[] = []
 
             setMpesaText((prev) => {
@@ -2071,6 +2096,43 @@ export function EndShiftModal({
               }
               return prev
             })
+            if (dropsSum > 0) {
+              setCashNotesText((prev) => {
+                const cur = parseFloat(prev) || 0
+                if (dropsSum > cur + 0.01) {
+                  updates.push(`+${formatCurrency(dropsSum - cur)} Cash Drop`)
+                  return String(dropsSum)
+                }
+                return prev
+              })
+            }
+            if (latestAttendantCoins && latestAttendantCoins.submittedAt) {
+              const tempClosedAtMs = tempClosedInfo?.tempClosedAt ? new Date(tempClosedInfo.tempClosedAt).getTime() : 0
+              const subMs = new Date(latestAttendantCoins.submittedAt).getTime()
+              if (!tempClosedAtMs || (Number.isFinite(subMs) && subMs >= tempClosedAtMs - 10_000)) {
+                setCashCoinsText((prev) => {
+                  const cur = parseFloat(prev) || 0
+                  if (Math.abs(latestAttendantCoins.coins - cur) > 0.01) {
+                    updates.push(`Coins ${formatCurrency(latestAttendantCoins.coins)}`)
+                    setHasManualCashCount(true)
+                    return String(latestAttendantCoins.coins)
+                  }
+                  return prev
+                })
+                if ((latestAttendantCoins.notesInHand || 0) > 0 && dropsSum <= 0) {
+                  setCashNotesText((prev) => {
+                    const cur = parseFloat(prev) || 0
+                    const nextN = Number(latestAttendantCoins.notesInHand || 0)
+                    if (nextN > cur + 0.01) {
+                      updates.push(`+${formatCurrency(nextN - cur)} Cash Notes`)
+                      setHasManualCashCount(true)
+                      return String(nextN)
+                    }
+                    return prev
+                  })
+                }
+              }
+            }
             setInvoicesText((prev) => {
               const cur = parseFloat(prev) || 0
               if (freshInvoices > cur + 0.01) {
@@ -2112,7 +2174,7 @@ export function EndShiftModal({
               })
             }
             if (updates.length > 0) {
-              const msg = `Synced new reconciled DB records: ${updates.join(" · ")}`
+              const msg = `Synced Phone APK / DB updates: ${updates.join(" · ")}`
               setReconcileSyncBadge(msg)
               toast.info("Reconciliation Sync", msg)
             }

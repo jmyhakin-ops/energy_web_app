@@ -45,6 +45,7 @@ import {
   stripHandoverLockedTag,
   stripTempClosedTag,
   parseTempClosedNotes,
+  parseAttendantCoinsNotes,
 } from "@/lib/shift-intelligence"
 import { loadUndergroundTanks, resolveTankForPump, appendTankTagToNotes, type UndergroundTank } from "@/lib/underground-tanks"
 import { fetchFuelReturns, insertFuelReturn, type FuelReturnRecord } from "@/lib/fuel-returns"
@@ -484,17 +485,26 @@ export default function ShiftsPage() {
       }
     }
 
-    // Lock Pump Attendant & block Android pop-up alerts on Final Close if they have no remaining active open shifts
+    // Lock Pump Attendant & block Android pop-up alerts once ALL their open & temp-closed shifts are Final Closed
     let lockedMessage = ""
     if (!isTempClose && autoLockOnClose && selectedShift.attendant_id) {
-      const { data: openRemaining } = await supabase
-        .from("pump_shifts")
-        .select("pump_shift_id")
-        .eq("attendant_id", selectedShift.attendant_id)
-        .eq("is_closed", false)
-        .limit(1)
+      const [{ data: openRemaining }, { data: tempRemaining }] = await Promise.all([
+        supabase
+          .from("pump_shifts")
+          .select("pump_shift_id")
+          .eq("attendant_id", selectedShift.attendant_id)
+          .eq("is_closed", false)
+          .limit(1),
+        supabase
+          .from("pump_shifts")
+          .select("pump_shift_id")
+          .eq("attendant_id", selectedShift.attendant_id)
+          .eq("is_closed", true)
+          .ilike("handover_notes", "%[TEMP_CLOSED]%")
+          .limit(1),
+      ])
 
-      if (!openRemaining || openRemaining.length === 0) {
+      if ((!openRemaining || openRemaining.length === 0) && (!tempRemaining || tempRemaining.length === 0)) {
         const { data: userRow } = await supabase
           .from("users_new")
           .select("user_id, role_id, full_name")
@@ -506,7 +516,7 @@ export default function ShiftsPage() {
             .from("users_new")
             .update({ is_active: false })
             .eq("user_id", selectedShift.attendant_id)
-          lockedMessage = ` · ${userRow.full_name} locked from POS & pop-ups until next shift`
+          lockedMessage = ` · ${userRow.full_name} totally locked from POS & pop-ups until next shift`
         }
       }
     }
@@ -555,14 +565,23 @@ export default function ShiftsPage() {
     const attId = items[0].attendantId
     let lockedMessage = ""
     if (!isTempClose && autoLockOnClose && attId) {
-      const { data: openRemaining } = await supabase
-        .from("pump_shifts")
-        .select("pump_shift_id")
-        .eq("attendant_id", attId)
-        .eq("is_closed", false)
-        .limit(1)
+      const [{ data: openRemaining }, { data: tempRemaining }] = await Promise.all([
+        supabase
+          .from("pump_shifts")
+          .select("pump_shift_id")
+          .eq("attendant_id", attId)
+          .eq("is_closed", false)
+          .limit(1),
+        supabase
+          .from("pump_shifts")
+          .select("pump_shift_id")
+          .eq("attendant_id", attId)
+          .eq("is_closed", true)
+          .ilike("handover_notes", "%[TEMP_CLOSED]%")
+          .limit(1),
+      ])
 
-      if (!openRemaining || openRemaining.length === 0) {
+      if ((!openRemaining || openRemaining.length === 0) && (!tempRemaining || tempRemaining.length === 0)) {
         const { data: userRow } = await supabase
           .from("users_new")
           .select("user_id, role_id, full_name")
@@ -571,7 +590,7 @@ export default function ShiftsPage() {
 
         if (userRow && userRow.role_id === 2) {
           await supabase.from("users_new").update({ is_active: false }).eq("user_id", attId)
-          lockedMessage = ` · ${userRow.full_name} locked from POS & pop-ups until next shift`
+          lockedMessage = ` · ${userRow.full_name} totally locked from POS & pop-ups until next shift`
         }
       }
     }
@@ -1533,6 +1552,10 @@ export default function ShiftsPage() {
                     const totalSales = grp.shifts.reduce((s, sh) => s + Number(sh.total_sales || 0), 0)
                     const totalMpesa = grp.shifts.reduce((s, sh) => s + Number(sh.mpesa_sales || 0), 0)
                     const cashVar = grp.shifts.reduce((s, sh) => s + Number(sh.cash_variance || 0), 0)
+                    const phoneCoins = grp.shifts
+                      .map((sh) => parseAttendantCoinsNotes(sh.handover_notes))
+                      .filter((c): c is NonNullable<ReturnType<typeof parseAttendantCoinsNotes>> => Boolean(c))
+                      .sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime())[0]
                     return (
                       <div
                         key={grp.key}
@@ -1550,6 +1573,12 @@ export default function ShiftsPage() {
                             <p className="text-[10px] text-amber-800 font-semibold mt-0.5">
                               Temp Closed: {formatDateTime(grp.tempClosedAt)}
                             </p>
+                            {phoneCoins && (
+                              <p className="text-[10px] text-emerald-700 font-extrabold mt-0.5">
+                                Phone Coins Submitted: {formatCurrency(phoneCoins.coins)}
+                                {(phoneCoins.notesInHand || 0) > 0 ? ` · Notes ${formatCurrency(phoneCoins.notesInHand || 0)}` : ""}
+                              </p>
+                            )}
                           </div>
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-black font-mono shrink-0 ${

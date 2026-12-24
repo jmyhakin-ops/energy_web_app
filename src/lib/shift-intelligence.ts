@@ -307,6 +307,14 @@ export interface TempClosedRecord {
   note?: string
 }
 
+export interface AttendantCoinsRecord {
+  coins: number
+  notesInHand?: number
+  pumpShiftId?: number | null
+  submittedAt: string
+  submittedBy?: string
+}
+
 const AUDIT_START = "[OPEN_AUDIT]"
 const AUDIT_END = "[/OPEN_AUDIT]"
 const CLOSE_AUDIT_START = "[CLOSE_AUDIT]"
@@ -317,6 +325,8 @@ const SHIFT_DRAFT_START = "[SHIFT_DRAFT]"
 const SHIFT_DRAFT_END = "[/SHIFT_DRAFT]"
 const TEMP_CLOSED_START = "[TEMP_CLOSED]"
 const TEMP_CLOSED_END = "[/TEMP_CLOSED]"
+const ATTENDANT_COINS_START = "[ATTENDANT_COINS]"
+const ATTENDANT_COINS_END = "[/ATTENDANT_COINS]"
 
 /**
  * Compute authoritative expected underground tank stock & automatic shift opening readings
@@ -580,6 +590,27 @@ export function stripTempClosedTag(notes: string | null | undefined): string {
   return notes.replace(/\[TEMP_CLOSED\][\s\S]*?\[\/TEMP_CLOSED\]\s*/g, "").trim()
 }
 
+export function parseAttendantCoinsNotes(notes: string | null | undefined): AttendantCoinsRecord | null {
+  if (!notes) return null
+  const startIdx = notes.indexOf(ATTENDANT_COINS_START)
+  const endIdx = notes.indexOf(ATTENDANT_COINS_END)
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return null
+  try {
+    const jsonStr = notes.slice(startIdx + ATTENDANT_COINS_START.length, endIdx).trim()
+    const parsed = JSON.parse(jsonStr) as AttendantCoinsRecord
+    if (!parsed || typeof parsed !== "object") return null
+    return {
+      coins: Number(parsed.coins || 0),
+      notesInHand: parsed.notesInHand !== undefined ? Number(parsed.notesInHand || 0) : 0,
+      pumpShiftId: parsed.pumpShiftId ?? null,
+      submittedAt: String(parsed.submittedAt || ""),
+      submittedBy: parsed.submittedBy,
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Preserve any existing [OPEN_AUDIT] block and embed [CLOSE_AUDIT] and [SHIFT_SUMMARY] when closing a shift.
  * When tempClosed is passed, keeps [SHIFT_DRAFT] and attaches [TEMP_CLOSED] for reconciliation; when omitted/null, finalizes cleanly.
@@ -594,6 +625,7 @@ export function mergeClosingHandoverNotes(
   const openBlockMatch = existingNotes?.match(/\[OPEN_AUDIT\][\s\S]*?\[\/OPEN_AUDIT\]/)
   const draftBlockMatch = tempClosed ? existingNotes?.match(/\[SHIFT_DRAFT\][\s\S]*?\[\/SHIFT_DRAFT\]/) : null
   const cashDropsMatch = existingNotes?.match(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]/)
+  const attendantCoinsMatch = existingNotes?.match(/\[ATTENDANT_COINS\][\s\S]*?\[\/ATTENDANT_COINS\]/)
   const rttEventsMatch = existingNotes?.match(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]/)
   const closeBlock = closeAudit ? `${CLOSE_AUDIT_START}${JSON.stringify(closeAudit)}${CLOSE_AUDIT_END}` : null
   const summaryBlock = shiftSummary
@@ -608,6 +640,7 @@ export function mergeClosingHandoverNotes(
     closeBlock,
     summaryBlock,
     cashDropsMatch?.[0],
+    attendantCoinsMatch?.[0],
     rttEventsMatch?.[0],
     cleanClosing,
   ].filter(Boolean) as string[]
@@ -675,6 +708,7 @@ export function mergeDraftHandoverNotes(
   const closeBlockMatch = existingNotes?.match(/\[CLOSE_AUDIT\][\s\S]*?\[\/CLOSE_AUDIT\]/)
   const summaryBlockMatch = existingNotes?.match(/\[SHIFT_SUMMARY\][\s\S]*?\[\/SHIFT_SUMMARY\]/)
   const cashDropsMatch = existingNotes?.match(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]/)
+  const attendantCoinsMatch = existingNotes?.match(/\[ATTENDANT_COINS\][\s\S]*?\[\/ATTENDANT_COINS\]/)
   const rttEventsMatch = existingNotes?.match(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]/)
   const draftBlock = `${SHIFT_DRAFT_START}${JSON.stringify(draftRecord)}${SHIFT_DRAFT_END}`
   const cleanPlain = draftRecord.remarks?.trim() || stripOpeningAuditTag(existingNotes)
@@ -685,6 +719,7 @@ export function mergeDraftHandoverNotes(
     summaryBlockMatch?.[0],
     draftBlock,
     cashDropsMatch?.[0],
+    attendantCoinsMatch?.[0],
     rttEventsMatch?.[0],
     cleanPlain,
   ].filter(Boolean) as string[]
@@ -717,6 +752,7 @@ export function stripOpeningAuditTag(notes: string | null | undefined): string {
     .replace(/\[TEMP_CLOSED\][\s\S]*?\[\/TEMP_CLOSED\]\s*/g, "")
     .replace(/\[NOZZLE_LIVE\][\s\S]*?\[\/NOZZLE_LIVE\]\s*/g, "")
     .replace(/\[CASH_DROPS\][\s\S]*?\[\/CASH_DROPS\]\s*/g, "")
+    .replace(/\[ATTENDANT_COINS\][\s\S]*?\[\/ATTENDANT_COINS\]\s*/g, "")
     .replace(/\[RTT_EVENTS\][\s\S]*?\[\/RTT_EVENTS\]\s*/g, "")
     .trim()
 }

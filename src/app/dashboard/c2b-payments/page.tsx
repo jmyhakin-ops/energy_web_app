@@ -731,21 +731,27 @@ export default function C2BPaymentsPage() {
       throw lastError || new Error("Failed to insert POS sale record")
     }
 
-    // Post-close customer payment on a closed shift: increment M-Pesa total ONLY.
-    // Meter readings (opening_reading, closing_reading, total_liters) & meter total_sales remain strictly locked.
+    // Post-close vs Temp-Closed customer M-Pesa linking:
+    // - On TEMP_CLOSED shifts (before Manager final close): increment mpesa_sales AND total_sales; meter readings stay LOCKED so next started shift isn't disturbed.
+    // - On FINAL-CLOSED shifts (after Manager final close): increment mpesa_sales ONLY; meter readings & total_sales stay LOCKED.
     if (isTargetShiftClosed) {
       const { data: shiftNow } = await supabase
         .from("pump_shifts")
-        .select("mpesa_sales")
+        .select("mpesa_sales, total_sales, handover_notes")
         .eq("pump_shift_id", resolvedShiftId)
         .single()
 
       if (shiftNow) {
+        const isTempClosedTarget = String(shiftNow.handover_notes || "").includes("[TEMP_CLOSED]")
+        const updBody: Record<string, number> = {
+          mpesa_sales: Number(shiftNow.mpesa_sales || 0) + amountKes,
+        }
+        if (isTempClosedTarget) {
+          updBody.total_sales = Number(shiftNow.total_sales || 0) + amountKes
+        }
         await supabase
           .from("pump_shifts")
-          .update({
-            mpesa_sales: Number(shiftNow.mpesa_sales || 0) + amountKes,
-          })
+          .update(updBody)
           .eq("pump_shift_id", resolvedShiftId)
       }
     }
@@ -1357,21 +1363,26 @@ export default function C2BPaymentsPage() {
       const lubAllocs = allocations.filter((a) => a.sourceTable === "lubricant_sales")
       const gasAllocs = allocations.filter((a) => a.sourceTable === "gas_sales")
 
-      // Reversing closed-shift M-Pesa link: decrement mpesa_sales ONLY, leaving meter readings & total_sales locked
+      // Reversing closed-shift M-Pesa link: decrement mpesa_sales (and total_sales if still Temp-Closed), leaving meter readings locked
       for (const alloc of allocations) {
         if (alloc.sourceTable === "sales" && alloc.isShiftClosed && alloc.shiftId) {
           const { data: shiftNow } = await supabase
             .from("pump_shifts")
-            .select("mpesa_sales")
+            .select("mpesa_sales, total_sales, handover_notes")
             .eq("pump_shift_id", alloc.shiftId)
             .single()
 
           if (shiftNow) {
+            const isTempClosedTarget = String(shiftNow.handover_notes || "").includes("[TEMP_CLOSED]")
+            const updBody: Record<string, number> = {
+              mpesa_sales: Math.max(0, Number(shiftNow.mpesa_sales || 0) - alloc.amountKes),
+            }
+            if (isTempClosedTarget) {
+              updBody.total_sales = Math.max(0, Number(shiftNow.total_sales || 0) - alloc.amountKes)
+            }
             await supabase
               .from("pump_shifts")
-              .update({
-                mpesa_sales: Math.max(0, Number(shiftNow.mpesa_sales || 0) - alloc.amountKes),
-              })
+              .update(updBody)
               .eq("pump_shift_id", alloc.shiftId)
           }
         }
