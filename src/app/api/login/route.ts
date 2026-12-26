@@ -7,8 +7,12 @@ import {
   attachSessionCookie,
   checkSlidingRateLimit,
   getClientIp,
+  mintSupabaseJwt,
   signSessionToken,
+  verifyTurnstileToken,
 } from '@/lib/server-auth'
+import { getClientDeviceId, writeServerAuditLog } from '@/lib/server-audit'
+import { verifyTotpCode } from '@/lib/totp-mfa'
 
 export const dynamic = 'force-dynamic'
 
@@ -126,11 +130,21 @@ export async function POST(req: NextRequest) {
 
     // Brute-force login rate limiter (max 12 attempts per 5 mins per IP + username)
     const clientIp = getClientIp(req)
+    const deviceId = getClientDeviceId(req)
     const rate = checkSlidingRateLimit(`login:${clientIp}:${username.toLowerCase()}`, 12, 5 * 60 * 1000)
     if (!rate.allowed) {
       return NextResponse.json(
         { success: false, error: `Too many failed login attempts. Try again in ${rate.retryAfterSec}s.` },
         { status: 429 }
+      )
+    }
+
+    // Optional Cloudflare Turnstile verification (active automatically when TURNSTILE_SECRET_KEY is set)
+    const turnstileCheck = await verifyTurnstileToken(body.turnstileToken, clientIp)
+    if (!turnstileCheck.ok) {
+      return NextResponse.json(
+        { success: false, error: turnstileCheck.error || 'Bot check failed' },
+        { status: 403 }
       )
     }
 
@@ -206,16 +220,87 @@ export async function POST(req: NextRequest) {
     }
 
     if (matched) {
-      const sessionToken = await signSessionToken({
-        uid: matched.user_id,
-        usr: matched.username,
-        rid: matched.role_id,
-        rname: matched.roleName,
-        schema: matched.schema,
+      // Enforce Authenticator App (TOTP) MFA if user is enrolled in app_settings.mfa_enrollments_v1
+      try {
+        const mfaDb = createClient(supabaseUrl, supabaseKey, { db: { schema: matched.schema } })
+        const { data: cfg } = await mfaDb
+          .from('app_settings')
+          .select('settings_json')
+          .eq('station_id', 0)
+          .maybeSingle()
+        const sj = (cfg?.settings_json || {}) as Record<string, unknown>
+        const mfaMap = (sj.mfa_enrollments_v1 || {}) as Record<
+          string,
+          { enabled?: boolean; secret?: string }
+        >
+        const mfaEntry = mfaMap[matched.username.toLowerCase()]
+        if (mfaEntry?.enabled && mfaEntry.secret) {
+          const totpCode = String(body.totpCode || '').trim()
+          if (!totpCode) {
+            return NextResponse.json({
+              success: false,
+              mfaRequired: true,
+              username: matched.username,
+              schema: matched.schema,
+              message: 'Enter your 6-digit Authenticator App code to complete sign-in.',
+            })
+          }
+          if (!verifyTotpCode(mfaEntry.secret, totpCode)) {
+            await writeServerAuditLog(matched.schema, {
+              actor_user_id: matched.user_id,
+              actor_username: matched.username,
+              actor_role: matched.roleName,
+              action: 'LOGIN_MFA_FAILED',
+              entity_type: 'auth',
+              entity_id: matched.username,
+              summary: `Invalid TOTP MFA code for ${matched.username}`,
+              ip_address: clientIp,
+              device_id: deviceId,
+              source: 'web',
+            })
+            return NextResponse.json(
+              { success: false, mfaRequired: true, error: 'Invalid 6-digit Authenticator code.' },
+              { status: 401 }
+            )
+          }
+        }
+      } catch {
+        // Ignore if app_settings doesn't exist yet
+      }
+
+      const [sessionToken, supabaseJwt] = await Promise.all([
+        signSessionToken({
+          uid: matched.user_id,
+          usr: matched.username,
+          rid: matched.role_id,
+          rname: matched.roleName,
+          schema: matched.schema,
+        }),
+        mintSupabaseJwt({
+          uid: matched.user_id,
+          usr: matched.username,
+          rid: matched.role_id,
+          rname: matched.roleName,
+          schema: matched.schema,
+        }),
+      ])
+
+      await writeServerAuditLog(matched.schema, {
+        actor_user_id: matched.user_id,
+        actor_username: matched.username,
+        actor_role: matched.roleName,
+        action: 'LOGIN_SUCCESS',
+        entity_type: 'auth',
+        entity_id: matched.username,
+        summary: `Authenticated ${matched.username} (${matched.roleName}) in schema ${matched.schema}`,
+        ip_address: clientIp,
+        device_id: deviceId,
+        source: 'web',
       })
 
       const response = NextResponse.json({
         success: true,
+        supabaseJwt,
         user: {
           id: matched.user_id,
           fullName: matched.full_name,

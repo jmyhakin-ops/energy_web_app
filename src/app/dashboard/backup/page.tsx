@@ -137,6 +137,25 @@ export default function DatabaseBackupPage() {
   } | null>(null)
   const [previewEntryName, setPreviewEntryName] = useState<string | null>(null)
 
+  const [objectLockConfig, setObjectLockConfig] = useState<{
+    configured: boolean
+    provider: string
+    bucket: string
+    retentionDays: number
+    lockMode: string
+    encryptionConfigured: boolean
+  } | null>(null)
+  const [pushingWorm, setPushingWorm] = useState(false)
+  const [testingRestore, setTestingRestore] = useState(false)
+  const [restoreTestReport, setRestoreTestReport] = useState<{
+    ok: boolean
+    verifiedTables: number
+    verifiedRows: number
+    durationMs: number
+    sha256: string
+    errors: string[]
+  } | null>(null)
+
   const fetchInventory = useCallback(async (overrideSchema?: string) => {
     setLoading(true)
     try {
@@ -155,6 +174,9 @@ export default function DatabaseBackupPage() {
       setCanExportCredentials(Boolean(data.canExportCredentials))
       setTables((data.tables || []) as TableInspectInfo[])
       setHistory((data.history || []) as BackupHistoryEntry[])
+      if (data.objectLockConfig) {
+        setObjectLockConfig(data.objectLockConfig)
+      }
       if (data.schedule) {
         setSchedule(data.schedule as BackupScheduleConfig)
         setFormat((data.schedule.preferredFormat as BackupFormat) || "zip")
@@ -306,6 +328,84 @@ export default function DatabaseBackupPage() {
       toast.error("Backup Failed", getErrorMessage(err))
     } finally {
       setExporting(false)
+    }
+  }
+
+  const pushOffsiteWormBackup = async () => {
+    setPushingWorm(true)
+    try {
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({
+          schema: activeSchema,
+          format,
+          categories: selectedCategories,
+          includeCsv,
+          includeSql,
+          includeCredentials: includeCredentials && canExportCredentials,
+          pushToObjectLock: true,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Object-Lock upload failed")
+      }
+      const up = data.upload
+      toast.success(
+        "Immutable WORM Off-Site Backup Stored!",
+        `Locked in ${up.bucket} (${up.lockMode}) until ${up.retainUntilIso.slice(0, 10)}`
+      )
+      await fetchInventory(activeSchema)
+    } catch (err) {
+      toast.error("WORM Off-Site Backup", getErrorMessage(err))
+    } finally {
+      setPushingWorm(false)
+    }
+  }
+
+  const runRestoreDryRunTest = async () => {
+    setTestingRestore(true)
+    try {
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-db-schema": activeSchema,
+        },
+        body: JSON.stringify({
+          schema: activeSchema,
+          action: "test_restore",
+          categories: selectedCategories,
+          includeCsv,
+          includeSql: true,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!data) throw new Error("Empty restore test response")
+      setRestoreTestReport({
+        ok: Boolean(data.success),
+        verifiedTables: Number(data.verifiedTables || 0),
+        verifiedRows: Number(data.verifiedRows || 0),
+        durationMs: Number(data.durationMs || 0),
+        sha256: String(data.sha256 || ""),
+        errors: Array.isArray(data.errors) ? data.errors : [],
+      })
+      if (data.success) {
+        toast.success(
+          "Restore Integrity Test Passed (0 Errors!)",
+          `Verified ${data.verifiedTables} tables & ${Number(data.verifiedRows || 0).toLocaleString()} rows in ${data.durationMs}ms.`
+        )
+      } else {
+        toast.error("Restore Verification Warnings", (data.errors || []).join("; "))
+      }
+    } catch (err) {
+      toast.error("Restore Test Failed", getErrorMessage(err))
+    } finally {
+      setTestingRestore(false)
     }
   }
 
@@ -758,7 +858,7 @@ export default function DatabaseBackupPage() {
                     </label>
                   )}
 
-                  <div className="pt-2">
+                  <div className="pt-2 space-y-2">
                     <Button
                       variant="aurora"
                       size="lg"
@@ -771,6 +871,75 @@ export default function DatabaseBackupPage() {
                         ? "Compressing Selected Database Modules..."
                         : `Compress & Download ${format.toUpperCase()} (${stats.selectedRows.toLocaleString()} Rows · ~${formatBytes(stats.selectedCompBytes)})`}
                     </Button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <Button
+                        variant="success"
+                        size="sm"
+                        onClick={pushOffsiteWormBackup}
+                        disabled={pushingWorm || loading || stats.selectedTablesCount === 0}
+                        className="w-full"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        {pushingWorm
+                          ? "Locking Off-Site..."
+                          : objectLockConfig?.configured
+                          ? `Push WORM (${objectLockConfig.provider.toUpperCase()})`
+                          : "Push to B2 / S3 Lock"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={runRestoreDryRunTest}
+                        disabled={testingRestore || loading || stats.selectedTablesCount === 0}
+                        className="w-full"
+                      >
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        {testingRestore ? "Testing Restore..." : "Test Restore (0 Errors)"}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* 3-2-1-1-0 Object Lock Status & Restore Verification Result */}
+                  <div className="rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] p-3 text-[11px] space-y-1.5">
+                    <div className="flex items-center justify-between font-black text-[#0A224E]">
+                      <span>3-2-1-1-0 Immutable Off-Site Vault</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9.5px] font-black ${
+                          objectLockConfig?.configured
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {objectLockConfig?.configured
+                          ? `${objectLockConfig.lockMode} · ${objectLockConfig.retentionDays}d WORM`
+                          : "ENV SETUP NEEDED"}
+                      </span>
+                    </div>
+                    {objectLockConfig?.configured ? (
+                      <p className="text-slate-600">
+                        Target: <strong>{objectLockConfig.bucket}</strong> ({objectLockConfig.provider}) · AES-256-GCM:{" "}
+                        <strong>{objectLockConfig.encryptionConfigured ? "ACTIVE" : "OPTIONAL"}</strong>
+                      </p>
+                    ) : (
+                      <p className="text-slate-600 leading-snug">
+                        For ransomware-proof off-site backups (Backblaze B2 10 GB Free or AWS S3), add{" "}
+                        <code>BACKUP_S3_ENDPOINT</code>, <code>BACKUP_S3_BUCKET</code>, <code>BACKUP_S3_ACCESS_KEY</code>,{" "}
+                        <code>BACKUP_S3_SECRET_KEY</code> &amp; <code>BACKUP_ENCRYPTION_KEY</code> in Vercel.
+                      </p>
+                    )}
+                    {restoreTestReport && (
+                      <div
+                        className={`mt-1.5 p-2 rounded-xl border text-[10.5px] font-bold ${
+                          restoreTestReport.ok
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                            : "bg-rose-50 border-rose-200 text-rose-800"
+                        }`}
+                      >
+                        Dry-Run Restore: {restoreTestReport.ok ? "PASSED (0 Errors)" : "FAILED"} ·{" "}
+                        {restoreTestReport.verifiedTables} tables · {restoreTestReport.verifiedRows.toLocaleString()} rows ·{" "}
+                        {restoreTestReport.durationMs}ms · SHA-256: {restoreTestReport.sha256.slice(0, 12)}…
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="absolute inset-x-0 bottom-0">

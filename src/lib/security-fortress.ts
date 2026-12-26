@@ -37,7 +37,22 @@ export const DEFAULT_SECURITY_POLICY: SecurityFortressPolicy = {
   rejectSandboxInProduction: true,
 }
 
-// Known official Safaricom Daraja API callback IP ranges in Kenya
+// Exact official Safaricom Daraja Gateway Egress IPs + CIDR ranges in Kenya
+export const SAFARICOM_OFFICIAL_GATEWAY_IPS: string[] = [
+  "196.201.214.200",
+  "196.201.214.206",
+  "196.201.214.207",
+  "196.201.214.208",
+  "196.201.213.114",
+  "196.201.213.44",
+  "196.201.212.127",
+  "196.201.212.138",
+  "196.201.212.129",
+  "196.201.212.136",
+  "196.201.212.74",
+  "196.201.212.69",
+]
+
 export const SAFARICOM_KNOWN_CIDRS: string[] = [
   "196.201.212.0/22", // 196.201.212.0 - 196.201.215.255 (Safaricom primary G2/Daraja egress block)
   "196.201.216.0/24", // 196.201.216.x Safaricom secondary egress block
@@ -113,6 +128,9 @@ export function isTrustedDarajaIp(ip: string | null | undefined, customCidrs: st
   const clean = ip.replace(/^::ffff:/i, "").trim()
   if (clean === "127.0.0.1" || clean === "::1" || clean.startsWith("10.") || clean.startsWith("192.168.")) {
     return { trusted: false, isLocalOrInternal: true, matchedRule: "local-loopback" }
+  }
+  if (SAFARICOM_OFFICIAL_GATEWAY_IPS.includes(clean)) {
+    return { trusted: true, isLocalOrInternal: false, matchedRule: `exact:${clean}` }
   }
   for (const cidr of [...SAFARICOM_KNOWN_CIDRS, ...customCidrs]) {
     if (isIpInCidr(clean, cidr)) {

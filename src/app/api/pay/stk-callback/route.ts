@@ -92,15 +92,61 @@ export async function POST(request: NextRequest) {
     const db = getPrimaryDb(schema)
     const fortress = await loadSecurityFortressState(schema)
 
-    // Verify CheckoutRequestID actually exists as an initiated STK request & check amount tampering
+    // Cross-Verify STK CheckoutRequestID exists & belongs to an active/pending request created by our stkpush!
     if (db) {
       const { data: existingStk } = await db
         .from("mpesa_transactions")
-        .select("id, station_id, amount, status")
+        .select("id, station_id, amount, status, mpesa_receipt_number")
         .eq("checkout_request_id", checkoutId)
         .maybeSingle()
 
-      if (resultCode === 0 && existingStk && callbackAmount !== null) {
+      if (!existingStk) {
+        await recordSecurityIncident(schema, {
+          station_id: stationIdNum || null,
+          severity: "critical",
+          event_type: "STK_UNKNOWN_CHECKOUT_BLOCKED",
+          source_ip: sourceIp,
+          receipt_no: receipt,
+          amount: callbackAmount,
+          summary: `Blocked forged STK callback for unknown CheckoutRequestID: ${checkoutId}`,
+        })
+        return NextResponse.json(
+          { ResultCode: 1, ResultDesc: "Unknown CheckoutRequestID rejected" },
+          { status: 403 }
+        )
+      }
+
+      if (String(existingStk.status || "").toLowerCase() === "completed") {
+        // Idempotent replay protection on already-settled STK transactions
+        return NextResponse.json({ ResultCode: 0, ResultDesc: "Already settled" })
+      }
+
+      if (resultCode === 0 && receipt) {
+        const cleanReceipt = receipt.trim().toUpperCase()
+        const { data: dupReceipt } = await db
+          .from("mpesa_transactions")
+          .select("id, checkout_request_id")
+          .ilike("mpesa_receipt_number", cleanReceipt)
+          .neq("checkout_request_id", checkoutId)
+          .limit(1)
+        if (dupReceipt && dupReceipt.length > 0) {
+          await recordSecurityIncident(schema, {
+            station_id: stationIdNum || existingStk.station_id || null,
+            severity: "critical",
+            event_type: "STK_RECEIPT_REPLAY_BLOCKED",
+            source_ip: sourceIp,
+            receipt_no: cleanReceipt,
+            amount: callbackAmount,
+            summary: `Blocked duplicate STK receipt ${cleanReceipt} on ${checkoutId}`,
+          })
+          return NextResponse.json(
+            { ResultCode: 1, ResultDesc: "Duplicate receipt rejected" },
+            { status: 409 }
+          )
+        }
+      }
+
+      if (resultCode === 0 && callbackAmount !== null) {
         const expectedAmt = Number(existingStk.amount || 0)
         if (expectedAmt > 0 && Math.abs(callbackAmount - expectedAmt) > 1) {
           await recordSecurityIncident(schema, {
@@ -123,12 +169,12 @@ export async function POST(request: NextRequest) {
       if (resultCode === 0 && fortress.policy.stkLiveCrossVerify) {
         const liveCheck = await verifyStkCallbackWithSafaricom({
           schema,
-          stationId: stationIdNum || (existingStk?.station_id ? Number(existingStk.station_id) : null),
+          stationId: stationIdNum || (existingStk.station_id ? Number(existingStk.station_id) : null),
           checkoutRequestId: checkoutId,
         })
         if (!liveCheck.skipped && !liveCheck.verified) {
           await recordSecurityIncident(schema, {
-            station_id: stationIdNum || (existingStk?.station_id ? Number(existingStk.station_id) : null),
+            station_id: stationIdNum || (existingStk.station_id ? Number(existingStk.station_id) : null),
             severity: "critical",
             event_type: "STK_FORGERY_BLOCKED",
             source_ip: sourceIp,

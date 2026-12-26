@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getSessionFromRequest } from "@/lib/server-auth"
+import { getSessionFromRequest, mintSupabaseJwt } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -8,8 +8,16 @@ export async function GET(request: NextRequest) {
   if (!session) {
     return NextResponse.json({ authenticated: false }, { status: 401 })
   }
+  const supabaseJwt = await mintSupabaseJwt({
+    uid: session.uid,
+    usr: session.usr,
+    rid: session.rid,
+    rname: session.rname,
+    schema: session.schema,
+  })
   return NextResponse.json({
     authenticated: true,
+    supabaseJwt,
     user: {
       id: session.uid,
       username: session.usr,

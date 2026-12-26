@@ -52,7 +52,7 @@ import {
   Lock,
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
-import { supabase, isSupabaseConfigured } from "@/lib/supabase"
+import { applySupabaseSessionJwt, supabase, isSupabaseConfigured } from "@/lib/supabase"
 import { canAccessSettings } from "@/lib/permissions"
 import { triggerAppLockScreen } from "@/components/SessionTimeout"
 import { PosBottomTaskbar } from "./pos-bottom-taskbar"
@@ -247,6 +247,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     fetch("/api/session", { cache: "no-store" })
       .then(async (res) => {
         if (res.status === 401) {
+          applySupabaseSessionJwt(null)
           try {
             localStorage.removeItem("currentUser")
             localStorage.removeItem("user_session")
@@ -257,6 +258,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         if (res.ok) {
           const data = await res.json().catch(() => null)
           if (data?.authenticated && data?.user) {
+            applySupabaseSessionJwt(data.supabaseJwt, data.user.schema)
             setUser((prev) => ({
               ...(prev || {}),
               id: data.user.id ?? prev?.id,
@@ -402,6 +404,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     try {
       await fetch("/api/logout", { method: "POST" })
     } catch {}
+    applySupabaseSessionJwt(null)
     try {
       localStorage.removeItem("currentUser")
       localStorage.removeItem("user_session")

@@ -1,3 +1,4 @@
+import crypto from "node:crypto"
 import { NextRequest } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { sanitizeDbSchema } from "@/lib/supabase"
@@ -14,6 +15,7 @@ export interface AuditLogInput {
   before_data?: Record<string, unknown> | null
   after_data?: Record<string, unknown> | null
   ip_address?: string | null
+  device_id?: string | null
   source?: "web" | "android" | "api" | "webhook"
 }
 
@@ -54,8 +56,18 @@ export function getClientIp(request?: NextRequest | Request | null): string | nu
   return realIp ? realIp.slice(0, 80) : null
 }
 
+export function getClientDeviceId(request?: NextRequest | Request | null): string | null {
+  if (!request) return null
+  const explicit = request.headers.get("x-device-id")?.trim()
+  if (explicit) return explicit.slice(0, 80)
+  const ua = request.headers.get("user-agent") || ""
+  const lang = request.headers.get("accept-language") || ""
+  if (!ua && !lang) return null
+  return `DEV-${crypto.createHash("sha256").update(`${ua}|${lang}`).digest("hex").slice(0, 16).toUpperCase()}`
+}
+
 /**
- * Persists an immutable audit trail entry into `audit_logs`.
+ * Persists an immutable, hash-stamped audit trail entry into `audit_logs`.
  * Gracefully returns `{ ok: false, tableReady: false }` if the migration hasn't run yet.
  */
 export async function writeServerAuditLog(
@@ -65,6 +77,34 @@ export async function writeServerAuditLog(
   try {
     const conn = getServerSupabase(schema)
     if (!conn) return { ok: false, tableReady: false, error: "Supabase not configured" }
+
+    const recordedAt = new Date().toISOString()
+    const integrityHash = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          schema,
+          recordedAt,
+          actor: entry.actor_username || entry.actor_user_id || "system",
+          action: entry.action,
+          entity_type: entry.entity_type,
+          entity_id: entry.entity_id ?? null,
+          ip: entry.ip_address ?? null,
+          device: entry.device_id ?? null,
+          before: entry.before_data ?? null,
+          after: entry.after_data ?? null,
+        })
+      )
+      .digest("hex")
+
+    const afterEnriched: Record<string, unknown> = {
+      ...(entry.after_data && typeof entry.after_data === "object" ? entry.after_data : {}),
+      _integrity: {
+        device_id: entry.device_id || null,
+        sha256: integrityHash,
+        recorded_at: recordedAt,
+      },
+    }
 
     const { error } = await conn.client.from("audit_logs").insert([
       {
@@ -80,7 +120,7 @@ export async function writeServerAuditLog(
             : null,
         summary: entry.summary ? String(entry.summary).slice(0, 500) : null,
         before_data: entry.before_data ?? null,
-        after_data: entry.after_data ?? null,
+        after_data: afterEnriched,
         ip_address: entry.ip_address ? String(entry.ip_address).slice(0, 80) : null,
         source: entry.source || "web",
       },

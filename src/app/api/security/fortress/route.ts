@@ -1,8 +1,14 @@
 import crypto from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { sanitizeDbSchema } from "@/lib/supabase"
-import { isUsingExplicitAuthSecret, requireAuthenticatedApi } from "@/lib/server-auth"
+import {
+  isSupabaseJwtSecretConfigured,
+  isTurnstileConfigured,
+  isUsingExplicitAuthSecret,
+  requireAuthenticatedApi,
+} from "@/lib/server-auth"
 import { getServerSupabase } from "@/lib/server-audit"
+import { getObjectLockConfig } from "@/lib/object-lock-backup"
 import { resolveDarajaWebhookSecurity } from "@/lib/daraja-webhook-security"
 import {
   DEFAULT_SECURITY_POLICY,
@@ -56,42 +62,71 @@ export async function GET(request: NextRequest) {
     const authSecretStrong = isUsingExplicitAuthSecret()
     const strictAuthFlag = process.env.REQUIRE_STRICT_AUTH_SECRET === "true"
     const webhookSecretEnv = Boolean(process.env.DARAJA_WEBHOOK_SECRET?.trim())
+    const supabaseJwtConfigured = isSupabaseJwtSecretConfigured()
+    const turnstileConfigured = isTurnstileConfigured()
+    const objectLockCfg = getObjectLockConfig()
 
-    // Compute 0-100 Security Posture Score across 8 defense dimensions
+    // Check TOTP MFA enrollments count in app_settings
+    let mfaEnrolledCount = 0
+    if (conn) {
+      try {
+        const { data: mfaApp } = await conn.client
+          .from("app_settings")
+          .select("settings_json")
+          .eq("station_id", 0)
+          .maybeSingle()
+        const sj = (mfaApp?.settings_json || {}) as Record<string, unknown>
+        const mfaMap = (sj.mfa_enrollments_v1 || {}) as Record<string, { enabled?: boolean }>
+        mfaEnrolledCount = Object.values(mfaMap).filter((v) => v?.enabled).length
+      } catch {
+        // optional
+      }
+    }
+
+    // Compute 0-100 Security Posture Score across all defense dimensions
     const checks = [
       {
         id: "shortcode_lock",
         label: "Mandatory BusinessShortCode & Station Match",
         passed: fortressState.policy.requireKnownShortCode,
-        points: 15,
+        points: 10,
         detail: fortressState.policy.requireKnownShortCode
           ? "Rejects callbacks missing BusinessShortCode or targeting unregistered Tills"
           : "Disabled — enable immediately to stop empty-shortcode injection",
       },
       {
         id: "stk_live_verify",
-        label: "STK Push Live Safaricom Cross-Verification",
+        label: "STK Push CheckoutID + Live Safaricom Cross-Verification",
         passed: fortressState.policy.stkLiveCrossVerify,
-        points: 15,
+        points: 10,
         detail: fortressState.policy.stkLiveCrossVerify
-          ? "Queries Safaricom /stkpushquery/v1/query directly before marking any sale M-PESA"
+          ? "Validates CheckoutRequestID pre-existence + queries Safaricom /stkpushquery directly"
           : "Disabled — enable to prevent forged STK completion callbacks",
       },
       {
         id: "receipt_forensics",
-        label: "Receipt Syntax, Duplicate & Replay Forensics",
+        label: "Receipt Syntax, Unique Index & Replay Forensics",
         passed: fortressState.policy.strictReceiptForensics && fortressState.policy.blockDuplicateReceiptAcrossTables,
-        points: 15,
-        detail: "Validates 14-digit TransTime window, receipt format, and cross-table duplicate replay",
+        points: 10,
+        detail: "Enforces UNIQUE receipt indexes, 14-digit TransTime window & cross-table replay block",
       },
       {
         id: "service_role_key",
         label: "Server SUPABASE_SERVICE_ROLE_KEY Configured",
         passed: usingServiceRole,
-        points: 15,
+        points: 10,
         detail: usingServiceRole
           ? "Server routes run with isolated service_role privileges (safe to revoke anon inserts)"
           : "Set SUPABASE_SERVICE_ROLE_KEY in Vercel so DB direct-insert firewall can lock out ANON_KEY",
+      },
+      {
+        id: "supabase_jwt_rls",
+        label: "Multi-Tenant Custom Supabase JWT (SUPABASE_JWT_SECRET + RLS)",
+        passed: supabaseJwtConfigured,
+        points: 10,
+        detail: supabaseJwtConfigured
+          ? "Server /api/login mints HS256 station_schema JWT for PostgreSQL RLS & db_pre_request"
+          : "Add SUPABASE_JWT_SECRET in Vercel + run Step 3 SQL to lock tenant schemas inside Postgres",
       },
       {
         id: "auth_secret",
@@ -104,16 +139,16 @@ export async function GET(request: NextRequest) {
       },
       {
         id: "native_fortress_tables",
-        label: "PostgreSQL Anti-Tamper Triggers & Quarantine Tables",
+        label: "Append-Only Audit Logs, Quarantine & DB Triggers",
         passed: fortressState.nativeTablesReady && auditTableReady,
-        points: 15,
+        points: 10,
         detail: fortressState.nativeTablesReady
-          ? "Native c2b_quarantine, security_incidents & DB triggers installed"
-          : "Run migrations/ultra_database_fortress.sql in Supabase SQL Editor",
+          ? "Native c2b_quarantine, immutable audit_logs & security_incidents triggers active"
+          : "Run Step 1 SQL inside Database Locks tab in Supabase SQL Editor",
       },
       {
         id: "daraja_webhook_token",
-        label: "Daraja Callback Webhook Secret (STK + C2B)",
+        label: "Daraja Callback Webhook Secret (STK + C2B + Edge)",
         passed: Boolean(darajaSecurity.token) && (darajaSecurity.enforceStk || webhookSecretEnv),
         points: 10,
         detail: darajaSecurity.token
@@ -121,11 +156,23 @@ export async function GET(request: NextRequest) {
           : "Apply webhook key in Settings -> Daraja or add DARAJA_WEBHOOK_SECRET",
       },
       {
-        id: "ip_allowlist",
-        label: "Safaricom Daraja IP CIDR Guard Active",
-        passed: fortressState.policy.ipAllowlistMode === "quarantine_unknown" || fortressState.policy.ipAllowlistMode === "strict_block",
-        points: 5,
-        detail: `Current IP mode: ${fortressState.policy.ipAllowlistMode} (Audit logs all unlisted IPs even in audit mode)`,
+        id: "object_lock_backup",
+        label: "Immutable Off-Site 3-2-1-1-0 Backup (Backblaze B2 / S3 Object Lock)",
+        passed: objectLockCfg.configured,
+        points: 10,
+        detail: objectLockCfg.configured
+          ? `${objectLockCfg.provider.toUpperCase()} (${objectLockCfg.lockMode} · ${objectLockCfg.retentionDays}d WORM${objectLockCfg.encryptionConfigured ? " + AES-256-GCM" : ""})`
+          : "Configure BACKUP_S3_* in Vercel for automated WORM Object-Lock backups",
+      },
+      {
+        id: "ip_allowlist_mfa",
+        label: "Safaricom IP Allowlist & Authenticator App MFA",
+        passed:
+          fortressState.policy.ipAllowlistMode === "quarantine_unknown" ||
+          fortressState.policy.ipAllowlistMode === "strict_block" ||
+          mfaEnrolledCount > 0,
+        points: 10,
+        detail: `IP mode: ${fortressState.policy.ipAllowlistMode} · TOTP MFA users: ${mfaEnrolledCount} · Turnstile: ${turnstileConfigured ? "ON" : "OPTIONAL"}`,
       },
     ]
 
@@ -138,6 +185,11 @@ export async function GET(request: NextRequest) {
       checks,
       envDiagnostics: {
         usingServiceRole,
+        supabaseJwtConfigured,
+        turnstileConfigured,
+        objectLockConfigured: objectLockCfg.configured,
+        objectLockProvider: objectLockCfg.provider,
+        mfaEnrolledCount,
         authSecretStrong,
         strictAuthFlag,
         webhookSecretEnv,

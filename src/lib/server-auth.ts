@@ -22,6 +22,7 @@ export function isUsingExplicitAuthSecret(): boolean {
     process.env.AUTH_SESSION_SECRET,
     process.env.SESSION_SECRET,
     process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SUPABASE_JWT_SECRET,
     process.env.DARAJA_WEBHOOK_SECRET,
     process.env.MPESA_CONSUMER_SECRET,
     process.env.AFRICASTALKING_API_KEY,
@@ -31,12 +32,109 @@ export function isUsingExplicitAuthSecret(): boolean {
   return candidates.some((v) => typeof v === "string" && v.trim().length >= 16)
 }
 
+export function isSupabaseJwtSecretConfigured(): boolean {
+  const s = (process.env.SUPABASE_JWT_SECRET || "").trim()
+  return s.length >= 24
+}
+
+export function isTurnstileConfigured(): boolean {
+  return Boolean(
+    (process.env.TURNSTILE_SECRET_KEY || "").trim() &&
+      (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim()
+  )
+}
+
+export async function verifyTurnstileToken(
+  token: string | null | undefined,
+  remoteIp?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const secret = (process.env.TURNSTILE_SECRET_KEY || "").trim()
+  if (!secret) return { ok: true }
+  const clean = (token || "").trim()
+  if (!clean) {
+    return { ok: false, error: "Bot protection check required. Please complete Turnstile verification." }
+  }
+  try {
+    const form = new URLSearchParams()
+    form.set("secret", secret)
+    form.set("response", clean)
+    if (remoteIp && remoteIp !== "unknown") form.set("remoteip", remoteIp)
+
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+      cache: "no-store",
+    })
+    const json = (await res.json().catch(() => null)) as { success?: boolean; "error-codes"?: string[] } | null
+    if (!json?.success) {
+      return {
+        ok: false,
+        error: `Cloudflare Turnstile verification failed (${(json?.["error-codes"] || []).join(",") || "invalid"})`,
+      }
+    }
+    return { ok: true }
+  } catch {
+    return { ok: false, error: "Unable to verify Cloudflare Turnstile challenge" }
+  }
+}
+
+/**
+ * Mints a custom signed Supabase PostgreSQL JWT (HS256) when SUPABASE_JWT_SECRET is set.
+ * Carries `role: "authenticated"` and `station_schema` claims so PostgreSQL RLS and
+ * `db_pre_request()` strictly isolate tenant schemas (`public`, `stn_*`).
+ */
+export async function mintSupabaseJwt(
+  input: { uid: number; usr: string; rid: number; rname: string; schema: string },
+  maxAgeSec = SESSION_MAX_AGE_SEC
+): Promise<string | null> {
+  const jwtSecret = (process.env.SUPABASE_JWT_SECRET || "").trim()
+  if (!jwtSecret || jwtSecret.length < 24) return null
+
+  const nowSec = Math.floor(Date.now() / 1000)
+  const cleanSchema = sanitizeDbSchema(input.schema)
+  const headerB64 = toBase64Url(
+    new TextEncoder().encode(JSON.stringify({ alg: "HS256", typ: "JWT" }))
+  )
+  const payloadB64 = toBase64Url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        aud: "authenticated",
+        role: "authenticated",
+        sub: String(input.uid),
+        uid: input.uid,
+        usr: input.usr,
+        rid: input.rid,
+        rname: input.rname,
+        station_schema: cleanSchema,
+        iat: nowSec,
+        exp: nowSec + maxAgeSec,
+      })
+    )
+  )
+  const signingInput = `${headerB64}.${payloadB64}`
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(jwtSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  )
+  const sigBuf = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(signingInput)
+  )
+  return `${signingInput}.${toBase64Url(new Uint8Array(sigBuf))}`
+}
+
 // Web Crypto compatible across BOTH Next.js Edge Middleware and Node.js API Routes
 function getSigningSecret(): string {
   const explicit =
     process.env.AUTH_SESSION_SECRET ||
     process.env.SESSION_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_JWT_SECRET ||
     process.env.DARAJA_WEBHOOK_SECRET ||
     process.env.MPESA_CONSUMER_SECRET ||
     process.env.AFRICASTALKING_API_KEY ||

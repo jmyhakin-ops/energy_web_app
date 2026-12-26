@@ -44,10 +44,13 @@ import {
 } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import {
+  applySupabaseSessionJwt,
   getActiveDbSchema,
   setActiveDbSchema,
   sanitizeDbSchema,
 } from "@/lib/supabase"
+
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || ""
 
 const OTP_LENGTH = 6
 const REMEMBER_USERNAME_KEY = "alpha_remember_username"
@@ -222,7 +225,9 @@ export default function LoginPage() {
   const [rememberUsername, setRememberUsername] = useState(false)
   const [selectedModule, setSelectedModule] = useState<ModuleId>("fuel")
   const [selectedRole, setSelectedRole] = useState<RoleHintId>("Admin")
-  const [step, setStep] = useState<"credentials" | "otp">("credentials")
+  const [step, setStep] = useState<"credentials" | "otp" | "mfa">("credentials")
+  const [totpCode, setTotpCode] = useState("")
+  const [turnstileToken, setTurnstileToken] = useState("")
   const [otp, setOtp] = useState("")
   const [userPhone] = useState("")
   const [resendTimer, setResendTimer] = useState(0)
@@ -242,6 +247,25 @@ export default function LoginPage() {
       // Ignore storage access restrictions
     }
   }, [])
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || step !== "credentials") return
+    const w = window as unknown as {
+      onAlphaTurnstileSuccess?: (tok: string) => void
+      onAlphaTurnstileExpired?: () => void
+    }
+    w.onAlphaTurnstileSuccess = (tok: string) => setTurnstileToken(tok)
+    w.onAlphaTurnstileExpired = () => setTurnstileToken("")
+
+    if (!document.getElementById("cf-turnstile-script")) {
+      const s = document.createElement("script")
+      s.id = "cf-turnstile-script"
+      s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js"
+      s.async = true
+      s.defer = true
+      document.head.appendChild(s)
+    }
+  }, [step])
 
   // Isolated PostgreSQL tenant DB schema support (same Supabase project, separate schema)
   const [dbSchema, setDbSchema] = useState("public")
@@ -433,10 +457,20 @@ export default function LoginPage() {
           username: formData.username.trim(),
           password: formData.password,
           schema: dbSchema,
+          ...(totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
+          ...(turnstileToken ? { turnstileToken } : {}),
         }),
       })
 
       const result = await response.json()
+
+      if (result.mfaRequired && !result.success) {
+        setStep("mfa")
+        setFormError(result.error || null)
+        toast.info("Authenticator MFA Required", "Enter the 6-digit code from your Authenticator App.")
+        setLoading(false)
+        return
+      }
 
       if (!response.ok || !result.success) {
         const msg = result.error || "Invalid username or password"
@@ -461,6 +495,7 @@ export default function LoginPage() {
       const resolvedSchema = sanitizeDbSchema(result.user?.schema || dbSchema)
       const switchedTenant = resolvedSchema !== getActiveDbSchema()
       setActiveDbSchema(resolvedSchema)
+      applySupabaseSessionJwt(result.supabaseJwt, resolvedSchema)
 
       toast.success("Login Successful", `Welcome, ${result.user?.fullName || result.user?.username}`)
       const targetPath = returnToPath || "/dashboard"
@@ -1100,6 +1135,18 @@ export default function LoginPage() {
                         </div>
                       )}
 
+                      {TURNSTILE_SITE_KEY && (
+                        <div className="flex justify-center pt-1">
+                          <div
+                            className="cf-turnstile"
+                            data-sitekey={TURNSTILE_SITE_KEY}
+                            data-callback="onAlphaTurnstileSuccess"
+                            data-expired-callback="onAlphaTurnstileExpired"
+                            data-theme="light"
+                          />
+                        </div>
+                      )}
+
                       {/* Signature Glossy Navy Capsule CTA */}
                       <button
                         type="submit"
@@ -1163,6 +1210,86 @@ export default function LoginPage() {
                   {/* Signature Bottom Curved Blue Wave inside Card */}
                   <div className="absolute inset-x-0 bottom-0">
                     <AlphaPlusWaveSvg heightClass="h-3.5" gradId="alphaLoginCardWave" />
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Authenticator App (TOTP) MFA Step */}
+              {step === "mfa" && (
+                <motion.div
+                  key="mfa"
+                  initial={{ opacity: 0, x: 20 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -20 }}
+                  className="relative w-full max-w-[440px] rounded-[24px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_18px_50px_rgba(10,61,145,0.14)] overflow-hidden p-5 sm:p-6 pb-8 space-y-3.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep("credentials")
+                      setTotpCode("")
+                      setFormError(null)
+                    }}
+                    className="inline-flex items-center gap-1.5 text-slate-500 hover:text-[#0A224E] text-xs font-bold"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Back to credentials
+                  </button>
+
+                  <div className="text-center">
+                    <div className="w-11 h-11 rounded-xl bg-[#0A224E] flex items-center justify-center mb-2.5 shadow-md mx-auto">
+                      <ShieldCheck className="w-5 h-5 text-[#34D399]" />
+                    </div>
+                    <h3 className="text-lg font-black text-[#0A224E]">Authenticator App Verification</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Enter the 6-digit code from Google Authenticator / Authy for{" "}
+                      <span className="font-semibold text-[#0A224E]">@{formData.username.trim()}</span>
+                    </p>
+                  </div>
+
+                  {formError && (
+                    <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{formError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleCredentialsSubmit} className="space-y-3.5">
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-[#1D4ED8] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                        placeholder="000000"
+                        maxLength={6}
+                        className="w-full pl-10 pr-4 py-3 bg-[#F8FBFF] border border-[#BFDBFE] rounded-[14px] text-[#0A224E] placeholder-slate-300 focus:bg-white focus:border-[#2563EB] outline-none text-center text-lg font-extrabold tracking-[0.35em]"
+                        required
+                        autoFocus
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading || totpCode.length !== 6}
+                      className="w-full py-3 rounded-full bg-gradient-to-r from-[#042254] via-[#0B46A2] to-[#042254] text-white font-black text-sm shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {loading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Verifying Code...
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle className="w-4 h-4" />
+                          Verify &amp; Enter Dashboard
+                        </>
+                      )}
+                    </button>
+                  </form>
+
+                  <div className="absolute inset-x-0 bottom-0">
+                    <AlphaPlusWaveSvg heightClass="h-3.5" gradId="alphaMfaCardWave" />
                   </div>
                 </motion.div>
               )}

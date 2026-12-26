@@ -35,6 +35,7 @@ import {
   type SecurityIncidentRecord,
 } from "@/lib/security-fortress"
 import {
+  buildMultiTenantRlsJwtSql,
   buildUltraDatabaseFortressSql,
   buildZeroTrustRevokeSql,
 } from "@/lib/security-fortress-sql"
@@ -62,6 +63,11 @@ export default function SecurityFortressPage() {
   const [nativeTablesReady, setNativeTablesReady] = useState(false)
   const [envDiag, setEnvDiag] = useState<{
     usingServiceRole: boolean
+    supabaseJwtConfigured?: boolean
+    turnstileConfigured?: boolean
+    objectLockConfigured?: boolean
+    objectLockProvider?: string
+    mfaEnrolledCount?: number
     authSecretStrong: boolean
     strictAuthFlag: boolean
     webhookSecretEnv: boolean
@@ -69,6 +75,12 @@ export default function SecurityFortressPage() {
     darajaEnforceStk: boolean
     darajaEnforceC2b: boolean
   } | null>(null)
+
+  const [mfaEnabled, setMfaEnabled] = useState(false)
+  const [mfaSetupSecret, setMfaSetupSecret] = useState("")
+  const [mfaSetupUri, setMfaSetupUri] = useState("")
+  const [mfaVerifyCode, setMfaVerifyCode] = useState("")
+  const [mfaBusy, setMfaBusy] = useState(false)
 
   const [activeTab, setActiveTab] = useState<"firewall" | "quarantine" | "threats" | "database" | "secrets">("firewall")
   const [customCidrText, setCustomCidrText] = useState("")
@@ -239,8 +251,94 @@ export default function SecurityFortressPage() {
     }
   }
 
+  const refreshMfaStatus = useCallback(async (targetSchema: string) => {
+    try {
+      const res = await fetch(`/api/mfa?schema=${encodeURIComponent(targetSchema)}`, { cache: "no-store" })
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.success) {
+        setMfaEnabled(Boolean(data.enabledForCurrentUser))
+      }
+    } catch {
+      // optional
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeSchema) refreshMfaStatus(activeSchema)
+  }, [activeSchema, refreshMfaStatus])
+
+  const handleBeginMfaSetup = async () => {
+    setMfaBusy(true)
+    try {
+      const res = await fetch("/api/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-db-schema": activeSchema },
+        body: JSON.stringify({ action: "begin_setup", schema: activeSchema }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data?.success) throw new Error(data?.error || "Failed starting MFA setup")
+      setMfaSetupSecret(data.secret)
+      setMfaSetupUri(data.otpAuthUri)
+      toast.info("Scan or Paste Secret in Authenticator App", "Add the secret below into Google Authenticator / Authy, then verify the 6-digit code.")
+    } catch (err) {
+      toast.error("MFA Setup Failed", getErrorMessage(err))
+    } finally {
+      setMfaBusy(false)
+    }
+  }
+
+  const handleVerifyEnableMfa = async () => {
+    setMfaBusy(true)
+    try {
+      const res = await fetch("/api/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-db-schema": activeSchema },
+        body: JSON.stringify({
+          action: "verify_enable",
+          schema: activeSchema,
+          secret: mfaSetupSecret,
+          code: mfaVerifyCode,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data?.success) throw new Error(data?.error || "Invalid authenticator code")
+      setMfaEnabled(true)
+      setMfaSetupSecret("")
+      setMfaSetupUri("")
+      setMfaVerifyCode("")
+      toast.success("Authenticator App MFA Active!", "Your next Admin/Super Admin login will require your 6-digit code.")
+      await fetchPosture(activeSchema)
+    } catch (err) {
+      toast.error("MFA Verify Failed", getErrorMessage(err))
+    } finally {
+      setMfaBusy(false)
+    }
+  }
+
+  const handleDisableMfa = async () => {
+    if (!confirm("Disable Authenticator App MFA for your current login account?")) return
+    setMfaBusy(true)
+    try {
+      const res = await fetch("/api/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-db-schema": activeSchema },
+        body: JSON.stringify({ action: "disable", schema: activeSchema }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data?.success) throw new Error(data?.error || "Failed disabling MFA")
+      setMfaEnabled(false)
+      toast.success("MFA Disabled")
+      await fetchPosture(activeSchema)
+    } catch (err) {
+      toast.error("Failed", getErrorMessage(err))
+    } finally {
+      setMfaBusy(false)
+    }
+  }
+
   const fortressSql = useMemo(() => buildUltraDatabaseFortressSql(activeSchema), [activeSchema])
   const zeroTrustSql = useMemo(() => buildZeroTrustRevokeSql(), [])
+  const multiTenantRlsSql = useMemo(() => buildMultiTenantRlsJwtSql(), [])
 
   return (
     <DashboardLayout>
@@ -873,6 +971,44 @@ export default function SecurityFortressPage() {
                   <AlphaPlusWaveSvg gradId="dbStep2Wave" />
                 </div>
               </div>
+
+              {/* STEP 3: MULTI-TENANT JWT + db_pre_request + RLS LOCKDOWN */}
+              <div className="xl:col-span-2 relative rounded-[22px] bg-white border-[1.5px] border-[#93C5FD] shadow-[0_10px_28px_rgba(10,61,145,0.08)] overflow-hidden">
+                <div className="p-5 pb-8 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-black text-[#0A224E] flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" /> Step 3: Multi-Tenant JWT Schema Lock (<code>db_pre_request</code> + RLS Across <code>public</code> &amp; <code>stn_*</code>)
+                      </h2>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        Run ONLY after adding <code>SUPABASE_JWT_SECRET</code> in Vercel! Enforces <code>auth.jwt() -&gt;&gt; &apos;station_schema&apos;</code> inside PostgreSQL so no client can spoof <code>Accept-Profile</code> headers across branches, and revokes log tampering from both <code>anon</code> and <code>authenticated</code>.
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={envDiag?.supabaseJwtConfigured ? "aurora" : "outline"}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(multiTenantRlsSql)
+                        toast.success("Step 3 Multi-Tenant RLS SQL Copied!", "Confirm SUPABASE_JWT_SECRET is live in Vercel first!")
+                      }}
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy Step 3 SQL
+                    </Button>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] text-[11px] text-[#0A224E] font-semibold">
+                    Status:{" "}
+                    {envDiag?.supabaseJwtConfigured
+                      ? "READY — SUPABASE_JWT_SECRET is configured and /api/login mints signed station_schema JWTs."
+                      : "PENDING — Copy JWT Secret from Supabase -> Settings -> API -> JWT Settings and save as SUPABASE_JWT_SECRET in Vercel first."}
+                  </div>
+                  <pre className="p-3 rounded-2xl bg-slate-950 text-sky-300 font-mono text-[10.5px] max-h-[340px] overflow-auto">
+                    {multiTenantRlsSql}
+                  </pre>
+                </div>
+                <div className="absolute inset-x-0 bottom-0">
+                  <AlphaPlusWaveSvg gradId="dbStep3Wave" />
+                </div>
+              </div>
             </div>
           )}
 
@@ -929,13 +1065,117 @@ export default function SecurityFortressPage() {
                   <div className="p-4 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-1.5">
                     <div className="font-black text-[#0A224E]">4. Database Backups &amp; Offline Integrity</div>
                     <p className="text-slate-600">
-                      Regularly export Level-9 compressed <code>.ZIP</code> snapshots in{" "}
+                      Configure Backblaze B2 / AWS S3 Object Lock (<code>BACKUP_S3_*</code> + <code>BACKUP_ENCRYPTION_KEY</code>) in{" "}
                       <Link href="/dashboard/backup" className="text-blue-700 font-bold underline">
                         Database Vault
                       </Link>{" "}
-                      with SHA-256 checksums for full ransomware/tamper recovery.
+                      for 3-2-1-1-0 WORM ransomware immunity. Status:{" "}
+                      <strong className={envDiag?.objectLockConfigured ? "text-emerald-700" : "text-amber-700"}>
+                        {envDiag?.objectLockConfigured ? `LOCKED (${envDiag.objectLockProvider})` : "LOCAL ONLY"}
+                      </strong>
                     </p>
                   </div>
+                  <div className="p-4 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-1.5">
+                    <div className="font-black text-[#0A224E]">5. Multi-Tenant SUPABASE_JWT_SECRET + Cloudflare Turnstile</div>
+                    <p className="text-slate-600">
+                      Custom JWT Minting:{" "}
+                      <strong className={envDiag?.supabaseJwtConfigured ? "text-emerald-700" : "text-amber-700"}>
+                        {envDiag?.supabaseJwtConfigured ? "ACTIVE" : "SET SUPABASE_JWT_SECRET"}
+                      </strong>{" "}
+                      · Turnstile Bot Shield:{" "}
+                      <strong className={envDiag?.turnstileConfigured ? "text-emerald-700" : "text-slate-600"}>
+                        {envDiag?.turnstileConfigured ? "ACTIVE" : "OPTIONAL (NEXT_PUBLIC_TURNSTILE_SITE_KEY + TURNSTILE_SECRET_KEY)"}
+                      </strong>
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#F8FBFF] border border-[#BFDBFE] space-y-1.5">
+                    <div className="font-black text-[#0A224E]">6. Cloudflare DNS-Only &amp; Email Anti-Spoof (SPF/DKIM/DMARC)</div>
+                    <p className="text-slate-600 font-mono text-[10.5px]">
+                      • Vercel CNAME/A: Grey Cloud (DNS-Only) + Vercel WAF enabled
+                      <br />• TXT SPF: <code>v=spf1 include:_spf.mx.cloudflare.net ~all</code>
+                      <br />• TXT _dmarc: <code>v=DMARC1; p=quarantine; rua=mailto:security@yourdomain.com</code>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Authenticator App (RFC 6238 TOTP) MFA Control Card */}
+                <div className="p-4 rounded-2xl bg-gradient-to-r from-[#EFF6FF] via-white to-[#ECFDF5] border-[1.5px] border-[#93C5FD] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-black text-[#0A224E] uppercase">
+                        Authenticator App MFA (Google Authenticator / Authy) · {envDiag?.mfaEnrolledCount || 0} Active
+                      </h3>
+                      <p className="text-[11px] text-slate-600">
+                        Protect Super Admin, Manager &amp; Director web logins with time-based 6-digit phishing-resistant codes.
+                      </p>
+                    </div>
+                    {mfaEnabled ? (
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10.5px] font-black">
+                          MFA ENABLED
+                        </span>
+                        <Button size="sm" variant="outline" onClick={handleDisableMfa} disabled={mfaBusy}>
+                          Disable MFA
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button size="sm" variant="aurora" onClick={handleBeginMfaSetup} disabled={mfaBusy}>
+                        <KeyRound className="w-3.5 h-3.5" /> Enroll Authenticator App
+                      </Button>
+                    )}
+                  </div>
+
+                  {mfaSetupSecret && (
+                    <div className="p-3.5 rounded-xl bg-white border border-blue-200 space-y-2.5 text-xs">
+                      <div className="font-bold text-[#0A224E]">
+                        Step 1: Add Manual Setup Key to Google Authenticator / Authy:
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="px-3 py-1.5 rounded-lg bg-slate-950 text-emerald-300 font-mono text-xs select-all">
+                          {mfaSetupSecret}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(mfaSetupSecret)
+                            toast.success("Secret Key Copied!")
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 font-bold text-[11px] border border-blue-200"
+                        >
+                          Copy Secret
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(mfaSetupUri)
+                            toast.success("otpauth:// URI Copied!")
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-slate-50 text-slate-700 font-bold text-[11px] border border-slate-200"
+                        >
+                          Copy otpauth URI
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={mfaVerifyCode}
+                          onChange={(e) => setMfaVerifyCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                          placeholder="Enter 6-digit code"
+                          className="px-3 py-1.5 rounded-xl border border-blue-300 font-mono font-bold text-sm w-44"
+                        />
+                        <Button
+                          size="sm"
+                          variant="success"
+                          disabled={mfaBusy || mfaVerifyCode.length !== 6}
+                          onClick={handleVerifyEnableMfa}
+                        >
+                          Verify &amp; Activate MFA
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="absolute inset-x-0 bottom-0">

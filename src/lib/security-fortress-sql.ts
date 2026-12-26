@@ -49,10 +49,39 @@ BEGIN
         payload_preview JSONB,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS %1$I.audit_logs (
+        id BIGSERIAL PRIMARY KEY,
+        station_id INTEGER,
+        actor_user_id INTEGER,
+        actor_username TEXT,
+        actor_role TEXT,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT,
+        summary TEXT,
+        before_data JSONB,
+        after_data JSONB,
+        ip_address TEXT,
+        source TEXT NOT NULL DEFAULT 'web',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE OR REPLACE FUNCTION %1$I.fn_protect_audit_logs_immutable()
+      RETURNS TRIGGER LANGUAGE plpgsql AS $audtrg$
+      BEGIN
+        RAISE EXCEPTION 'SECURITY_BLOCKED: Audit logs are strictly append-only (UPDATE/DELETE/TRUNCATE prohibited)';
+      END;
+      $audtrg$;
+      DROP TRIGGER IF EXISTS trg_protect_audit_logs_immutable ON %1$I.audit_logs;
+      CREATE TRIGGER trg_protect_audit_logs_immutable BEFORE UPDATE OR DELETE ON %1$I.audit_logs FOR EACH ROW EXECUTE FUNCTION %1$I.fn_protect_audit_logs_immutable();
     $sql$, s, s);
 
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = s AND table_name = 'c2b_transactions') THEN
       EXECUTE format($sql$
+        -- Real PostgreSQL UNIQUE index prevents concurrent/retry duplicate M-Pesa receipt credits
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_c2b_transactions_receipt_upper_%2$s ON %1$I.c2b_transactions (UPPER(TRIM(mpesa_receipt)));
+
         CREATE OR REPLACE FUNCTION %1$I.fn_protect_c2b_integrity()
         RETURNS TRIGGER LANGUAGE plpgsql AS $trg$
         DECLARE v_role TEXT := COALESCE(current_setting('request.jwt.claim.role', true), current_user);
@@ -86,7 +115,14 @@ BEGIN
         $trg$;
         DROP TRIGGER IF EXISTS trg_protect_c2b_integrity ON %1$I.c2b_transactions;
         CREATE TRIGGER trg_protect_c2b_integrity BEFORE INSERT OR UPDATE OR DELETE ON %1$I.c2b_transactions FOR EACH ROW EXECUTE FUNCTION %1$I.fn_protect_c2b_integrity();
-      $sql$, s);
+      $sql$, s, s);
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = s AND table_name = 'mpesa_transactions') THEN
+      EXECUTE format($sql$
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_mpesa_tx_checkout_%2$s ON %1$I.mpesa_transactions (checkout_request_id) WHERE checkout_request_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_mpesa_tx_receipt_%2$s ON %1$I.mpesa_transactions (UPPER(TRIM(mpesa_receipt_number))) WHERE mpesa_receipt_number IS NOT NULL AND length(trim(mpesa_receipt_number)) >= 6;
+      $sql$, s, s);
     END IF;
 
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = s AND table_name = 'sales') THEN
@@ -145,7 +181,9 @@ BEGIN
     EXECUTE format('GRANT USAGE ON SCHEMA %1$I TO anon, authenticated, service_role;', s);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %1$I.c2b_quarantine TO authenticated, service_role;', s);
     EXECUTE format('GRANT SELECT, INSERT ON %1$I.security_incidents TO anon, authenticated, service_role;', s);
-    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %1$I.security_incidents FROM anon;', s);
+    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %1$I.security_incidents FROM anon, authenticated;', s);
+    EXECUTE format('GRANT SELECT, INSERT ON %1$I.audit_logs TO authenticated, service_role;', s);
+    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %1$I.audit_logs FROM anon, authenticated;', s);
   END LOOP;
 END $fortress$;
 
@@ -153,8 +191,8 @@ NOTIFY pgrst, 'reload schema';`
 }
 
 export function buildZeroTrustRevokeSql(): string {
-  return `-- RUN AFTER ADDING SUPABASE_SERVICE_ROLE_KEY IN VERCEL ENVIRONMENT VARIABLES
--- Permanently blocks direct client/hacker INSERT & DELETE on M-Pesa tables even with ANON_KEY:
+  return `-- STEP 2: ZERO-TRUST ANON_KEY CUTOFF (Run after SUPABASE_SERVICE_ROLE_KEY is in Vercel)
+-- Permanently revokes direct INSERT/UPDATE/DELETE privileges from public anon & keeps audit_logs append-only:
 DO $lock$
 DECLARE s TEXT;
 BEGIN
@@ -170,9 +208,94 @@ BEGIN
       EXECUTE format('REVOKE DELETE, TRUNCATE ON %I.mpesa_transactions FROM anon;', s);
     END IF;
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = s AND table_name = 'audit_logs') THEN
-      EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %I.audit_logs FROM anon;', s);
+      EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %I.audit_logs FROM anon, authenticated;', s);
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = s AND table_name = 'security_incidents') THEN
+      EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %I.security_incidents FROM anon, authenticated;', s);
     END IF;
   END LOOP;
 END $lock$;
+NOTIFY pgrst, 'reload schema';`
+}
+
+export function buildMultiTenantRlsJwtSql(): string {
+  return `-- STEP 3: MULTI-TENANT JWT SCHEMA LOCK + ROW LEVEL SECURITY ACROSS ALL SCHEMAS
+-- PREREQUISITE: Add SUPABASE_JWT_SECRET in Vercel (from Supabase -> Project Settings -> API -> JWT Secret)
+-- Validates auth.jwt() ->> 'station_schema' against Accept-Profile / Content-Profile headers in PostgREST!
+
+CREATE OR REPLACE FUNCTION public.db_pre_request()
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_jwt_role TEXT := COALESCE(current_setting('request.jwt.claim.role', true), '');
+  v_claims JSONB;
+  v_claim_schema TEXT := '';
+  v_headers JSONB;
+  v_req_schema TEXT := 'public';
+BEGIN
+  -- Always allow service_role & unauthenticated login directory lookups
+  IF v_jwt_role = 'service_role' THEN
+    RETURN;
+  END IF;
+
+  v_headers := COALESCE(NULLIF(current_setting('request.headers', true), ''), '{}')::jsonb;
+  v_req_schema := COALESCE(
+    NULLIF(LOWER(TRIM(v_headers ->> 'accept-profile')), ''),
+    NULLIF(LOWER(TRIM(v_headers ->> 'content-profile')), ''),
+    'public'
+  );
+
+  IF v_jwt_role = 'authenticated' THEN
+    v_claims := COALESCE(NULLIF(current_setting('request.jwt.claims', true), ''), '{}')::jsonb;
+    v_claim_schema := LOWER(TRIM(COALESCE(v_claims ->> 'station_schema', '')));
+    -- Block Accept-Profile / Content-Profile spoofing across tenant schemas!
+    IF v_claim_schema <> '' AND v_req_schema <> v_claim_schema AND v_req_schema <> 'public' THEN
+      RAISE EXCEPTION 'SECURITY_BLOCKED: Cross-tenant schema header spoofing denied (% vs %)', v_req_schema, v_claim_schema
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+END;
+$$;
+
+ALTER ROLE authenticator SET pgrst.db_pre_request = 'public.db_pre_request';
+
+-- Enable RLS across EVERY table in public & stn_* schemas matching verified JWT station_schema claim
+DO $rls$
+DECLARE
+  r RECORD;
+  v_policy_cond TEXT;
+BEGIN
+  FOR r IN
+    SELECT table_schema, table_name
+    FROM information_schema.tables
+    WHERE table_type = 'BASE TABLE'
+      AND (table_schema = 'public' OR table_schema LIKE 'stn\\_%' ESCAPE '\\')
+      AND table_schema <> 'stn_template'
+  LOOP
+    EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY;', r.table_schema, r.table_name);
+    EXECUTE format('DROP POLICY IF EXISTS policy_tenant_jwt_isolation ON %I.%I;', r.table_schema, r.table_name);
+
+    IF r.table_schema = 'public' AND r.table_name = 'tenant_directory' THEN
+      -- Public tenant routing lookup read-only for authenticated + login discovery
+      EXECUTE format(
+        'CREATE POLICY policy_tenant_jwt_isolation ON %I.%I FOR SELECT TO authenticated USING (true);',
+        r.table_schema, r.table_name
+      );
+    ELSE
+      v_policy_cond := format(
+        '(auth.role() = ''service_role'' OR (auth.role() = ''authenticated'' AND COALESCE(auth.jwt() ->> ''station_schema'', '''') = %L))',
+        r.table_schema
+      );
+      EXECUTE format(
+        'CREATE POLICY policy_tenant_jwt_isolation ON %I.%I FOR ALL TO authenticated USING (%s) WITH CHECK (%s);',
+        r.table_schema, r.table_name, v_policy_cond, v_policy_cond
+      );
+    END IF;
+  END LOOP;
+END $rls$;
+
+NOTIFY pgrst, 'reload config';
 NOTIFY pgrst, 'reload schema';`
 }

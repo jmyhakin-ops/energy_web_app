@@ -12,16 +12,42 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
   const ip = getClientIp(request)
 
-  // Strict brute-force throttle on auth & OTP endpoints
+  // Strict brute-force throttle on auth, payment & sensitive API endpoints (Vercel WAF Layer)
   if (
     pathname === "/api/login" ||
     pathname === "/api/send-otp" ||
-    pathname === "/api/superadmin-otp"
+    pathname === "/api/superadmin-otp" ||
+    pathname === "/api/mfa"
   ) {
     const authRate = checkSlidingRateLimit(`mw-auth:${ip}:${pathname}`, 25, 5 * 60 * 1000)
     if (!authRate.allowed) {
       return NextResponse.json(
         { success: false, error: `Rate limit exceeded. Try again in ${authRate.retryAfterSec}s.` },
+        { status: 429 }
+      )
+    }
+  } else if (
+    pathname === "/api/mpesa" ||
+    pathname === "/api/mpesa-edge" ||
+    pathname === "/api/pay/c2b-register" ||
+    pathname === "/api/pay/webhook-key"
+  ) {
+    const payRate = checkSlidingRateLimit(`mw-pay:${ip}:${pathname}`, 45, 60 * 1000)
+    if (!payRate.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Payment rate limit exceeded. Wait ${payRate.retryAfterSec}s.` },
+        { status: 429 }
+      )
+    }
+  } else if (
+    pathname === "/api/db/mutate" ||
+    pathname.startsWith("/api/backup") ||
+    pathname === "/api/users"
+  ) {
+    const adminRate = checkSlidingRateLimit(`mw-admin:${ip}:${pathname}`, 60, 60 * 1000)
+    if (!adminRate.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Administrative rate limit exceeded. Wait ${adminRate.retryAfterSec}s.` },
         { status: 429 }
       )
     }

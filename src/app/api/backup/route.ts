@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import { isSuperAdminAccess, requireAuthenticatedApi } from "@/lib/server-auth"
-import { getClientIp, getServerSupabase, isMissingRelationError, writeServerAuditLog } from "@/lib/server-audit"
+import {
+  getClientDeviceId,
+  getClientIp,
+  getServerSupabase,
+  isMissingRelationError,
+  writeServerAuditLog,
+} from "@/lib/server-audit"
 import {
   BACKUP_TABLE_CATALOG,
   type BackupFormat,
@@ -16,6 +22,11 @@ import {
   generateCsvFromRows,
   generatePostgresRestoreSql,
 } from "@/lib/server-zip"
+import {
+  getObjectLockConfig,
+  pushBackupToObjectLockStorage,
+  verifyZipRestoreIntegrity,
+} from "@/lib/object-lock-backup"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -250,6 +261,8 @@ export async function GET(request: NextRequest) {
     const estimatedRawBytes = inspectResults.reduce((s, t) => s + t.estRawBytes, 0)
     const estimatedCompressedBytes = inspectResults.reduce((s, t) => s + t.estCompressedBytes, 0)
 
+    const objectLockConfig = getObjectLockConfig()
+
     return NextResponse.json({
       success: true,
       schema,
@@ -263,6 +276,7 @@ export async function GET(request: NextRequest) {
       tables: inspectResults,
       schedule,
       history,
+      objectLockConfig,
     })
   } catch (err) {
     return NextResponse.json(
@@ -286,6 +300,8 @@ export async function POST(request: NextRequest) {
       includeCsv?: boolean
       includeSql?: boolean
       includeCredentials?: boolean
+      pushToObjectLock?: boolean
+      action?: "export" | "test_restore"
       schema?: string
     }
 
@@ -295,8 +311,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Supabase not configured" }, { status: 500 })
     }
 
+    const isDryRunTest = body.action === "test_restore"
     const format: BackupFormat =
-      body.format === "gzip" || body.format === "sql_gz" ? body.format : "zip"
+      isDryRunTest ? "zip" : body.format === "gzip" || body.format === "sql_gz" ? body.format : "zip"
     const includeCsv = body.includeCsv !== false
     const includeSql = body.includeSql !== false
     const includeSecrets = Boolean(body.includeCredentials) && isSuper
@@ -419,6 +436,85 @@ export async function POST(request: NextRequest) {
     const ratioPct =
       rawBytes > 0 ? Math.max(0, Math.round(((rawBytes - compressedBytes) / rawBytes) * 1000) / 10) : 0
 
+    // Dry-Run Restore Integrity Test (verifies 0 restore errors)
+    if (isDryRunTest) {
+      const startedMs = Date.now()
+      const verify = verifyZipRestoreIntegrity(outBuffer)
+      const durationMs = Date.now() - startedMs
+      await writeServerAuditLog(schema, {
+        actor_user_id: auth.session.uid,
+        actor_username: auth.session.usr,
+        actor_role: auth.session.rname,
+        action: verify.ok ? "BACKUP_RESTORE_TEST_PASSED" : "BACKUP_RESTORE_TEST_FAILED",
+        entity_type: "backup",
+        entity_id: filename,
+        summary: `Dry-run restore test: ${verify.ok ? "0 errors" : verify.errors.join("; ")} (${verify.verifiedTables} tables, ${verify.verifiedRows} rows in ${durationMs}ms)`,
+        ip_address: getClientIp(request),
+        device_id: getClientDeviceId(request),
+        source: "web",
+      })
+      return NextResponse.json({
+        success: verify.ok,
+        filename,
+        durationMs,
+        rawBytes,
+        compressedBytes,
+        ratioPct,
+        ...verify,
+      })
+    }
+
+    // Optional Off-Site WORM Object-Lock Push (Backblaze B2 / AWS S3)
+    if (body.pushToObjectLock) {
+      const uploadRes = await pushBackupToObjectLockStorage({
+        schema,
+        filename,
+        payloadBuffer: outBuffer,
+        contentType,
+      })
+      if (!uploadRes.ok) {
+        return NextResponse.json(
+          { success: false, error: uploadRes.error || "Object-Lock push failed", upload: uploadRes },
+          { status: 400 }
+        )
+      }
+      const historyEntry: BackupHistoryEntry = {
+        id: `WORM-${Date.now()}`,
+        createdAt: createdAtIso,
+        createdBy: `${auth.session.usr} (WORM:${uploadRes.provider})`,
+        schema,
+        format,
+        filename: uploadRes.objectKey,
+        tablesCount: exportedTablesCount,
+        totalRows,
+        rawBytes,
+        compressedBytes: uploadRes.uploadedBytes,
+        ratioPct,
+        sha256: uploadRes.sha256,
+      }
+      await saveBackupConfigToDb(schema, (curr) => ({
+        schedule: curr.schedule,
+        history: [historyEntry, ...curr.history].slice(0, 25),
+      }))
+      await writeServerAuditLog(schema, {
+        actor_user_id: auth.session.uid,
+        actor_username: auth.session.usr,
+        actor_role: auth.session.rname,
+        action: "BACKUP_OBJECT_LOCK_PUSHED",
+        entity_type: "backup_worm",
+        entity_id: uploadRes.objectKey,
+        summary: `Uploaded ${uploadRes.lockMode} WORM backup (${uploadRes.encrypted ? "AES-256-GCM" : "Unencrypted"}) until ${uploadRes.retainUntilIso}`,
+        ip_address: getClientIp(request),
+        device_id: getClientDeviceId(request),
+        source: "web",
+      })
+      return NextResponse.json({
+        success: true,
+        upload: uploadRes,
+        historyEntry,
+      })
+    }
+
     const historyEntry: BackupHistoryEntry = {
       id: `BKP-${Date.now()}`,
       createdAt: createdAtIso,
@@ -448,6 +544,7 @@ export async function POST(request: NextRequest) {
       entity_id: filename,
       summary: `Exported ${format.toUpperCase()} backup (${exportedTablesCount} tables, ${totalRows} rows, ${compressedBytes} bytes, -${ratioPct}% compression)`,
       ip_address: getClientIp(request),
+      device_id: getClientDeviceId(request),
       source: "web",
     })
 

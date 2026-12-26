@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { sanitizeDbSchema } from "@/lib/supabase"
 import { requireAuthenticatedApi } from "@/lib/server-auth"
 import {
+  getClientDeviceId,
   getClientIp,
   getServerSupabase,
   isMissingRelationError,
@@ -101,6 +102,7 @@ export async function POST(request: NextRequest) {
       before_data: body.before_data ?? null,
       after_data: body.after_data ?? null,
       ip_address: getClientIp(request),
+      device_id: getClientDeviceId(request),
       source: "web",
     })
 

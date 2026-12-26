@@ -42,20 +42,57 @@ export function setActiveDbSchema(schema: string): string {
 }
 
 export const activeDbSchema = getActiveDbSchema()
+export const SUPABASE_JWT_STORAGE_KEY = 'alpha_supabase_jwt'
+
+export function getStoredSupabaseJwt(): string | null {
+    if (typeof window === 'undefined') return null
+    try {
+        const token = window.sessionStorage.getItem(SUPABASE_JWT_STORAGE_KEY) || window.localStorage.getItem(SUPABASE_JWT_STORAGE_KEY)
+        return token && token.split('.').length === 3 ? token.trim() : null
+    } catch {
+        return null
+    }
+}
+
+export function applySupabaseSessionJwt(jwt: string | null | undefined, targetSchema?: string): void {
+    if (typeof window === 'undefined') return
+    try {
+        if (jwt && jwt.split('.').length === 3) {
+            window.sessionStorage.setItem(SUPABASE_JWT_STORAGE_KEY, jwt)
+            window.localStorage.setItem(SUPABASE_JWT_STORAGE_KEY, jwt)
+            if (supabaseUrl && supabaseAnonKey) {
+                supabase = createClient(supabaseUrl, supabaseAnonKey, {
+                    db: { schema: sanitizeDbSchema(targetSchema || getActiveDbSchema()) as "public" },
+                    global: { headers: { Authorization: `Bearer ${jwt}` } },
+                })
+            }
+        } else {
+            window.sessionStorage.removeItem(SUPABASE_JWT_STORAGE_KEY)
+            window.localStorage.removeItem(SUPABASE_JWT_STORAGE_KEY)
+        }
+    } catch {
+        // Ignore storage errors
+    }
+}
 
 // Create Supabase client targeting the active PostgreSQL schema (default: "public")
+// Injects server-minted custom JWT when SUPABASE_JWT_SECRET is active so Postgres RLS enforces tenant_schema!
 let supabase: SupabaseClient | null = null
 
 if (supabaseUrl && supabaseAnonKey) {
+    const storedJwt = getStoredSupabaseJwt()
     supabase = createClient(supabaseUrl, supabaseAnonKey, {
         db: { schema: activeDbSchema as "public" },
+        ...(storedJwt ? { global: { headers: { Authorization: `Bearer ${storedJwt}` } } } : {}),
     })
 }
 
 export function createSchemaSupabaseClient(schema?: string | null): SupabaseClient | null {
     if (!supabaseUrl || !supabaseAnonKey) return null
+    const storedJwt = getStoredSupabaseJwt()
     return createClient(supabaseUrl, supabaseAnonKey, {
         db: { schema: sanitizeDbSchema(schema || activeDbSchema) as "public" },
+        ...(storedJwt ? { global: { headers: { Authorization: `Bearer ${storedJwt}` } } } : {}),
     })
 }
 
